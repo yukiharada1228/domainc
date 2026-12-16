@@ -220,6 +220,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	}
 	out := fs.String("out", defOut, "output directory (relative to the current directory)")
 	graphErrors := fs.Bool("graph-errors", false, "include failing transitions in the Mermaid graph")
+	backend := fs.String("backend", "default", "TypeScript backend: default | verified (pure IR logic; manifest backend=verified)")
 	if err := fs.Parse(args); err != nil {
 		return protocol.ExitInput
 	}
@@ -251,7 +252,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	}
 	defer os.RemoveAll(staging)
 	r, code := a.call(ctx, c, method, map[string]any{
-		"entry": *entry, "target": *target, "strict": true, "outDir": staging, "graphErrors": *graphErrors,
+		"entry": *entry, "target": *target, "strict": true, "outDir": staging, "graphErrors": *graphErrors, "backend": *backend,
 	})
 	if r == nil {
 		return code

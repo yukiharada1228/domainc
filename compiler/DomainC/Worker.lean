@@ -6,6 +6,7 @@ import DomainC.Verification.Gate
 import DomainC.Model.Decider
 import DomainC.Explore.BFS
 import DomainC.TestGen
+import DomainC.Verified.Print
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -319,6 +320,21 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       | return errResp req.id .inputError "E_BAD_PARAMS" "params.outDir (string) is required"
     unless verified do return base  -- verification gate: emit nothing
     let showErrors := (req.params.getObjValAs? Bool "graphErrors").toOption.getD false
+    let backend := (req.params.getObjValAs? String "backend").toOption.getD "default"
+    unless backend == "default" || backend == "verified" do
+      return errResp req.id .unsupported "E_BACKEND" s!"unknown backend '{backend}' (default | verified)"
+    if backend == "verified" && (mdata.isSome || e.irDecls.isEmpty) then
+      return errResp req.id .unsupported "E_BACKEND" "the verified backend covers pure IR logic only (entries without a state machine)"
+    -- the verified backend's claim rests on this theorem: audit it too
+    let mut obsV := obs
+    if backend == "verified" then
+      let envV ← Verification.loadEnv #[`DomainC.Verified.Compile]
+      let decl := ``DomainC.Verified.compile_correct
+      match Verification.auditConst envV decl with
+      | .ok axs =>
+        let o : Obligation := { id := "backend.compile_correct", status := "proved", decl := decl.toString, statement := ← Verification.ppType envV decl, axioms := axs.map (·.toString) }
+        obsV := obsV.push o
+      | _ => return errResp req.id .internalError "E_BACKEND_PROOF" "DomainC.Verified.compile_correct failed the axiom audit"
     let dir : System.FilePath := outDir
     let mut files : Array (String × String) := #[]
     if let some d := mdata then
@@ -335,14 +351,18 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         let v ← match Verification.certifyIR e.name defs obs errors with
           | .ok v => pure v
           | .error m => return { base with status := .proofFailed, diagnostics := diags.push { code := "E_GATE", message := m } }
-        match Backend.IRTS.emitModule v with
+        let emitted := if backend == "verified" then Verified.emitModule v else Backend.IRTS.emitModule v
+        match emitted with
         | .ok ts =>
           let name := if e.machine.isSome then e.fileStem ++ ".logic.ts" else e.fileStem ++ ".ts"
           files := files.push (name, ts)
         | .error m => return errResp req.id .unsupported "E_EMIT" m
     -- Write only after every artifact was produced successfully.
     for (n, c) in files do IO.FS.writeFile (dir / n) c
-    return { base with artifacts := files.map (·.1) }
+    -- backend=verified only when every artifact came from the proved compile
+    -- (DomainC.Verified.compile_correct); emission stays not_verified.
+    let ver := if backend == "verified" then { base.verification with backend := "verified" } else base.verification
+    return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV }
   | m => return errResp req.id .inputError "E_UNKNOWN_METHOD" s!"unknown method '{m}'"
 
 def main (entries : List Entry) : IO UInt32 := do

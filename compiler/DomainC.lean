@@ -23,3 +23,5 @@ import DomainC.Model.Decider
 import DomainC.Explore.BFS
 import DomainC.TestGen
 import DomainC.Model.Derive
+import DomainC.Verified.Compile
+import DomainC.Verified.Print
