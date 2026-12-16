@@ -149,3 +149,25 @@ func TestPublishRollsBackOnFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckEventSchema(t *testing.T) {
+	out := t.TempDir()
+	st := stage(t, map[string]string{"a.ts": "x"})
+	arts, _ := InspectStaging(st, []protocol.Artifact{{Path: "a.ts"}})
+	v1 := &EventSchema{Version: 1, Type: "E", SHA256: "aaa"}
+	if err := Publish(st, out, Manifest{Artifacts: arts, EventSchema: v1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckEventSchema(out, &EventSchema{Version: 1, Type: "E", SHA256: "aaa"}); err != nil {
+		t.Errorf("same schema: %v", err)
+	}
+	if err := CheckEventSchema(out, &EventSchema{Version: 1, Type: "E", SHA256: "bbb"}); !errors.Is(err, ErrSchemaChange) {
+		t.Errorf("changed without version: %v", err)
+	}
+	if err := CheckEventSchema(out, &EventSchema{Version: 2, Type: "E2", SHA256: "bbb"}); err != nil {
+		t.Errorf("new version: %v", err)
+	}
+	if err := CheckEventSchema(out, &EventSchema{Version: 0, Type: "E0", SHA256: "aaa"}); !errors.Is(err, ErrSchemaChange) {
+		t.Errorf("downgrade: %v", err)
+	}
+}

@@ -55,3 +55,7 @@ supportInterpreter = true
 [[lean_lib]]
 name = "Ledger"
 srcDir = "../examples/ledger"
+
+[[lean_lib]]
+name = "Bank"
+srcDir = "../examples/bank"

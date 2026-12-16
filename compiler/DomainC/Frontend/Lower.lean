@@ -391,6 +391,10 @@ partial def lowerDeclCore (n : Name) (exported : Bool) : LowerM Unit := do
 
 end
 
+/-- IR type of a Lean type constant (event schemas, E07). -/
+def lowerTypeOf (n : Name) : MetaM (Except Diag Ty) := do
+  return ← ((lowerTy (mkConst n)).run { decl := n }).run' {} |>.run
+
 /-- Lower explicitly requested entry points (sharing one definition table,
 so every function is lowered once) and re-type-check the module. Helpers
 reached only through calls are included with `export_ := false`. -/

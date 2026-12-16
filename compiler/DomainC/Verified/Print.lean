@@ -81,8 +81,8 @@ partial def pr (names : List String) (depth : Nat) : JExpr → PM String
     return s!"{fn}({← pr names depth arg})"
 
 partial def fnSrc (exported : Bool) (fn pTy rTy : String) (body : JExpr) : PM String := do
-  let b ← pr ["p"] 0 body
-  return s!"{if exported then "export " else ""}function {fn}(p: {pTy}): {rTy} \{\n  return {b};\n}"
+  let b ← pr ["_p"] 0 body
+  return s!"{if exported then "export " else ""}function {fn}(_p: {pTy}): {rTy} \{\n  return {b};\n}"
 end
 
 /-- Runtime type descriptor of the verified representation (for codecs). -/

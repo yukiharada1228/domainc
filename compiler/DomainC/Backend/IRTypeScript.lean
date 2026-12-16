@@ -260,10 +260,10 @@ partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M Str
 partial def fnSource (exported : Bool) (fn : String) (σ ρ : Ty) (body : Expr [σ] ρ) : M String := do
   let st ← get
   set { st with lines := #[], indent := 1, fresh := 0 }
-  let r ← go ["arg"] body
+  let r ← go ["_arg"] body
   let ls := (← get).lines
   modify fun s => { s with lines := st.lines, indent := st.indent, fresh := st.fresh }
-  let head := s!"{if exported then "export " else ""}function {fn}(arg: {tyTS σ}): {tyTS ρ} \{"
+  let head := s!"{if exported then "export " else ""}function {fn}(_arg: {tyTS σ}): {tyTS ρ} \{"
   return "\n".intercalate ([head] ++ ls.toList ++ [s!"  return {r};", "}"])
 end
 

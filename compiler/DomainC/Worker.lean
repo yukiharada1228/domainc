@@ -4,6 +4,7 @@ import DomainC.Verification.Elab
 import DomainC.Verification.Extract
 import DomainC.Verification.Gate
 import DomainC.Model.Decider
+import DomainC.Model.DataDecider
 import DomainC.Explore.BFS
 import DomainC.TestGen
 import DomainC.Verified.Print
@@ -46,6 +47,14 @@ structure Entry where
   /-- Event-sourced entries: the `DeciderSystem` constant (ES Epic). Adds
   the generic Decider theorems as required obligations. -/
   decider : Option Name := none
+  /-- Data deciders (ES Epic E06–E08): adds the generic `DataDecider`
+  theorems (replay composition, replay safety, projections, upcasting). -/
+  dataDecider : Bool := false
+  /-- Event schema versions, oldest first (E07). Version = position + 1. -/
+  eventSchemas : List Name := []
+  /-- Upcast compatibility theorems between consecutive versions (each must
+  be proved; one per adjacent pair). -/
+  upcasts : List Name := []
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
 
@@ -70,11 +79,19 @@ def deciderObligations : List (String × Name) := [
   ("generic.decider.valid_snoc_step", ``DomainC.DeciderSystem.valid_snoc_step),
   ("generic.decider.toMachine_step", ``DomainC.DeciderSystem.toMachine_step)]
 
+def dataDeciderObligations : List (String × Name) := [
+  ("generic.dataDecider.replay_append", ``DomainC.DataDecider.replay_append),
+  ("generic.dataDecider.replay_safe", ``DomainC.DataDecider.replay_safe),
+  ("generic.dataDecider.projection_run_append", ``DomainC.DataDecider.Projection.run_append),
+  ("generic.dataDecider.upcast_replay", ``DomainC.DataDecider.upcast_replay)]
+
 /-- Named-theorem obligations (spec fields are audited separately). -/
 def obligationChecks (e : Entry) : List (String × Name) :=
   e.safety.map (fun n => ("safety." ++ n.toString, n)) ++
   (if e.machine.isSome then genericObligations else []) ++
-  (if e.decider.isSome then deciderObligations else [])
+  (if e.decider.isSome then deciderObligations else []) ++
+  (if e.dataDecider then dataDeciderObligations else []) ++
+  e.upcasts.map (fun n => ("schema.upcast." ++ n.toString, n))
 
 def auditIn (env : Environment) (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   let mut obs : Array Obligation := #[]
@@ -373,6 +390,19 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           files := files.push (name, ts)
         | .error m => return errResp req.id .unsupported "E_EMIT" m
     -- Write only after every artifact was produced successfully.
+    -- E07: event schema identity for the CLI's incompatible-change check
+    let mut result : Json := Json.null
+    unless e.eventSchemas.isEmpty do
+      unless e.upcasts.length + 1 == e.eventSchemas.length do
+        return errResp req.id .inputError "E_SCHEMA" s!"{e.eventSchemas.length} event schema versions need {e.eventSchemas.length - 1} upcast theorems, got {e.upcasts.length}"
+      let env ← Verification.loadEnv #[e.module]
+      let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
+      let latest := e.eventSchemas.getLast!
+      let (ty, _, _) ← (Frontend.lowerTypeOf latest).toIO ctx { env }
+      match ty with
+      | .error d => return errResp req.id .unsupported "E_SCHEMA" d.render
+      | .ok t => result := Json.mkObj [("eventSchema", Json.mkObj [("version", (e.eventSchemas.length : Json)),
+                    ("type", latest.toString), ("ir", t.toJson)])]
     for (n, c) in files do IO.FS.writeFile (dir / n) c
     -- backend=verified only when every artifact came from the proved compile
     -- (DomainC.Verified.compile_correct); emission stays not_verified.
@@ -395,7 +425,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           let msg := s!"translation validation of the lowering failed; ir stays not_verified: {msgs.take 3}"
           let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := msg }
           diagsV := diagsV.push dg
-    return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV, diagnostics := diagsV }
+    return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV, diagnostics := diagsV, result }
   | m => return errResp req.id .inputError "E_UNKNOWN_METHOD" s!"unknown method '{m}'"
 
 def main (entries : List Entry) : IO UInt32 := do

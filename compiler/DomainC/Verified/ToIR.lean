@@ -54,6 +54,24 @@ instance {α : Type} {a : Ty} [ToIR α a] : ToIR (List α) (.list a) := ⟨List.
 @[simp] theorem conv_inr {α β : Type} {a b : Ty} [ToIR α a] [ToIR β b] (y : β) :
     (ToIR.conv (Sum.inr y : α ⊕ β) : (Ty.sum a b).denote) = .inr (ToIR.conv y) := rfl
 
+/-- A fold commutes with the representation when its step does (used by
+translation validation for folds over records). -/
+theorem foldl_conv {α β : Type} {a b : Ty} [ToIR α a] [ToIR β b] (g : α → β → α)
+    (f : a.denote → b.denote → a.denote) (init : α) (xs : List β)
+    (h : ∀ x y, f (ToIR.conv x) (ToIR.conv y) = ToIR.conv (g x y)) :
+    List.foldl f (ToIR.conv init) (xs.map ToIR.conv) = ToIR.conv (List.foldl g init xs) := by
+  induction xs generalizing init with
+  | nil => rfl
+  | cons x xs ih => simp only [List.map_cons, List.foldl_cons]; rw [h]; exact ih _
+
+/-- `foldl_conv` with the initial IR value given up to equality (it is
+usually already evaluated). -/
+theorem foldl_conv' {α β : Type} {a b : Ty} [ToIR α a] [ToIR β b] (g : α → β → α)
+    (f : a.denote → b.denote → a.denote) (v : a.denote) (init : α) (xs : List β)
+    (hv : v = ToIR.conv init) (h : ∀ x y, f (ToIR.conv x) (ToIR.conv y) = ToIR.conv (g x y)) :
+    List.foldl f v (xs.map ToIR.conv) = ToIR.conv (List.foldl g init xs) := by
+  subst hv; exact foldl_conv g f init xs h
+
 /-- Push `ToIR.conv` into an `if`. -/
 theorem conv_ite {α : Type} {τ : Ty} [ToIR α τ] (c : Prop) [Decidable c] (x y : α) :
     (ToIR.conv (if c then x else y) : τ.denote) = if c then ToIR.conv x else ToIR.conv y := by

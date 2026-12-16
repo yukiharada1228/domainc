@@ -156,6 +156,35 @@ type Manifest struct {
 	Verification    protocol.Verification `json:"verification"`
 	Obligations     []protocol.Obligation `json:"obligations"`
 	Artifacts       []protocol.Artifact   `json:"artifacts"`
+	EventSchema     *EventSchema          `json:"eventSchema,omitempty"`
+}
+
+// EventSchema identifies the latest event schema of an event-sourced entry
+// (ES Epic E07). Changing the schema requires a new version with a proved
+// upcast; the same version with a different schema is refused.
+type EventSchema struct {
+	Version int    `json:"version"`
+	Type    string `json:"type"`
+	SHA256  string `json:"sha256"`
+}
+
+// ErrSchemaChange marks an incompatible event schema change.
+var ErrSchemaChange = errors.New("incompatible event schema change")
+
+// CheckEventSchema compares a new schema with the one recorded in outDir.
+func CheckEventSchema(outDir string, next *EventSchema) error {
+	prev, err := readManifest(outDir)
+	if err != nil || prev == nil || prev.EventSchema == nil || next == nil {
+		return err
+	}
+	p := prev.EventSchema
+	switch {
+	case next.Version < p.Version:
+		return fmt.Errorf("%w: version went from %d down to %d", ErrSchemaChange, p.Version, next.Version)
+	case next.Version == p.Version && next.SHA256 != p.SHA256:
+		return fmt.Errorf("%w: schema %s changed without a new version (add a version and a proved upcast)", ErrSchemaChange, next.Type)
+	}
+	return nil
 }
 
 func readManifest(outDir string) (*Manifest, error) {

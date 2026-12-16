@@ -3,7 +3,7 @@ export type Result<T, E> =
   | { readonly _tag: "Error"; readonly error: E };
 
 /** Lean Nat subtraction (saturating); mirrors JOp2.natSub. */
-function natSub(a: bigint, b: bigint): bigint {
+export function natSub(a: bigint, b: bigint): bigint {
   return b <= a ? a - b : 0n;
 }
 
