@@ -52,6 +52,10 @@ partial def samples (cap : Nat) : Ty → List Json
   | .result e a =>
     (interleave ((samples cap a).map fun x => Json.mkObj [("_tag", "Ok"), ("value", x)])
       ((samples cap e).map fun x => Json.mkObj [("_tag", "Error"), ("error", x)])).take cap
+  | .list a =>
+    let xs := samples cap a
+    ([Json.arr #[]] ++ (xs.map fun x => Json.arr #[x]) ++
+      (pairs cap xs xs |>.map fun (x, y) => Json.arr #[x, y])).take cap
   | .named _ fs t =>
     -- right-nested product samples, re-keyed by field name
     (samples cap t).filterMap fun j => toRecord fs j

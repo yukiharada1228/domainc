@@ -24,6 +24,9 @@ inductive UExpr where
   | caseOption (o n s : UExpr)
   | ok (e : Ty) (x : UExpr) | err (a : Ty) (x : UExpr)
   | caseResult (r e a : UExpr)
+  | nil (a : Ty)
+  | cons (x xs : UExpr)
+  | foldl (step init xs : UExpr)
   | wrap (t : Ty) (x : UExpr)
   | unwrap (x : UExpr)
   /-- Call of a previously defined function, by stable id (no embedded body:
@@ -178,6 +181,19 @@ def checkIn (fns : List Def) (Γ : Ctx) : UExpr → Except String (TExpr Γ)
       let ea ← expect τ "caseResult ok branch" (← checkIn fns (ta :: Γ) a)
       pure ⟨τ, .caseResult er ee ea⟩
     | t => throw s!"caseResult: {repr t} is not a result type"
+  | .nil a => pure ⟨.list a, .nil a⟩
+  | .cons x xs => do
+    let ⟨a, ex⟩ ← checkIn fns Γ x
+    let exs ← expect (.list a) "cons tail" (← checkIn fns Γ xs)
+    pure ⟨.list a, .cons ex exs⟩
+  | .foldl step init xs => do
+    let ⟨txs, exs⟩ ← checkIn fns Γ xs
+    match txs with
+    | .list a => do
+      let ⟨b, ei⟩ ← checkIn fns Γ init
+      let es ← expect b "foldl step" (← checkIn fns (a :: b :: Γ) step)
+      pure ⟨b, .foldl es ei exs⟩
+    | t => throw s!"foldl: {repr t} is not a list type"
   | .wrap t x => do
     match t with
     | .named n fs inner => do
@@ -221,6 +237,9 @@ def Expr.erase {Γ : Ctx} {τ : Ty} : Expr Γ τ → UExpr
   | .ok e x => .ok e x.erase
   | .err a x => .err a x.erase
   | .caseResult r e a => .caseResult r.erase e.erase a.erase
+  | .nil a => .nil a
+  | .cons x xs => .cons x.erase xs.erase
+  | .foldl step init xs => .foldl step.erase init.erase xs.erase
   | @Expr.wrap _ n fs t x => .wrap (.named n fs t) x.erase
   | .unwrap x => .unwrap x.erase
   | .call name _ arg => .callRef name arg.erase

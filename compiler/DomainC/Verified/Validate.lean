@@ -28,6 +28,7 @@ partial def tySrc : Ty → String
   | .option a => s!"(.option {tySrc a})"
   | .result e a => s!"(.result {tySrc e} {tySrc a})"
   | .named n fs t => s!"(.named {lq n} [{", ".intercalate (fs.map lq)}] {tySrc t})"
+  | .list a => s!"(.list {tySrc a})"
 
 def varSrc {Γ : Ctx} {τ : Ty} : Var Γ τ → String
   | .here => ".here"
@@ -61,6 +62,9 @@ partial def exprSrc {Γ : Ctx} {τ : Ty} : Expr Γ τ → String
   | .ok e x => s!"(.ok {tySrc e} {exprSrc x})"
   | .err a x => s!"(.err {tySrc a} {exprSrc x})"
   | .caseResult r e a => s!"(.caseResult {exprSrc r} {exprSrc e} {exprSrc a})"
+  | .nil a => s!"(.nil {tySrc a})"
+  | .cons x xs => s!"(.cons {exprSrc x} {exprSrc xs})"
+  | .foldl st i xs => s!"(.foldl {exprSrc st} {exprSrc i} {exprSrc xs})"
   | @Expr.wrap _ n fs t x => s!"(.wrap (n := {lq n}) (fs := [{", ".intercalate (fs.map lq)}]) {exprSrc x})"
   | .unwrap x => s!"(.unwrap {exprSrc x})"
   | @Expr.call _ σ ρ name body arg =>
@@ -71,7 +75,7 @@ partial def userTypes : Ty → List Ty
   | t@(.enum _ _) => [t]
   | t@(.named _ _ inner) => t :: userTypes inner
   | .prod a b | .sum a b | .result a b => userTypes a ++ userTypes b
-  | .option a => userTypes a
+  | .option a | .list a => userTypes a
   | _ => []
 
 def nestConv (xs : List String) : String :=
@@ -107,7 +111,7 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     let quant := if xs.isEmpty then "" else s!"∀ {binders}, "
     let part1 := s!"def ir_{i} : DomainC.IR.Expr [{tySrc d.param}] {tySrc d.result} :=\n  {exprSrc d.body}\n\n"
     let part2 := s!"theorem tv_{i} : {quant}(ir_{i}).eval (.cons {conv} .nil) = DomainC.Verified.ToIR.conv {app} := by\n"
-    let part3 := s!"  intros\n  simp only [DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}, DomainC.Verified.conv_ite]\n"
+    let part3 := s!"  intros\n  simp only [DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}, DomainC.Verified.conv_ite]\n  try simp only [List.foldl_map, List.map_id_fun, id_eq]\n"
     let part4 := "  simp\n  try ((repeat' split) <;> simp_all <;> try omega)\n\n"
     -- composition with the verified backend: Lean definition ↦ JExpr semantics
     let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv (.cons {conv} .nil)) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"

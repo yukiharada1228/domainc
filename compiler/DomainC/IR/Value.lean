@@ -35,6 +35,7 @@ partial def Ty.encode : (τ : Ty) → τ.denote → Json
   | .result _ a, .ok x => Json.mkObj [("_tag", "Ok"), ("value", a.encode x)]
   | .result e _, .error x => Json.mkObj [("_tag", "Error"), ("error", e.encode x)]
   | .named _ fs t, v => Json.mkObj (fs.zip (encodeComps fs.length t v))
+  | .list a, xs => Json.arr (xs.toArray.map (a.encode ·))
 
 /-- Encodings of the `n` components of a right-nested product value. -/
 partial def encodeComps : Nat → (t : Ty) → t.denote → List Json
@@ -80,6 +81,9 @@ partial def Ty.decode : (τ : Ty) → Json → Except String τ.denote
     | "Ok" => exactKeys j ["_tag", "value"]; return .ok (← a.decode (← j.getObjVal? "value"))
     | "Error" => exactKeys j ["_tag", "error"]; return .error (← e.decode (← j.getObjVal? "error"))
     | t => throw s!"bad result tag {t}"
+  | .list a, j => do
+    let arr ← j.getArr?
+    arr.toList.mapM (a.decode ·)
   | .named n fs t, j => do
     exactKeys j fs
     let vs ← fs.mapM fun f => j.getObjVal? f

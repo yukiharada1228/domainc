@@ -14,7 +14,8 @@ type Desc =
   | { readonly k: "sum"; readonly a: Desc; readonly b: Desc }
   | { readonly k: "option"; readonly a: Desc }
   | { readonly k: "result"; readonly e: Desc; readonly a: Desc }
-  | { readonly k: "record"; readonly fs: ReadonlyArray<string>; readonly t: Desc };
+  | { readonly k: "record"; readonly fs: ReadonlyArray<string>; readonly t: Desc }
+  | { readonly k: "list"; readonly a: Desc };
 
 const DECIMAL = /^(0|-?[1-9][0-9]*)$/;
 function own(j: unknown, k: string): boolean {
@@ -83,6 +84,12 @@ function decodeV(d: Desc, j: unknown): Result<unknown, string> {
       if (d.k === "option") return t === "None" ? one("None", null, null) : t === "Some" ? one("Some", "value", d.a) : err("bad option");
       return t === "Ok" ? one("Ok", "value", d.a) : t === "Error" ? one("Error", "error", d.e) : err("bad result");
     }
+    case "list": {
+      if (!Array.isArray(j)) return err("expected array");
+      const out: unknown[] = [];
+      for (const x of j) { const r = decodeV(d.a, x); if (r._tag === "Error") return r; out.push(r.value); }
+      return ok(out);
+    }
     case "record": {
       if (!exact(j, d.fs)) return err("bad record");
       const cs = components(d.fs.length, d.t);
@@ -106,6 +113,7 @@ function encodeV(d: Desc, v: unknown): unknown {
     case "sum": { const o = v as { _tag: string; value: unknown }; return { _tag: o._tag, value: encodeV(o._tag === "Inl" ? d.a : d.b, o.value) }; }
     case "option": { const o = v as { _tag: string; value?: unknown }; return o._tag === "None" ? { _tag: "None" } : { _tag: "Some", value: encodeV(d.a, o.value) }; }
     case "result": { const o = v as { _tag: string; value?: unknown; error?: unknown }; return o._tag === "Ok" ? { _tag: "Ok", value: encodeV(d.a, o.value) } : { _tag: "Error", error: encodeV(d.e, o.error) }; }
+    case "list": return (v as readonly unknown[]).map((x) => encodeV(d.a, x));
     case "record": {
       const cs = components(d.fs.length, d.t);
       const xs = splitN(d.fs.length, v);

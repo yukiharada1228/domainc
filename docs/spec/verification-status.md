@@ -60,3 +60,6 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 
 ## Order の Decider 形（ES Epic、`Domain.OrderES`）
 義務: `generic.decider.*`（全 Decider についての定理 6 件）と、safety.Domain.Order.{decider_exclusive, decider_step_eq, step_is_fold, esMachine_step_eq, decider_shipped_cannot_cancel, decider_cancelled_terminal, replay_example}。不正な（`Valid` でない）イベント履歴の replay は安全とは主張しない（ADR-0018）。
+
+## Ledger（D20、リスト）
+安全性: `total_append`（合計は連結に対して加法的）、`count_spec`、`applyAll_le`（順次出金後の残高は元の残高以下）、`net_spec`。`--backend verified` では lowering の翻訳検証（`tv_i`/`e2e_i`）と `compile_correct` により、`model`/`ir`/`backend` が verified（`emission` は not_verified）。

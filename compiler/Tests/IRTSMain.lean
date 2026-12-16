@@ -48,7 +48,17 @@ def defs : List UDef := [
   { id := "cover.helper", param := .nat, result := .nat, body := .bin "nat.mul" (.var 0) (n 2), export_ := false },
   { id := "cover.calls", param := .nat, result := .nat,
     body := .callRef "cover.helper" (.callRef "cover.helper" (.var 0)) },
-  { id := "cover.unitId", param := .unit, result := .unit, body := .var 0 } ]
+  { id := "cover.unitId", param := .unit, result := .unit, body := .var 0 },
+  -- D20 lists: sum with foldl, prepend, length (element unused), nested let/case
+  { id := "cover.sum", param := .list .nat, result := .nat,
+    body := .foldl (.bin "nat.add" (.var 1) (.var 0)) (n 0) (.var 0) },
+  { id := "cover.prepend", param := .prod .int (.list .int), result := .list .int,
+    body := .cons (.fst (.var 0)) (.cons (.un "int.neg" (.fst (.var 0))) (.snd (.var 0))) },
+  { id := "cover.len", param := .list (.option .bool), result := .nat,
+    body := .foldl (.bin "nat.add" (.var 1) (n 1)) (n 0) (.var 0) },
+  { id := "cover.someCount", param := .list (.option .bool), result := .nat,
+    body := .foldl (.caseOption (.var 0) (.var 1) (.ite (.var 0) (.bin "nat.add" (.var 2) (n 1)) (.var 2))) (n 0) (.var 0) },
+  { id := "cover.unusedLet", param := .nat, result := .nat, body := .let_ (.bin "nat.mul" (.var 0) (n 2)) (.var 1) } ]
 
 def args : List (String × Json) :=
   let nat (k : Nat) := Json.mkObj [("$nat", toString k)]
@@ -65,6 +75,12 @@ def args : List (String × Json) :=
     ("cover.enumOps", Json.arr #["b", true]), ("cover.enumOps", Json.arr #["c", false]),
     ("cover.intOps", Json.arr #[int (-3), int 4]), ("cover.intOps", Json.arr #[int 9007199254740993, int (-2)]),
     ("cover.calls", nat 3), ("cover.unitId", Json.null),
+    ("cover.sum", Json.arr #[]), ("cover.sum", Json.arr #[nat 1, nat 2, nat 9007199254740993]),
+    ("cover.prepend", Json.arr #[int 5, Json.arr #[int 1]]),
+    ("cover.len", Json.arr #[tag "None" none, tag "Some" (some ("value", true))]),
+    ("cover.someCount", Json.arr #[tag "None" none, tag "Some" (some ("value", true)), tag "Some" (some ("value", false)), tag "Some" (some ("value", true))]),
+    ("cover.unusedLet", nat 21),
+    ("cover.sum", Json.arr #[nat 1, int 2]),
     -- malformed: must be rejected identically on both sides
     ("cover.optCase", Json.mkObj [("_tag", "None"), ("value", nat 1)]),
     ("cover.sumCase", tag "Inl" (some ("value", int 5))),

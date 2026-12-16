@@ -146,6 +146,7 @@ partial def lowerTy (t : Expr) : LowerM Ty := do
   | some ``Sum, 2 => return .sum (← lowerTy args[0]!) (← lowerTy args[1]!)
   | some ``Option, 1 => return .option (← lowerTy args[0]!)
   | some ``Except, 2 => return .result (← lowerTy args[0]!) (← lowerTy args[1]!)
+  | some ``List, 1 => return .list (← lowerTy args[0]!)
   | some n, 0 =>
     if let some cs ← enumCtors? n then
       return .enum n.toString (cs.map fun c => c.getString!)
@@ -306,6 +307,22 @@ partial def lowerApp (e : Expr) : LowerM UExpr := do
   if f == ``Option.some && n == 2 then return .some (← lower args[1]!)
   if f == ``Except.ok && n == 3 then return .ok (← lowerTy args[0]!) (← lower args[2]!)
   if f == ``Except.error && n == 3 then return .err (← lowerTy args[1]!) (← lower args[2]!)
+  -- lists (D20): constructors, structural folds, length
+  if f == ``List.nil && n == 1 then return .nil (← lowerTy args[0]!)
+  if f == ``List.cons && n == 3 then return .cons (← lower args[1]!) (← lower args[2]!)
+  if f == ``List.foldl && n == 5 then
+    -- List.foldl {α β} (f : α → β → α) (init : α) (xs : List β)
+    let accTy := args[0]!
+    let elemTy := args[1]!
+    let _ ← lowerTy accTy
+    let _ ← lowerTy elemTy
+    let step ← withLocalDeclD `acc accTy fun a => withLocalDeclD `x elemTy fun xv => do
+      let body := (mkApp2 args[2]! a xv).headBeta
+      withReader (fun c => { c with binders := xv.fvarId! :: a.fvarId! :: c.binders }) (lower body)
+    return .foldl step (← lower args[3]!) (← lower args[4]!)
+  if f == ``List.length && n == 2 then
+    let _ ← lowerTy args[0]!
+    return .foldl (.bin "nat.add" (.var 1) (.litNat 1)) (.litNat 0) (← lower args[1]!)
   -- recursion and pattern matching are rejected with dedicated diagnostics
   let env ← getEnv
   if Lean.Meta.isMatcherCore env f then

@@ -24,6 +24,7 @@ partial def Ty.toJson : Ty → Json
   | .option a => Json.mkObj [("t", "option"), ("a", a.toJson)]
   | .result e a => Json.mkObj [("t", "result"), ("e", e.toJson), ("a", a.toJson)]
   | .named n fs t => Json.mkObj [("t", "named"), ("name", n), ("fields", Json.arr (fs.toArray.map Json.str)), ("a", t.toJson)]
+  | .list a => Json.mkObj [("t", "list"), ("a", a.toJson)]
 
 partial def Ty.fromJson (j : Json) : Except String Ty := do
   let t ← j.getObjValAs? String "t"
@@ -35,6 +36,7 @@ partial def Ty.fromJson (j : Json) : Except String Ty := do
   | "sum" => pure (.sum (← sub "a") (← sub "b"))
   | "option" => pure (.option (← sub "a"))
   | "result" => pure (.result (← sub "e") (← sub "a"))
+  | "list" => pure (.list (← sub "a"))
   | "named" => pure (.named (← j.getObjValAs? String "name") (← j.getObjValAs? (List String) "fields") (← sub "a"))
   | other => throw s!"unknown IR type tag '{other}'"
 
@@ -72,6 +74,9 @@ partial def UExpr.toJson : UExpr → Json
   | .ok e x => Json.mkObj [("k", "ok"), ("other", e.toJson), ("x", x.toJson)]
   | .err a x => Json.mkObj [("k", "err"), ("other", a.toJson), ("x", x.toJson)]
   | .caseResult r e a => Json.mkObj [("k", "caseResult"), ("r", r.toJson), ("error", e.toJson), ("ok", a.toJson)]
+  | .nil a => Json.mkObj [("k", "nil"), ("type", a.toJson)]
+  | .cons x xs => Json.mkObj [("k", "cons"), ("x", x.toJson), ("xs", xs.toJson)]
+  | .foldl st i xs => Json.mkObj [("k", "foldl"), ("step", st.toJson), ("init", i.toJson), ("xs", xs.toJson)]
   | .wrap t x => Json.mkObj [("k", "wrap"), ("type", t.toJson), ("x", x.toJson)]
   | .unwrap x => Json.mkObj [("k", "unwrap"), ("x", x.toJson)]
   | .callRef n a => Json.mkObj [("k", "call"), ("name", n), ("arg", a.toJson)]
@@ -104,6 +109,9 @@ partial def UExpr.fromJson (j : Json) : Except String UExpr := do
   | "ok" => pure (.ok (← t "other") (← e "x"))
   | "err" => pure (.err (← t "other") (← e "x"))
   | "caseResult" => pure (.caseResult (← e "r") (← e "error") (← e "ok"))
+  | "nil" => pure (.nil (← t "type"))
+  | "cons" => pure (.cons (← e "x") (← e "xs"))
+  | "foldl" => pure (.foldl (← e "step") (← e "init") (← e "xs"))
   | "wrap" => pure (.wrap (← t "type") (← e "x"))
   | "unwrap" => pure (.unwrap (← e "x"))
   | "call" => pure (.callRef (← j.getObjValAs? String "name") (← e "arg"))
@@ -116,7 +124,7 @@ def Def.erase (d : Def) : UDef :=
 partial def Ty.wf : Ty → Except String Unit
   | .enum n cs => if cs.eraseDups.length == cs.length then pure () else throw s!"enum {n} has duplicate constructors"
   | .prod a b | .sum a b | .result a b => do a.wf; b.wf
-  | .option a => a.wf
+  | .option a | .list a => a.wf
   | .named n fs t => do
     if fs.eraseDups.length != fs.length then throw s!"record {n} has duplicate fields"
     let some cs := t.components fs.length | throw s!"record {n}: {fs.length} fields do not match {repr t}"
@@ -127,6 +135,9 @@ partial def Ty.wf : Ty → Except String Unit
 partial def UExpr.types : UExpr → List Ty
   | .enumLit t _ | .none t => [t]
   | .inl t x | .inr t x | .ok t x | .err t x => t :: x.types
+  | .nil a => [a]
+  | .cons x xs => x.types ++ xs.types
+  | .foldl st i xs => st.types ++ i.types ++ xs.types
   | .wrap t x => t :: x.types
   | .unwrap x => x.types
   | .callRef _ a => a.types

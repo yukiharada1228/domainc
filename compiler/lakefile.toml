@@ -51,3 +51,7 @@ srcDir = "../examples/expense"
 name = "tv-selftest"
 root = "Tests.ValidateMain"
 supportInterpreter = true
+
+[[lean_lib]]
+name = "Ledger"
+srcDir = "../examples/ledger"

@@ -17,6 +17,8 @@ inductive Ty where
   /-- Nominal record: field names over a right-nested product `t` (#49).
   Purely a naming annotation: it denotes exactly `t`. -/
   | named (name : String) (fields : List String) (t : Ty)
+  /-- Finite lists (D20); processed only by the structural `foldl`. -/
+  | list (a : Ty)
   deriving DecidableEq, Repr, Inhabited
 
 /-- Denotation of IR types as Lean types. -/
@@ -31,6 +33,7 @@ inductive Ty where
   | .option a => Option a.denote
   | .result e a => Except e.denote a.denote
   | .named _ _ t => t.denote
+  | .list a => List a.denote
 
 instance Ty.decEq : (τ : Ty) → DecidableEq τ.denote
   | .bool => inferInstanceAs (DecidableEq Bool)
@@ -55,6 +58,9 @@ instance Ty.decEq : (τ : Ty) → DecidableEq τ.denote
       | .ok _, .error _ => isFalse (by intro hh; cases hh)
       | .error _, .ok _ => isFalse (by intro hh; cases hh)
   | .named _ _ t => Ty.decEq t
+  | .list a =>
+    have := Ty.decEq a
+    inferInstanceAs (DecidableEq (List a.denote))
 
 /-- Typing contexts: de Bruijn, innermost variable first. -/
 abbrev Ctx := List Ty
