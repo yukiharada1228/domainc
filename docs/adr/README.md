@@ -1,0 +1,15 @@
+# Architecture Decision Records
+
+| ADR | タイトル | 状態 |
+|---|---|---|
+| [0001](0001-independent-oss.md) | 独立OSS・フレームワーク非依存 | Accepted（ライセンスは所有者承認待ち） |
+| [0002](0002-lean-owns-semantics.md) | Lean 4が意味論・証明・生成を担当 | Accepted |
+| [0003](0003-go-thin-shell.md) | Goは薄いCLI shell | Accepted |
+| [0004](0004-ir-staging.md) | 型付きIRの段階導入（P1は有限列挙） | Accepted |
+| [0005](0005-proof-trust-boundary.md) | 証明の信頼境界と公理許可リスト | Accepted |
+| [0006](0006-numeric-representation.md) | 数値表現 | Accepted（P2で実装） |
+| [0007](0007-distribution.md) | 配布方式（暫定） | Proposed |
+| [0008](0008-protocol-v1.md) | Worker protocol v1 と終了コード | Accepted |
+| [0009](0009-order-approved-cancel.md) | Order仕様の矛盾解消（approved→cancel） | Accepted（所有者確認待ち） |
+| [0010](0010-toolchain-pins.md) | ツールチェーンの固定 | Accepted |
+| [0011](0011-ts-enum-encoding.md) | 列挙のTypeScript表現 | Accepted |
