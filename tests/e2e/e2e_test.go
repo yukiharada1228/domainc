@@ -698,3 +698,68 @@ func TestStaleBuildRefused(t *testing.T) {
 		t.Error("generated from a stale build")
 	}
 }
+
+// ES Epic (E02, E05): the Decider form of Order.
+func TestOrderDeciderEndToEnd(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if code, log := generate(t, ws, "Domain.OrderES", "gen"); code != 0 {
+		t.Fatalf("generate exit %d\n%s", code, log)
+	}
+	for _, f := range []string{"order_es.ts", "order_es.mmd", "domainc-manifest.json"} {
+		got, _ := os.ReadFile(filepath.Join(ws, "gen", f))
+		gp := filepath.Join(root, "tests", "golden", "order_es", f)
+		if *update {
+			os.MkdirAll(filepath.Dir(gp), 0o755)
+			os.WriteFile(gp, got, 0o644)
+		} else if want, err := os.ReadFile(gp); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("golden mismatch for order_es/%s", f)
+		}
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "gen"}, "include": ["gen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	js := filepath.Join(ws, "js", "order_es.js")
+	// table + events vs Lean (kernel-extracted)
+	out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "machine_harness.mjs"), js, "OrderState", "Command")
+	var jsRows []row
+	json.Unmarshal(out, &jsRows)
+	lean := entryTable(t, "Domain.OrderES")
+	for i := range lean {
+		if lean[i].Events == nil {
+			lean[i].Events = []string{}
+		}
+		if jsRows[i].Events == nil {
+			jsRows[i].Events = []string{}
+		}
+	}
+	if !reflect.DeepEqual(lean, jsRows) {
+		t.Error("Lean and JS differ for Domain.OrderES")
+	}
+	// The Decider form has exactly the P1 transition table (proved in Lean
+	// by decider_step_eq; checked here on the extracted tables).
+	p1 := entryTable(t, "Domain.Order")
+	for i := range p1 {
+		if p1[i].State != lean[i].State || p1[i].Command != lean[i].Command || !reflect.DeepEqual(p1[i].Result, lean[i].Result) {
+			t.Errorf("row %d differs from P1 Order: %v vs %v", i, p1[i], lean[i])
+		}
+	}
+	// Decider laws and replay in JS.
+	out = run(t, ws, "node", filepath.Join(root, "tests", "differential", "decider_harness.mjs"), js,
+		"OrderState", "Command", "OrderEvent", `["submitted","approved","shipped"]`)
+	var facts struct {
+		LawViolations int    `json:"lawViolations"`
+		OkRows        int    `json:"okRows"`
+		Replay        string `json:"replay"`
+	}
+	json.Unmarshal(out, &facts)
+	if facts.LawViolations != 0 || facts.OkRows != 6 {
+		t.Errorf("decider laws: %+v", facts)
+	}
+	// Same value as the kernel-checked theorem Domain.Order.replay_example.
+	if facts.Replay != "shipped" {
+		t.Errorf("replay = %s, want shipped", facts.Replay)
+	}
+}

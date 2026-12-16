@@ -29,6 +29,9 @@ structure Machine where
   eventName : String := "Event"
   eventIdents : List String := []
   emitIdents : State → Command → List String := fun _ _ => []
+  /-- Decider systems (ES Epic): `evolve` as a table of
+  (state, event, next state) identifiers; empty otherwise. -/
+  evolveIdents : List (String × String × String) := []
 
 attribute [instance] Machine.stateEnum Machine.commandEnum Machine.errorEnum
   Machine.stateDecEq Machine.commandDecEq Machine.errorDecEq

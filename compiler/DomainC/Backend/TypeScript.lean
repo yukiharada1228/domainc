@@ -44,6 +44,13 @@ def validate (d : MachineData) : Except String Unit := do
     for (evs, (s, c, ok, _)) in d.rowEvents.zip d.rows do
       for e in evs do unless d.events.contains e do throw s!"row ({s}, {c}) emits unknown event {e}"
       if !ok && !evs.isEmpty then throw s!"failing row ({s}, {c}) emits events"
+  unless d.evolveRows.isEmpty do
+    if d.events.isEmpty then throw "evolve table without events"
+    unless d.evolveRows.length == d.states.length * d.events.length do
+      throw "evolve table does not cover every (state, event) pair exactly once"
+    for (s, e, t) in d.evolveRows do
+      unless d.states.contains s && d.events.contains e && d.states.contains t do
+        throw s!"evolve row ({s}, {e}) is out of range"
   for (s, c, ok, t) in d.rows do
     unless d.states.contains s && d.commands.contains c do throw s!"row ({s}, {c}) is out of range"
     if ok then (unless d.states.contains t do throw s!"row ({s}, {c}) targets unknown state {t}")
@@ -103,6 +110,35 @@ def emit (v : VerifiedMachine) : Except String String := do
           out := out.push s!"          return {arrayLit evs};"
       out := out.push "      }"
     out := out.push "  }"
+    out := out.push "}"
+  unless d.evolveRows.isEmpty do
+    let V := d.eventName
+    out := out.push ""
+    out := out.push "/** Decider: the only way state changes is by applying events. */"
+    out := out.push s!"export function evolve(state: {S}, event: {V}): {S} \{"
+    out := out.push "  switch (state) {"
+    for s in d.states do
+      out := out.push s!"    case {quote s}:"
+      out := out.push "      switch (event) {"
+      for (s', e, t) in d.evolveRows do
+        if s' == s then
+          out := out.push s!"        case {quote e}:"
+          out := out.push s!"          return {quote t};"
+      out := out.push "      }"
+    out := out.push "  }"
+    out := out.push "}"
+    out := out.push ""
+    out := out.push "/** Rebuild state from an event history (pure left fold from the initial state). */"
+    out := out.push s!"export function replay(history: ReadonlyArray<{V}>): {S} \{"
+    out := out.push s!"  let state: {S} = initial{S};"
+    out := out.push "  for (const event of history) state = evolve(state, event);"
+    out := out.push "  return state;"
+    out := out.push "}"
+    out := out.push ""
+    out := out.push "/** Decider: which events a command emits in a state (or a typed error). */"
+    out := out.push s!"export function decide(state: {S}, command: {C}): Result<ReadonlyArray<{V}>, {E}> \{"
+    out := out.push "  const r = step(state, command);"
+    out := out.push "  return r._tag === \"Ok\" ? { _tag: \"Ok\", value: events(state, command) } : r;"
     out := out.push "}"
   return "\n".intercalate out.toList ++ "\n"
 
