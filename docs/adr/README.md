@@ -19,3 +19,4 @@
 | [0015](0015-proof-gate-verify.md) | 証明ゲートとverify | Accepted |
 | [0016](0016-gate-types-kernel-extraction.md) | ゲート型とカーネル簡約による抽出 | Accepted |
 | [0017](0017-rule-dsl.md) | Rule DSLとイベント | Accepted |
+| [0018](0018-decider-event-sourcing.md) | Deciderを正本とするイベントソーシング | Proposed |
