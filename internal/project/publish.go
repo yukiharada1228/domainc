@@ -156,7 +156,7 @@ type Manifest struct {
 	Verification    protocol.Verification `json:"verification"`
 	Obligations     []protocol.Obligation `json:"obligations"`
 	Artifacts       []protocol.Artifact   `json:"artifacts"`
-	EventSchema     *EventSchema          `json:"eventSchema,omitempty"`
+	EventSchemas    []EventSchema         `json:"eventSchemas,omitempty"`
 }
 
 // EventSchema identifies the latest event schema of an event-sourced entry
@@ -171,18 +171,26 @@ type EventSchema struct {
 // ErrSchemaChange marks an incompatible event schema change.
 var ErrSchemaChange = errors.New("incompatible event schema change")
 
-// CheckEventSchema compares a new schema with the one recorded in outDir.
-func CheckEventSchema(outDir string, next *EventSchema) error {
+// CheckEventSchemas compares the schema versions with those recorded in
+// outDir. Refused: dropping the schemas, removing versions, or changing any
+// already-recorded version in place (only appending new versions is allowed;
+// each new version needs a proved upcast, enforced by the worker).
+// The baseline is per output directory.
+func CheckEventSchemas(outDir string, next []EventSchema) error {
 	prev, err := readManifest(outDir)
-	if err != nil || prev == nil || prev.EventSchema == nil || next == nil {
+	if err != nil || prev == nil || len(prev.EventSchemas) == 0 {
 		return err
 	}
-	p := prev.EventSchema
-	switch {
-	case next.Version < p.Version:
-		return fmt.Errorf("%w: version went from %d down to %d", ErrSchemaChange, p.Version, next.Version)
-	case next.Version == p.Version && next.SHA256 != p.SHA256:
-		return fmt.Errorf("%w: schema %s changed without a new version (add a version and a proved upcast)", ErrSchemaChange, next.Type)
+	if len(next) == 0 {
+		return fmt.Errorf("%w: the entry no longer declares its event schemas (recorded: %d versions)", ErrSchemaChange, len(prev.EventSchemas))
+	}
+	if len(next) < len(prev.EventSchemas) {
+		return fmt.Errorf("%w: versions went from %d down to %d", ErrSchemaChange, len(prev.EventSchemas), len(next))
+	}
+	for i, p := range prev.EventSchemas {
+		if next[i].Version != p.Version || next[i].SHA256 != p.SHA256 {
+			return fmt.Errorf("%w: recorded version %d (%s) was changed in place; add a new version with a proved upcast instead", ErrSchemaChange, p.Version, p.Type)
+		}
 	}
 	return nil
 }

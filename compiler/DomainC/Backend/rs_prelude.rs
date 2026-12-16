@@ -148,7 +148,14 @@ impl Json {
 }
 fn quote(s: &str) -> String {
     let mut r = String::from("\"");
-    for c in s.chars() { match c { '"' => r.push_str("\\\""), '\\' => r.push_str("\\\\"), '\n' => r.push_str("\\n"), c => r.push(c) } }
+    for c in s.chars() {
+        match c {
+            '"' => r.push_str("\\\""), '\\' => r.push_str("\\\\"), '\n' => r.push_str("\\n"),
+            '\t' => r.push_str("\\t"), '\r' => r.push_str("\\r"),
+            c if (c as u32) < 0x20 => r.push_str(&format!("\\u{:04x}", c as u32)),
+            c => r.push(c),
+        }
+    }
     r.push('"'); r
 }
 fn skip_ws(b: &[u8], i: &mut usize) { while *i < b.len() && (b[*i] as char).is_ascii_whitespace() { *i += 1; } }
@@ -179,9 +186,16 @@ fn parse_value(b: &[u8], i: &mut usize) -> Result<Json, String> {
                 return Err("bad object".into()); }
         }
         _ => {
+            // strict JSON number: -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?
             let st = *i;
-            while *i < b.len() && (b[*i] == b'-' || b[*i] == b'+' || b[*i] == b'.' || b[*i] == b'e' || b[*i] == b'E' || b[*i].is_ascii_digit()) { *i += 1; }
-            if st == *i { return Err("bad value".into()); }
+            if *i < b.len() && b[*i] == b'-' { *i += 1; }
+            let digits = |i: &mut usize| { let s0 = *i; while *i < b.len() && b[*i].is_ascii_digit() { *i += 1; } *i - s0 };
+            if *i < b.len() && b[*i] == b'0' { *i += 1; } else if digits(i) == 0 { return Err("bad value".into()); }
+            if *i < b.len() && b[*i] == b'.' { *i += 1; if digits(i) == 0 { return Err("bad number".into()); } }
+            if *i < b.len() && (b[*i] == b'e' || b[*i] == b'E') {
+                *i += 1; if *i < b.len() && (b[*i] == b'+' || b[*i] == b'-') { *i += 1; }
+                if digits(i) == 0 { return Err("bad number".into()); }
+            }
             Ok(Json::Num(String::from_utf8_lossy(&b[st..*i]).into_owned()))
         }
     }
@@ -195,13 +209,24 @@ fn parse_str(b: &[u8], i: &mut usize) -> Result<String, String> {
             b'\\' => { *i += 1; if *i >= b.len() { break; }
                 match b[*i] { b'"' => s.push(b'"'), b'\\' => s.push(b'\\'), b'/' => s.push(b'/'), b'n' => s.push(b'\n'),
                     b't' => s.push(b'\t'), b'r' => s.push(b'\r'), b'b' => s.push(8), b'f' => s.push(12),
-                    b'u' => { if *i + 4 >= b.len() { return Err("bad escape".into()); }
-                        let h = std::str::from_utf8(&b[*i + 1..*i + 5]).map_err(|_| "bad escape")?;
-                        let c = u32::from_str_radix(h, 16).map_err(|_| "bad escape")?;
+                    b'u' => {
+                        let hex4 = |at: usize| -> Result<u32, String> {
+                            if at + 4 > b.len() || !b[at..at + 4].iter().all(|c| c.is_ascii_hexdigit()) { return Err("bad escape".into()); }
+                            Ok(u32::from_str_radix(std::str::from_utf8(&b[at..at + 4]).unwrap(), 16).unwrap())
+                        };
+                        let mut c = hex4(*i + 1)?; *i += 4;
+                        if (0xD800..0xDC00).contains(&c) {
+                            if *i + 2 < b.len() && b[*i + 1] == b'\\' && b[*i + 2] == b'u' {
+                                let lo = hex4(*i + 3)?;
+                                if !(0xDC00..0xE000).contains(&lo) { return Err("bad surrogate".into()); }
+                                c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00); *i += 6;
+                            } else { return Err("bad surrogate".into()); }
+                        } else if (0xDC00..0xE000).contains(&c) { return Err("bad surrogate".into()); }
                         let ch = char::from_u32(c).ok_or("bad escape")?; let mut buf = [0u8; 4];
-                        s.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes()); *i += 4; }
+                        s.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes()); }
                     _ => return Err("bad escape".into()) }
                 *i += 1; }
+            c if c < 0x20 => return Err("control character in string".into()),
             c => { s.push(c); *i += 1; }
         }
     }

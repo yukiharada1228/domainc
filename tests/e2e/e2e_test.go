@@ -924,6 +924,12 @@ func TestVerifiedBackendAccount(t *testing.T) {
 	if !strings.Contains(string(out), `"failures":[]`) {
 		t.Errorf("fixtures: %s", out)
 	}
+	// review A1: the proofs cover only TypeScript; Go/Rust + verified is refused
+	for _, tgt := range []string{"go", "rust"} {
+		if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Account", "--target", tgt, "--backend", "verified", "--out", "g-" + tgt}); code != protocol.ExitUnsupported {
+			t.Errorf("verified backend with target %s: exit %d", tgt, code)
+		}
+	}
 	// machines are outside the proof: the verified backend refuses them
 	o.Reset()
 	e.Reset()
@@ -1163,19 +1169,29 @@ func TestBankEventSourcing(t *testing.T) {
 	}
 	var m struct {
 		Verification protocol.Verification `json:"verification"`
-		EventSchema  *struct {
+		EventSchemas []struct {
 			Version int    `json:"version"`
 			Type    string `json:"type"`
 			SHA256  string `json:"sha256"`
-		} `json:"eventSchema"`
+		} `json:"eventSchemas"`
 	}
 	b, _ := os.ReadFile(filepath.Join(ws, "gen", "domainc-manifest.json"))
 	json.Unmarshal(b, &m)
-	if m.EventSchema == nil || m.EventSchema.Version != 2 || m.EventSchema.Type != "Domain.Bank.EventV2" || len(m.EventSchema.SHA256) != 64 {
-		t.Fatalf("event schema in manifest: %+v", m.EventSchema)
+	if len(m.EventSchemas) != 2 || m.EventSchemas[1].Version != 2 || m.EventSchemas[1].Type != "Domain.Bank.EventV2" ||
+		m.EventSchemas[0].Type != "Domain.Bank.Event" || len(m.EventSchemas[0].SHA256) != 64 {
+		t.Fatalf("event schemas in manifest: %+v", m.EventSchemas)
 	}
 	if m.Verification.Model != "verified" {
 		t.Errorf("model: %+v", m.Verification)
+	}
+	var vm struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	vb, _ := os.ReadFile(filepath.Join(ws, "vgen", "domainc-manifest.json"))
+	json.Unmarshal(vb, &vm)
+	// #71: records with enum fields and folds over records are validated
+	if vm.Verification.IR != "verified" || vm.Verification.Backend != "verified" {
+		t.Errorf("Bank verified backend: %+v", vm.Verification)
 	}
 	tsDir := filepath.Join(root, "tests", "ts")
 	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
@@ -1208,12 +1224,15 @@ func TestBankEventSourcing(t *testing.T) {
 	// E07: same version with a different schema is refused; a downgrade too.
 	mp := filepath.Join(ws, "gen", "domainc-manifest.json")
 	orig, _ := os.ReadFile(mp)
-	os.WriteFile(mp, bytes.Replace(orig, []byte(m.EventSchema.SHA256), []byte(strings.Repeat("0", 64)), 1), 0o644)
+	// v1 recorded with a different hash = v1 edited in place
+	os.WriteFile(mp, bytes.Replace(orig, []byte(m.EventSchemas[0].SHA256), []byte(strings.Repeat("0", 64)), 1), 0o644)
 	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Bank", "--out", "gen"}); code != protocol.ExitInput ||
 		!strings.Contains(e.String(), "incompatible event schema change") {
 		t.Errorf("schema change not refused: %d\n%s", code, e.String())
 	}
-	os.WriteFile(mp, bytes.Replace(orig, []byte(`"version": 2`), []byte(`"version": 3`), 1), 0o644)
+	// a recorded third version that the entry no longer has = versions removed
+	withV3 := bytes.Replace(orig, []byte(`"eventSchemas": [`), []byte(`"eventSchemas": [{"version": 1, "type": "x", "sha256": "`+m.EventSchemas[0].SHA256+`"}, {"version": 2, "type": "y", "sha256": "`+m.EventSchemas[1].SHA256+`"}, {"version": 3, "type": "z", "sha256": "c"}],"old": [`), 1)
+	os.WriteFile(mp, withV3, 0o644)
 	e.Reset()
 	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Bank", "--out", "gen"}); code != protocol.ExitInput {
 		t.Errorf("downgrade not refused: %d\n%s", code, e.String())
@@ -1408,4 +1427,17 @@ func TestRustIRBackend(t *testing.T) {
 	ws := t.TempDir()
 	run(t, ws, filepath.Join(root, "compiler", ".lake", "build", "bin", "irts-selftest"), filepath.Join(ws, "gen"))
 	check(filepath.Join(ws, "gen"), "cover.rs", filepath.Join(ws, "gen", "cases.json"), 6)
+}
+
+// Review C: the bundled Rust JSON reader follows the JSON grammar strictly.
+func TestRustPreludeJSON(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	pre, _ := os.ReadFile(filepath.Join(root, "compiler", "DomainC", "Backend", "rs_prelude.rs"))
+	body, _ := os.ReadFile(filepath.Join(root, "tests", "rust", "prelude_json_test.rs"))
+	os.WriteFile(filepath.Join(ws, "main.rs"), append(append(pre, '\n'), body...), 0o644)
+	run(t, ws, "rustc", "--edition", "2021", "-o", "t", "main.rs")
+	if out := string(run(t, ws, "./t")); !strings.Contains(out, "json ok") {
+		t.Errorf("%s", out)
+	}
 }

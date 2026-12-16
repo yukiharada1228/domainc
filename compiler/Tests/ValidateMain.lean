@@ -1,5 +1,6 @@
 import DomainC
 import Account
+import Bank
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -21,4 +22,19 @@ def main : IO UInt32 := do
     else d
   let (okM, _) ← Verified.validateLowering `Account mutated sigs
   IO.println s!"{if okM then "FAIL" else "PASS"} wrong lowering is rejected"
-  return if ok && !okM then 0 else 1
+  -- #71: Bank (records with enum fields, folds over records)
+  let envB ← Verification.loadEnv #[`Bank, `DomainC]
+  let nsB := [``Domain.Bank.decide, ``Domain.Bank.evolve, ``Domain.Bank.replay, ``Domain.Bank.totalDeposited]
+  let (resB, _, _) ← (Frontend.lowerDeclsWithSigs nsB).toIO ctx { env := envB }
+  let .ok (defsB, sigsB) := resB | IO.eprintln "Bank lowering failed"; return 1
+  let (okB, msgsB) ← Verified.validateLowering `Bank defsB sigsB
+  IO.println s!"{if okB then "PASS" else "FAIL"} Bank lowering validates {msgsB.take 1}"
+  -- mutation: swap the deposited/withdrawn effects by giving evolve a wrong body
+  -- (replace evolve's body by the identity on the state component)
+  -- mutation: evolve ignores the event (returns the state unchanged)
+  let mutU := defsB.map fun d =>
+    if d.id == "Domain.Bank.evolve" then { d.erase with body := .fst (.var 0) } else d.erase
+  let .ok mutB := IR.checkModule mutU | IO.eprintln "mutation does not type-check"; return 1
+  let (okMB, _) ← Verified.validateLowering `Bank mutB sigsB
+  IO.println s!"{if okMB then "FAIL" else "PASS"} wrong Bank lowering is rejected"
+  return if ok && !okM && okB && !okMB then 0 else 1

@@ -60,7 +60,15 @@ def defs : List UDef := [
     body := .foldl (.bin "nat.add" (.var 1) (n 1)) (n 0) (.var 0) },
   { id := "cover.someCount", param := .list (.option .bool), result := .nat,
     body := .foldl (.caseOption (.var 0) (.var 1) (.ite (.var 0) (.bin "nat.add" (.var 2) (n 1)) (.var 2))) (n 0) (.var 0) },
-  { id := "cover.unusedLet", param := .nat, result := .nat, body := .let_ (.bin "nat.mul" (.var 0) (n 2)) (.var 1) } ]
+  { id := "cover.unusedLet", param := .nat, result := .nat, body := .let_ (.bin "nat.mul" (.var 0) (n 2)) (.var 1) },
+  -- review A2: arrow bodies that are object literals (let / case binders / fold steps)
+  { id := "cover.letSome", param := .nat, result := .option .nat,
+    body := .let_ (.bin "nat.add" (.var 0) (n 1)) (.some (.var 0)) },
+  { id := "cover.mapOpt", param := .option .nat, result := .option .nat,
+    body := .caseOption (.var 0) (.none .nat) (.some (.bin "nat.add" (.var 0) (n 1))) },
+  { id := "cover.letNone", param := .nat, result := .option .nat, body := .let_ (.var 0) (.none .nat) },
+  { id := "cover.foldOpt", param := .list .nat, result := .option .nat,
+    body := .foldl (.some (.var 0)) (.none .nat) (.var 0) } ]
 
 def args : List (String × Json) :=
   let nat (k : Nat) := Json.mkObj [("$nat", toString k)]
@@ -82,6 +90,8 @@ def args : List (String × Json) :=
     ("cover.len", Json.arr #[tag "None" none, tag "Some" (some ("value", true))]),
     ("cover.someCount", Json.arr #[tag "None" none, tag "Some" (some ("value", true)), tag "Some" (some ("value", false)), tag "Some" (some ("value", true))]),
     ("cover.unusedLet", nat 21),
+    ("cover.letSome", nat 4), ("cover.mapOpt", tag "Some" (some ("value", nat 1))), ("cover.mapOpt", tag "None" none),
+    ("cover.letNone", nat 4), ("cover.foldOpt", Json.arr #[nat 1, nat 2]), ("cover.foldOpt", Json.arr #[]),
     ("cover.sum", Json.arr #[nat 1, int 2]),
     -- malformed: must be rejected identically on both sides
     ("cover.optCase", Json.mkObj [("_tag", "None"), ("value", nat 1)]),

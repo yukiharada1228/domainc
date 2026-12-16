@@ -297,13 +297,17 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	}
 	m := project.Manifest{SchemaVersion: 1, Entry: *entry, Target: tgt, ProtocolVersion: protocol.Version,
 		Verification: r.Verification, Obligations: r.Obligations, Artifacts: arts}
-	if es := eventSchemaOf(r); es != nil {
-		if err := project.CheckEventSchema(outDir, es); err != nil {
-			fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
-			return protocol.ExitInput
-		}
-		m.EventSchema = es
+	es, err := eventSchemasOf(r)
+	if err != nil {
+		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
+		return protocol.ExitToolchain
 	}
+	if err := project.CheckEventSchemas(outDir, es); err != nil {
+		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
+		return protocol.ExitInput
+	}
+	m.EventSchemas = es
+
 	if err := project.Publish(staging, outDir, m); err != nil {
 		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
 		if errors.Is(err, project.ErrWouldOverwrite) || errors.Is(err, project.ErrPath) {
@@ -465,25 +469,35 @@ func firstLine(s string, err error) string {
 	return strings.TrimSpace(strings.SplitN(s, "\n", 2)[0])
 }
 
-// eventSchemaOf extracts the event schema identity reported by the worker.
-func eventSchemaOf(r *protocol.Response) *project.EventSchema {
+// eventSchemasOf extracts the event schema versions reported by the worker.
+// A malformed report is an error (never silently ignored).
+func eventSchemasOf(r *protocol.Response) ([]project.EventSchema, error) {
 	if len(r.Result) == 0 || string(r.Result) == "null" {
-		return nil
+		return nil, nil
 	}
 	var res struct {
-		EventSchema *struct {
+		EventSchemas []struct {
 			Version int             `json:"version"`
 			Type    string          `json:"type"`
 			IR      json.RawMessage `json:"ir"`
-		} `json:"eventSchema"`
+		} `json:"eventSchemas"`
 	}
-	if json.Unmarshal(r.Result, &res) != nil || res.EventSchema == nil {
-		return nil
+	if err := json.Unmarshal(r.Result, &res); err != nil {
+		return nil, fmt.Errorf("malformed event schema report: %w", err)
 	}
-	h := sha256.Sum256(res.EventSchema.IR)
-	return &project.EventSchema{Version: res.EventSchema.Version, Type: res.EventSchema.Type, SHA256: hex.EncodeToString(h[:])}
+	out := []project.EventSchema{}
+	for i, v := range res.EventSchemas {
+		if v.Version != i+1 || len(v.IR) == 0 {
+			return nil, fmt.Errorf("malformed event schema report (version %d)", v.Version)
+		}
+		h := sha256.Sum256(v.IR)
+		out = append(out, project.EventSchema{Version: v.Version, Type: v.Type, SHA256: hex.EncodeToString(h[:])})
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
-
 func (a *App) graph(ctx context.Context, args []string) int {
 	var c common
 	fs := a.flags("graph", &c)

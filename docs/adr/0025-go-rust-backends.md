@@ -20,3 +20,7 @@
 - 状態機械と純粋関数の両方を持つエントリは、生成される型が衝突するため未対応（明示的に拒否）。
 - 検証: testgen の fixture（Account・Ledger・Bank）と全 IR 構文のカバレッジ（不正入力 6 件の拒否を含む）を、Go 上で Lean の期待値と比較する。gofmt に適合し、`go vet` も通る。形式検証は行っていない。
 - `--target rust` も純粋関数に対応した。std だけを使い、生成コードには、最小限の多倍長整数 `BigInt`（符号と 32 ビット桁で加減乗算・比較・10進変換）と JSON リーダを同梱する。`BigInt` は Python の任意精度整数を基準にしたランダムテスト（2^200 規模を含む 312 件）で検証した。コードは式中心（`if`・`match`・ブロック・`fold`）で、値は読み出しのたびに clone する。fixture（Account・Ledger・Bank）とカバレッジ（不正入力 6 件の拒否を含む）を Rust 上で比較し、`-D warnings` でもコンパイルが通る。
+
+## 独立レビューを受けた改訂
+- `--backend verified` は `--target typescript` でしか受け付けない（Go/Rust で backend・ir が verified と表示されてしまう欠陥を修正）。
+- 同梱した Rust の JSON リーダを、JSON の文法に厳密にした（数値の文法、`\u` は16進4桁、サロゲートペア、文字列中の制御文字の拒否、制御文字のエスケープ）。

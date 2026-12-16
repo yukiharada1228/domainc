@@ -23,5 +23,8 @@
 E2E（両 TS バックエンドで fixture、手書きの受入、スキーマの変更・版の降格の拒否）、Go の単体テスト（CheckEventSchema）。
 
 ## 未証明・残課題
-- Bank の lowering の翻訳検証は未達で `ir=not_verified`（#71）。`backend`（compile_correct）は verified。
+- Bank の lowering の翻訳検証は #71 で対応し、`--backend verified` で `model`・`ir`・`backend` が verified（`emission` は not_verified）。
 - 不正な（`Valid` でない）履歴の replay を安全とは主張しない。
+
+## 独立レビューを受けた改訂
+- manifest には最新の版だけでなく、**すべての版**の `{version, type, sha256}` を記録する。前回の記録と比べて、スキーマの宣言をやめる、版を減らす、既存の版をその場で書き換える、のいずれも拒否する（追加だけを許す）。worker の報告を解釈できない場合はエラーにする。比較の基準は出力先ディレクトリごと。

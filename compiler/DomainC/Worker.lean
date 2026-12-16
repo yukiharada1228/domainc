@@ -316,6 +316,12 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       let find (n : Name) := defs.find? (·.id == n.toString)
       let (some a, some dd, some ev) := (find absN, find decN, find evoN)
         | return errResp req.id .internalError "E_INTERNAL" "abstraction definitions missing after lowering"
+      -- review B2/B3: same verification gate as generation; enum-valued abstraction only
+      if let .error m := Verification.certifyIR e.name defs obs errors then
+        let dg : Diagnostic := { code := "E_GATE", message := m }
+        return { base with status := .proofFailed, diagnostics := diags.push dg }
+      unless (match a.result with | .enum _ _ => true | _ => false) do
+        return errResp req.id .inputError "E_ABSTRACT" "the abstraction must return a finite enumeration"
       let dom := e.abstractDomain.bind find
       match Explore.abstractGraph dd ev a dom with
       | .error m => return errResp req.id .internalError "E_ABSTRACT" m
@@ -324,7 +330,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         let domMsg := match e.abstractDomain with
           | some d => s!" (samples restricted to {d} = true)"
           | none => " (all samples, including states that may be unreachable)"
-        let msg := "abstract graph of OBSERVED transitions on sampled states" ++ domMsg ++ ": every edge has a concrete witness; missing edges or unreached abstract states prove nothing (no reachability guarantee)"
+        let msg := "abstract graph of OBSERVED transitions on sampled states" ++ domMsg ++ ": every edge has a concrete witness evaluated by the IR evaluator on the lowered definitions; sampled start states need not be reachable; missing edges or unreached abstract states prove nothing (no reachability guarantee)"
         let note : Diagnostic := { code := "I_ABSTRACT_UNDERAPPROX", severity := "info", message := msg }
         let ws := Json.arr (edges.toArray.map fun x => Json.mkObj [("src", x.src), ("label", x.label), ("dst", x.dst), ("witness", x.witness)])
         let res := Json.mkObj [("kind", "abstract-observed"), ("mermaid", mmd), ("edges", ws)]
@@ -397,6 +403,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let backend := (req.params.getObjValAs? String "backend").toOption.getD "default"
     unless backend == "default" || backend == "verified" do
       return errResp req.id .unsupported "E_BACKEND" s!"unknown backend '{backend}' (default | verified)"
+    -- A1: the proofs (compile_correct, translation validation) cover only the
+    -- TypeScript printed from the proved `compile`; never claim them for other targets.
+    if backend == "verified" && target != "typescript" then
+      return errResp req.id .unsupported "E_BACKEND" s!"the verified backend exists only for target 'typescript' (got '{target}')"
     if backend == "verified" && (mdata.isSome || e.irDecls.isEmpty) then
       return errResp req.id .unsupported "E_BACKEND" "the verified backend covers pure IR logic only (entries without a state machine)"
     -- the verified backend's claim rests on this theorem: audit it too
@@ -446,12 +456,15 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         return errResp req.id .inputError "E_SCHEMA" s!"{e.eventSchemas.length} event schema versions need {e.eventSchemas.length - 1} upcast theorems, got {e.upcasts.length}"
       let env ← Verification.loadEnv #[e.module]
       let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
-      let latest := e.eventSchemas.getLast!
-      let (ty, _, _) ← (Frontend.lowerTypeOf latest).toIO ctx { env }
-      match ty with
-      | .error d => return errResp req.id .unsupported "E_SCHEMA" d.render
-      | .ok t => result := Json.mkObj [("eventSchema", Json.mkObj [("version", (e.eventSchemas.length : Json)),
-                    ("type", latest.toString), ("ir", t.toJson)])]
+      -- every version is reported (not only the latest) so the CLI can
+      -- detect in-place edits of older versions (review A3)
+      let mut vs : Array Json := #[]
+      for (n, i) in e.eventSchemas.zip (List.range e.eventSchemas.length) do
+        let (ty, _, _) ← (Frontend.lowerTypeOf n).toIO ctx { env }
+        match ty with
+        | .error d => return errResp req.id .unsupported "E_SCHEMA" d.render
+        | .ok t => vs := vs.push (Json.mkObj [("version", (i + 1 : Nat)), ("type", n.toString), ("ir", t.toJson)])
+      result := Json.mkObj [("eventSchemas", Json.arr vs)]
     for (n, c) in files do IO.FS.writeFile (dir / n) c
     -- backend=verified only when every artifact came from the proved compile
     -- (DomainC.Verified.compile_correct); emission stays not_verified.
@@ -464,7 +477,16 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := m }
         diagsV := diagsV.push dg
       | .ok (defs, sigs) =>
-        let (ok, msgs) ← Verified.validateLowering e.module defs sigs
+        let (ok0, msgs) ← Verified.validateLowering e.module defs sigs
+        -- review B4: the validated IR must be exactly the IR that was emitted
+        let emittedDefs ← lowerEntryDefs e
+        let same := match emittedDefs with
+          | .ok ed => ed.map (fun d => (d.id, d.erase.body)) == defs.map (fun d => (d.id, d.erase.body))
+          | .error _ => false
+        let ok := ok0 && same
+        if !same then
+          let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := "validated IR differs from the emitted IR; ir stays not_verified" }
+          diagsV := diagsV.push dg
         if ok then
           ver := { ver with ir := "verified" }
           let stmt := s!"for each of {defs.length} definitions: ∀ inputs, (lowered IR).eval (ToIR.conv inputs) = ToIR.conv (Lean definition inputs) [tv_i]; composed with compile_correct: evalJ (compile IR) = some (encode (ToIR.conv (Lean definition inputs))) [e2e_i]"
