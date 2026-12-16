@@ -24,6 +24,8 @@ inductive UExpr where
   | caseOption (o n s : UExpr)
   | ok (e : Ty) (x : UExpr) | err (a : Ty) (x : UExpr)
   | caseResult (r e a : UExpr)
+  | wrap (t : Ty) (x : UExpr)
+  | unwrap (x : UExpr)
   /-- Call of a previously defined function, by stable id (no embedded body:
   a module is a table of definitions, so size stays linear, #50). -/
   | callRef (name : String) (arg : UExpr)
@@ -176,6 +178,17 @@ def checkIn (fns : List Def) (Γ : Ctx) : UExpr → Except String (TExpr Γ)
       let ea ← expect τ "caseResult ok branch" (← checkIn fns (ta :: Γ) a)
       pure ⟨τ, .caseResult er ee ea⟩
     | t => throw s!"caseResult: {repr t} is not a result type"
+  | .wrap t x => do
+    match t with
+    | .named n fs inner => do
+      let ex ← expect inner s!"record {n}" (← checkIn fns Γ x)
+      pure ⟨.named n fs inner, .wrap ex⟩
+    | t => throw s!"wrap: {repr t} is not a record type"
+  | .unwrap x => do
+    let ⟨tx, ex⟩ ← checkIn fns Γ x
+    match tx, ex with
+    | .named _ _ inner, ex => pure ⟨inner, .unwrap ex⟩
+    | t, _ => throw s!"unwrap: {repr t} is not a record type"
   | .callRef name arg => do
     let some d := fns.find? (·.id == name) | throw s!"call of unknown function '{name}'"
     let ea ← expect d.param s!"argument of {name}" (← checkIn fns Γ arg)
@@ -208,6 +221,8 @@ def Expr.erase {Γ : Ctx} {τ : Ty} : Expr Γ τ → UExpr
   | .ok e x => .ok e x.erase
   | .err a x => .err a x.erase
   | .caseResult r e a => .caseResult r.erase e.erase a.erase
+  | @Expr.wrap _ n fs t x => .wrap (.named n fs t) x.erase
+  | .unwrap x => .unwrap x.erase
   | .call name _ arg => .callRef name arg.erase
 
 end DomainC.IR

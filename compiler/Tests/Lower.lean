@@ -74,10 +74,12 @@ open LowerTest in
   expectVal ``add3 (.pair (n 1) (.pair (n 2) (n 3))) "6"
   expectVal ``satSub (.pair (n 3) (n 5)) "0"
   expectVal ``satSub (.pair (n 5) (n 3)) "2"
-  expectVal ``withdraw (.pair (n 3) (.pair (n 10) (n 0))) "ok (7, 0)"
-  expectVal ``withdraw (.pair (n 10) (.pair (n 10) (n 0))) "ok (0, 0)"
-  expectVal ``withdraw (.pair (n 11) (.pair (n 10) (n 0))) "error ()"
-  expectVal ``withdraw (.pair (n 0) (.pair (n 0) (n 0))) "ok (0, 0)"
+  let acct := Ty.named "LowerTest.Acct" ["balance", "limit"] (.prod .nat .nat)
+  let a (b l : Nat) : UExpr := .wrap acct (.pair (n b) (n l))
+  expectVal ``withdraw (.pair (n 3) (a 10 0)) "ok LowerTest.Acct (7, 0)"
+  expectVal ``withdraw (.pair (n 10) (a 10 0)) "ok LowerTest.Acct (0, 0)"
+  expectVal ``withdraw (.pair (n 11) (a 10 0)) "error ()"
+  expectVal ``withdraw (.pair (n 0) (a 0 0)) "ok LowerTest.Acct (0, 0)"
   let color := Ty.enum "LowerTest.Color" ["red", "green", "blue"]
   expectVal ``isWarm (.enumLit color 0) "true"
   expectVal ``isWarm (.enumLit color 1) "true"

@@ -132,7 +132,7 @@ partial def lowerTy (t : Expr) : LowerM Ty := do
     if let some cs ← enumCtors? n then
       return .enum n.toString (cs.map fun c => c.getString!)
     if let some (_, fs) ← structFields? n then
-      return nestProd (← fs.mapM fun (_, ty) => lowerTy ty)
+      return .named n.toString (fs.map fun (f, _) => f.toString) (nestProd (← fs.mapM fun (_, ty) => lowerTy ty))
     fail s!"unsupported type {← showE t}"
   | _, _ => fail s!"unsupported type {← showE t}"
 
@@ -217,7 +217,7 @@ partial def lower (e : Expr) : LowerM UExpr := do
   | .letE n t v b _ => lowerLet n t v b
   | .proj s i x =>
     let some (_, fs) ← structFields? s | fail s!"projection of unsupported structure {s}"
-    return applyPath (← lower x) (prodPath i fs.length)
+    return applyPath (.unwrap (← lower x)) (prodPath i fs.length)
   | .lam .. => fail s!"lambdas / higher-order values are not supported: {← showE e}"
   | .forallE .. => fail s!"types as values are not supported: {← showE e}"
   | .sort .. => fail "sorts are not supported"
@@ -303,7 +303,8 @@ partial def lowerApp (e : Expr) : LowerM UExpr := do
         let ty ← lowerTy (c0 cv.induct)
         return .enumLit ty (cs.idxOf f)
     if let some (_, fs) ← structFields? cv.induct then
-      if n == fs.length then return nestPair (← args.toList.mapM lower)
+      if n == fs.length then
+        return .wrap (← lowerTy (c0 cv.induct)) (nestPair (← args.toList.mapM lower))
     fail s!"unsupported constructor application {← showE e}"
   if let some info := env.getProjectionFnInfo? f then
     if info.fromClass then
@@ -311,7 +312,7 @@ partial def lowerApp (e : Expr) : LowerM UExpr := do
     if n == info.numParams + 1 then
       let some (.ctorInfo cv) := env.find? info.ctorName | fail "bad projection"
       if let some (_, fs) ← structFields? cv.induct then
-        return applyPath (← lower args[n-1]!) (prodPath info.i fs.length)
+        return applyPath (.unwrap (← lower args[n-1]!)) (prodPath info.i fs.length)
     fail s!"unsupported projection {← showE e}"
   match env.find? f with
   | some (.defnInfo _) =>

@@ -318,7 +318,7 @@ func TestAccountDifferential(t *testing.T) {
 		if frozen {
 			f = "true"
 		}
-		return "[" + natJ(bal) + "," + f + "]"
+		return `{"balance":` + natJ(bal) + `,"frozen":` + f + "}"
 	}
 	big := "9007199254740993" // 2^53 + 1
 	type tc struct{ fn, decl, arg string }
@@ -339,6 +339,7 @@ func TestAccountDifferential(t *testing.T) {
 		{W, "Domain.Account.withdraw", "[" + natJ("-1") + "," + acct("10", false) + "]"},
 		{W, "Domain.Account.withdraw", "[" + natJ("01") + "," + acct("10", false) + "]"},
 		{W, "Domain.Account.withdraw", "[{\"$nat\":5}," + acct("10", false) + "]"},
+		{W, "Domain.Account.withdraw", "[" + natJ("1") + `,{"balance":{"$nat":"5"},"frozen":false,"extra":1}]`},
 		{N, "Domain.Account.netChange", "[" + intJ("-3") + "," + natJ("1") + "]"},
 	}
 	var jsCases []irCase
@@ -381,20 +382,20 @@ func TestAccountDifferential(t *testing.T) {
 			t.Errorf("case %d (%s %s): lean=%s js=%s", i, c.fn, c.arg, res.Response.Result, js[i]["result"])
 		}
 	}
-	if rejected != 4 {
-		t.Errorf("expected 4 rejected boundary inputs, got %d", rejected)
+	if rejected != 5 {
+		t.Errorf("expected 5 rejected boundary inputs, got %d", rejected)
 	}
 	// Hand-written acceptance (independent of both implementations).
 	want := map[int]string{
-		0:  `{"_tag":"Ok","value":[{"$nat":"0"},false]}`,
+		0:  `{"_tag":"Ok","value":{"balance":{"$nat":"0"},"frozen":false}}`,
 		1:  `{"_tag":"Error","error":"insufficientFunds"}`,
-		2:  `{"_tag":"Ok","value":[{"$nat":"0"},false]}`,
+		2:  `{"_tag":"Ok","value":{"balance":{"$nat":"0"},"frozen":false}}`,
 		3:  `{"_tag":"Error","error":"insufficientFunds"}`,
 		4:  `{"_tag":"Error","error":"frozen"}`,
-		5:  `{"_tag":"Ok","value":[{"$nat":"9007199254740992"},false]}`,
-		6:  `{"_tag":"Ok","value":[{"$nat":"0"},false]}`,
+		5:  `{"_tag":"Ok","value":{"balance":{"$nat":"9007199254740992"},"frozen":false}}`,
+		6:  `{"_tag":"Ok","value":{"balance":{"$nat":"0"},"frozen":false}}`,
 		8:  `{"_tag":"Error","error":"frozen"}`,
-		7:  `{"_tag":"Ok","value":[{"$nat":"18014398509481986"},false]}`,
+		7:  `{"_tag":"Ok","value":{"balance":{"$nat":"18014398509481986"},"frozen":false}}`,
 		9:  `{"$int":"-7"}`,
 		10: `{"$int":"9007199254740993"}`,
 	}
@@ -495,8 +496,8 @@ func TestIRBackendCoverage(t *testing.T) {
 			t.Errorf("case %d %s %s: lean=%v js=%v", i, c.Fn, c.Arg, c.Expected["result"], js[i]["result"])
 		}
 	}
-	if rejected != 4 {
-		t.Errorf("expected 4 rejected malformed inputs, got %d", rejected)
+	if rejected != 5 {
+		t.Errorf("expected 5 rejected malformed inputs, got %d", rejected)
 	}
 }
 

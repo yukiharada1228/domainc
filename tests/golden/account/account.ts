@@ -58,37 +58,48 @@ export function tagOf(j: unknown): unknown {
   return field(j, "_tag");
 }
 
-export function Domain_Account_deposit(arg: readonly [Nat, readonly [Nat, boolean]]): Result<readonly [Nat, boolean], "insufficientFunds" | "frozen"> {
-  let v0: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">;
-  if (arg[1][1]) {
-    const v1: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen"> = { _tag: "Error", error: "frozen" };
-    v0 = v1;
+export function Domain_Account_deposit(arg: readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }]): Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> {
+  const v0: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+  let v1: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">;
+  if (v0[1]) {
+    const v2: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Error", error: "frozen" };
+    v1 = v2;
   } else {
-    const v2: readonly [Nat, boolean] = [natAdd(arg[1][0], arg[0]), arg[1][1]];
-    const v3: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen"> = { _tag: "Ok", value: v2 };
-    v0 = v3;
+    const v3: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+    const v4: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+    const v5: readonly [Nat, boolean] = [natAdd(v3[0], arg[0]), v4[1]];
+    const v6: readonly [Nat, boolean] = v5;
+    const v7: { readonly balance: Nat; readonly frozen: boolean } = { balance: v6[0], frozen: v6[1] };
+    const v8: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Ok", value: v7 };
+    v1 = v8;
   }
-  return v0;
+  return v1;
 }
 
-export function Domain_Account_withdraw(arg: readonly [Nat, readonly [Nat, boolean]]): Result<readonly [Nat, boolean], "insufficientFunds" | "frozen"> {
-  let v0: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">;
-  if (arg[1][1]) {
-    const v1: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen"> = { _tag: "Error", error: "frozen" };
-    v0 = v1;
+export function Domain_Account_withdraw(arg: readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }]): Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> {
+  const v0: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+  let v1: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">;
+  if (v0[1]) {
+    const v2: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Error", error: "frozen" };
+    v1 = v2;
   } else {
-    let v2: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">;
-    if ((arg[0] <= arg[1][0])) {
-      const v3: readonly [Nat, boolean] = [natSub(arg[1][0], arg[0]), arg[1][1]];
-      const v4: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen"> = { _tag: "Ok", value: v3 };
-      v2 = v4;
+    const v3: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+    let v4: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">;
+    if ((arg[0] <= v3[0])) {
+      const v5: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+      const v6: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+      const v7: readonly [Nat, boolean] = [natSub(v5[0], arg[0]), v6[1]];
+      const v8: readonly [Nat, boolean] = v7;
+      const v9: { readonly balance: Nat; readonly frozen: boolean } = { balance: v8[0], frozen: v8[1] };
+      const v10: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Ok", value: v9 };
+      v4 = v10;
     } else {
-      const v5: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen"> = { _tag: "Error", error: "insufficientFunds" };
-      v2 = v5;
+      const v11: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Error", error: "insufficientFunds" };
+      v4 = v11;
     }
-    v0 = v2;
+    v1 = v4;
   }
-  return v0;
+  return v1;
 }
 
 export function Domain_Account_netChange(arg: readonly [Nat, Nat]): bigint {
@@ -109,23 +120,23 @@ export function enc3(v: boolean): unknown {
   return v;
 }
 
-export function dec2(j: unknown): Result<readonly [Nat, boolean], string> {
-  if (!Array.isArray(j) || j.length !== 2) return err("expected pair");
-  const a = dec1(j[0] as unknown); if (a._tag === "Error") return a;
-  const b = dec3(j[1] as unknown); if (b._tag === "Error") return b;
-  return ok([a.value, b.value] as const);
+export function dec2(j: unknown): Result<{ readonly balance: Nat; readonly frozen: boolean }, string> {
+  if (!exactKeys(j, ["balance", "frozen"])) return err("bad record");
+  const f_balance = dec1(field(j, "balance")); if (f_balance._tag === "Error") return f_balance;
+  const f_frozen = dec3(field(j, "frozen")); if (f_frozen._tag === "Error") return f_frozen;
+  return ok({ balance: f_balance.value, frozen: f_frozen.value });
 }
-export function enc2(v: readonly [Nat, boolean]): unknown {
-  return [enc1(v[0]), enc3(v[1])];
+export function enc2(v: { readonly balance: Nat; readonly frozen: boolean }): unknown {
+  return { balance: enc1(v.balance), frozen: enc3(v.frozen) };
 }
 
-export function dec0(j: unknown): Result<readonly [Nat, readonly [Nat, boolean]], string> {
+export function dec0(j: unknown): Result<readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }], string> {
   if (!Array.isArray(j) || j.length !== 2) return err("expected pair");
   const a = dec1(j[0] as unknown); if (a._tag === "Error") return a;
   const b = dec2(j[1] as unknown); if (b._tag === "Error") return b;
   return ok([a.value, b.value] as const);
 }
-export function enc0(v: readonly [Nat, readonly [Nat, boolean]]): unknown {
+export function enc0(v: readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }]): unknown {
   return [enc1(v[0]), enc2(v[1])];
 }
 
@@ -136,13 +147,13 @@ export function enc5(v: "insufficientFunds" | "frozen"): unknown {
   return v;
 }
 
-export function dec4(j: unknown): Result<Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">, string> {
+export function dec4(j: unknown): Result<Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">, string> {
   const t = tagOf(j);
   if (t === "Ok" && exactKeys(j, ["_tag", "value"])) { const x = dec2(field(j, "value")); return x._tag === "Ok" ? ok({ _tag: "Ok", value: x.value }) : x; }
   if (t === "Error" && exactKeys(j, ["_tag", "error"])) { const x = dec5(field(j, "error")); return x._tag === "Ok" ? ok({ _tag: "Error", error: x.value }) : x; }
   return err("bad result");
 }
-export function enc4(v: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">): unknown {
+export function enc4(v: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">): unknown {
   return v._tag === "Ok" ? { _tag: "Ok", value: enc2(v.value) } : { _tag: "Error", error: enc5(v.error) };
 }
 
@@ -164,18 +175,18 @@ export function enc7(v: bigint): unknown {
 }
 
 /** Decode a JSON argument for Domain_Account_deposit; rejects malformed or negative Nat input. */
-export function decode_Domain_Account_deposit_arg(j: unknown): Result<readonly [Nat, readonly [Nat, boolean]], string> {
+export function decode_Domain_Account_deposit_arg(j: unknown): Result<readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }], string> {
   return dec0(j);
 }
-export function encode_Domain_Account_deposit_result(v: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">): unknown {
+export function encode_Domain_Account_deposit_result(v: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">): unknown {
   return enc4(v);
 }
 
 /** Decode a JSON argument for Domain_Account_withdraw; rejects malformed or negative Nat input. */
-export function decode_Domain_Account_withdraw_arg(j: unknown): Result<readonly [Nat, readonly [Nat, boolean]], string> {
+export function decode_Domain_Account_withdraw_arg(j: unknown): Result<readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }], string> {
   return dec0(j);
 }
-export function encode_Domain_Account_withdraw_result(v: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">): unknown {
+export function encode_Domain_Account_withdraw_result(v: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">): unknown {
   return enc4(v);
 }
 

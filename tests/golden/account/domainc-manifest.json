@@ -79,7 +79,7 @@
   "artifacts": [
     {
       "path": "account.ts",
-      "sha256": "001d577dbb1f09001f7d48e867ad2beded14acd071c56338923cb0af0e762359"
+      "sha256": "b0e8ac6ff78161ca67123fcbb3a9adc96031261b4adc6407edbdd9c602600830"
     }
   ]
 }
