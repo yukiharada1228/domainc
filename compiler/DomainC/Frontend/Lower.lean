@@ -47,9 +47,19 @@ structure LCtx where
   (`false` = fst, `true` = snd). -/
   params : List (FVarId × List Bool) := []
 
+/-- Lean-level signature of a lowered definition (for translation
+validation, D17): parameter types and result type as Lean source text. -/
+structure LeanSig where
+  id : String
+  decl : Name
+  params : List String
+  result : String
+  deriving Inhabited
+
 /-- Lowered definitions so far, in dependency order (callees first). -/
 structure LState where
   defs : Array UDef := #[]
+  sigs : Array LeanSig := #[]
 
 abbrev LowerM := ReaderT LCtx (StateT LState (ExceptT Diag MetaM))
 
@@ -70,6 +80,14 @@ def showE (e : Expr) : LowerM String := do
   return toString (← ppExpr e)
 
 /-! ## Types -/
+
+/-- Render an (allow-listed) Lean type as source text with full names. -/
+partial def renderType (t : Expr) : LowerM String := do
+  let t := t.consumeMData
+  match t.getAppFn, t.getAppArgs with
+  | .const n _, #[] => return "@" ++ n.toString
+  | .const n _, args => return "(@" ++ n.toString ++ " " ++ " ".intercalate (← args.toList.mapM renderType) ++ ")"
+  | _, _ => fail s!"cannot render type {← showE t}"
 
 def enumCtors? (n : Name) : MetaM (Option (List Name)) := do
   let some (.inductInfo iv) := (← getEnv).find? n | return none
@@ -349,14 +367,17 @@ partial def lowerDeclCore (n : Name) (exported : Bool) : LowerM Unit := do
       let params := xs.toList.map (·.fvarId!) |>.zip paths
       let ub ← withReader (fun c => { c with binders := [], params }) (lower body)
       let ud : UDef := { id := n.toString, param := nestProd tys.toList, result := resTy, body := ub, export_ := exported }
-      modify fun st => { st with defs := st.defs.push ud }
+      let ptys ← xs.toList.mapM fun x => do renderType (← instantiateMVars (← x.fvarId!.getDecl).type)
+      let rty ← renderType (← instantiateMVars (← inferType body))
+      let sig : LeanSig := { id := n.toString, decl := n, params := ptys, result := rty }
+      modify fun st => { st with defs := st.defs.push ud, sigs := st.sigs.push sig }
 
 end
 
 /-- Lower explicitly requested entry points (sharing one definition table,
 so every function is lowered once) and re-type-check the module. Helpers
 reached only through calls are included with `export_ := false`. -/
-def lowerDecls (ns : List Name) : MetaM (Except Diag (List Def)) := do
+def lowerDeclsWithSigs (ns : List Name) : MetaM (Except Diag (List Def × List LeanSig)) := do
   let act : LowerM Unit := do
     for n in ns do
       if (← get).defs.any (·.id == n.toString) then
@@ -367,8 +388,11 @@ def lowerDecls (ns : List Name) : MetaM (Except Diag (List Def)) := do
   | .error d => return .error d
   | .ok (_, st) =>
     match checkModule st.defs.toList with
-    | .ok ds => return .ok ds
+    | .ok ds => return .ok (ds, st.sigs.toList)
     | .error msg => return .error { decl := ns.headD Name.anonymous, message := s!"lowered IR failed to type-check: {msg}" }
+
+def lowerDecls (ns : List Name) : MetaM (Except Diag (List Def)) := do
+  return (← lowerDeclsWithSigs ns).map (·.1)
 
 /-- Lower a single entry point; returns its definition (helpers are inlined
 by reference in its typed body). -/

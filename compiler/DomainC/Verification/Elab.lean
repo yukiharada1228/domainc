@@ -34,6 +34,16 @@ def elabFile (path : System.FilePath) (displayName : String) (mainModule : Name)
   let s ← IO.processCommands inputCtx parserState cmdState
   return { env := s.commandState.env, messages := s.commandState.messages.toList }
 
+/-- Elaborate source text (not a file) as module `mainModule`. -/
+def elabString (input : String) (displayName : String) (mainModule : Name) : IO ElabResult := do
+  let inputCtx := Parser.mkInputContext input displayName
+  let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  let (env, messages) ← processHeader header {} messages inputCtx
+  let env := env.setMainModule mainModule
+  let cmdState := Command.mkState env messages {}
+  let s ← IO.processCommands inputCtx parserState cmdState
+  return { env := s.commandState.env, messages := s.commandState.messages.toList }
+
 /-- Range (start line, end line) of a declaration in `env`. -/
 def declLines (env : Environment) (n : Name) : IO (Option (Nat × Nat)) := do
   let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }

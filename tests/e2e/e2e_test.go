@@ -905,7 +905,8 @@ func TestVerifiedBackendAccount(t *testing.T) {
 	}
 	b, _ := os.ReadFile(filepath.Join(ws, "gen", "domainc-manifest.json"))
 	json.Unmarshal(b, &m)
-	if m.Verification.Backend != "verified" || m.Verification.Emission != "not_verified" || m.Verification.IR != "not_verified" {
+	// D17: lowering validated per definition (tv_i, e2e_i) => ir=verified
+	if m.Verification.Backend != "verified" || m.Verification.Emission != "not_verified" || m.Verification.IR != "verified" {
 		t.Errorf("manifest verification = %+v", m.Verification)
 	}
 	if code := a.Run(context.Background(), []string{"testgen", "--entry", "Domain.Account"}); code != 0 {

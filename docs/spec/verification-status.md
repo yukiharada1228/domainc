@@ -3,7 +3,7 @@
 | 段階 | 値 | 意味 |
 |---|---|---|
 | `model` | `verified` | 登録 Spec の必須義務がカーネルで検査され、公理監査（ADR-0005）を通過した |
-| `ir` | `not_verified` | IR は未導入（P2） |
+| `ir` | `not_verified`（既定）/ `verified`（`--backend verified` で、全定義の翻訳検証 `tv_i` と合成 `e2e_i` がカーネルで通った場合） | ADR-0024。定義ごとの検証で、lowering の一般的な証明ではない |
 | `backend` | `not_verified`（既定）/ `verified`（`--backend verified`、IR のみ） | 検証済みバックエンドは `DomainC.Verified.compile_correct` で IR→JExpr の意味保存を証明済み（ADR-0023） |
 | `emission` | `not_verified` | JExpr→TS テキストの印字器と、実際の JS エンジンとの対応は未証明（P6 #27） |
 

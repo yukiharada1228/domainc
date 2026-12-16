@@ -46,3 +46,8 @@ supportInterpreter = true
 [[lean_lib]]
 name = "Expense"
 srcDir = "../examples/expense"
+
+[[lean_exe]]
+name = "tv-selftest"
+root = "Tests.ValidateMain"
+supportInterpreter = true
