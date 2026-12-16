@@ -26,6 +26,8 @@ cp -R compiler/.lake/build/lib/lean "$stage/compiler/.lake/build/lib/"
   while read -r f; do mkdir -p "$stage/compiler/$(dirname "$f")"; cp "compiler/$f" "$stage/compiler/$f"; done
 git ls-files -co --exclude-standard -- examples | while read -r f; do mkdir -p "$stage/$(dirname "$f")"; cp "$f" "$stage/$f"; done
 cp LICENSE README.md SECURITY.md "$stage/"
+# third-party notices of the Lean toolchain (GMP, libuv, mimalloc, LLVM, ...)
+cp "$(cd compiler && lean --print-prefix)/LICENSES" "$stage/THIRD_PARTY_LICENSES"
 mkdir -p "$stage/docs" && cp -R docs/security docs/spec "$stage/docs/"
 
 # SBOM (CycloneDX 1.5, no timestamps)
@@ -43,6 +45,12 @@ cat > "$stage/sbom.cdx.json" <<JSON
     { "type": "library", "name": "lean4 (runtime statically linked into domainc-worker; .olean libraries)",
       "version": "$lean_ver", "purl": "pkg:github/leanprover/lean4@v$lean_ver",
       "licenses": [ { "license": { "id": "Apache-2.0" } } ] },
+    { "type": "library", "name": "GNU MP (GMP), statically linked via the Lean runtime",
+      "licenses": [ { "expression": "LGPL-3.0-or-later OR GPL-2.0-or-later" } ] },
+    { "type": "library", "name": "libuv, statically linked via the Lean runtime",
+      "licenses": [ { "license": { "id": "MIT" } } ] },
+    { "type": "library", "name": "mimalloc, statically linked via the Lean runtime",
+      "licenses": [ { "license": { "id": "MIT" } } ] },
     { "type": "library", "name": "go standard library", "version": "$gover",
       "purl": "pkg:golang/std@$gover", "licenses": [ { "license": { "id": "BSD-3-Clause" } } ] }
   ],

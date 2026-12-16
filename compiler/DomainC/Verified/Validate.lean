@@ -20,14 +20,20 @@ open Lean DomainC.IR
 
 def lq (s : String) : String := "\"" ++ s ++ "\""
 
+/-- A list of string literals without list-literal notation (`[a, b]` is a
+syntax extension that is unavailable when the worker re-elaborates after
+importing modules in-process). -/
+def lstr (xs : List String) : String :=
+  xs.foldr (fun x acc => s!"(List.cons {lq x} {acc})") "List.nil"
+
 partial def tySrc : Ty → String
   | .bool => ".bool" | .unit => ".unit" | .nat => ".nat" | .int => ".int"
-  | .enum n cs => s!"(.enum {lq n} [{", ".intercalate (cs.map lq)}])"
+  | .enum n cs => s!"(.enum {lq n} {lstr cs})"
   | .prod a b => s!"(.prod {tySrc a} {tySrc b})"
   | .sum a b => s!"(.sum {tySrc a} {tySrc b})"
   | .option a => s!"(.option {tySrc a})"
   | .result e a => s!"(.result {tySrc e} {tySrc a})"
-  | .named n fs t => s!"(.named {lq n} [{", ".intercalate (fs.map lq)}] {tySrc t})"
+  | .named n fs t => s!"(.named {lq n} {lstr fs} {tySrc t})"
   | .list a => s!"(.list {tySrc a})"
 
 def varSrc {Γ : Ctx} {τ : Ty} : Var Γ τ → String
@@ -65,7 +71,7 @@ partial def exprSrc {Γ : Ctx} {τ : Ty} : Expr Γ τ → String
   | .nil a => s!"(.nil {tySrc a})"
   | .cons x xs => s!"(.cons {exprSrc x} {exprSrc xs})"
   | .foldl st i xs => s!"(.foldl {exprSrc st} {exprSrc i} {exprSrc xs})"
-  | @Expr.wrap _ n fs t x => s!"(.wrap (n := {lq n}) (fs := [{", ".intercalate (fs.map lq)}]) {exprSrc x})"
+  | @Expr.wrap _ n fs t x => s!"(.wrap (n := {lq n}) (fs := {lstr fs}) {exprSrc x})"
   | .unwrap x => s!"(.unwrap {exprSrc x})"
   | @Expr.call _ σ ρ name body arg =>
     s!"(.call {lq name} ({exprSrc body} : DomainC.IR.Expr [{tySrc σ}] {tySrc ρ}) {exprSrc arg})"

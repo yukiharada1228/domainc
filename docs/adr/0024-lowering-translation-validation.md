@@ -17,3 +17,7 @@ Lean の定義から IR への lowering（ADR-0013）は MetaM のプログラ�
 - これは**定義ごとの検証**で、lowering アルゴリズムの一般的な正しさの証明ではない。新しいエントリでは、タクティックが証明できない場合に `not_verified` になる（偽の verified にはならない）。
 - **emission**（JExpr→TS テキストの印字器、プレリュード、コーデック）と、実際の JS エンジンとの対応は未検証。印字器とパーサの往復の検証は #65 で追跡する。
 - Account の実績: `model=verified ir=verified backend=verified emission=not_verified`。
+
+## 独立レビューを受けた改訂
+- 検証した IR と出力した IR が同一であることを、定義ごとに確認する（異なれば ir=not_verified）。
+- 検証用ソースではリストリテラル構文を使わない（worker 内で別のモジュールを読み込んだ後は、構文拡張が使えないため）。この問題で、Account の翻訳検証が失敗していたのを修正した。

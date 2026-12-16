@@ -53,14 +53,14 @@ partial def pr (names : List String) (depth : Nat) : JExpr → PM String
   | .cond c t f => do return s!"({← pr names depth c} ? {← pr names depth t} : {← pr names depth f})"
   | .letE ty resTy e b => do
     let v := s!"_v{depth}"
-    return s!"((({v}: {ty}): {resTy} => {← pr (v :: names) (depth + 1) b})({← pr names depth e}))"
+    return s!"((({v}: {ty}): {resTy} => ({← pr (v :: names) (depth + 1) b}))({← pr names depth e}))"
   | .caseTag s tA fA a fB b tyS tyA tyB tyRes => do
     let sv := s!"s{depth}"
     let v := s!"_v{depth}"
     let branch (f : Option String) (ty : String) (body : JExpr) : PM String := match f with
       | none => pr names (depth + 1) body
       | some fld => do
-        return s!"((({v}: {ty}): {tyRes} => {← pr (v :: names) (depth + 1) body})({sv}.{fld}))"
+        return s!"((({v}: {ty}): {tyRes} => ({← pr (v :: names) (depth + 1) body}))({sv}.{fld}))"
     return s!"((({sv}: {tyS}): {tyRes} => ({sv}._tag === {q tA} ? {← branch fA tyA a} : {← branch fB tyB b}))({← pr names depth s}))"
   | .nil => pure "[]"
   | .cons x xs => do return s!"[{← pr names depth x}, ...{← pr names depth xs}]"
@@ -68,7 +68,7 @@ partial def pr (names : List String) (depth : Nat) : JExpr → PM String
     let vx := s!"_x{depth}"
     let va := s!"_a{depth}"
     let body ← pr (vx :: va :: names) (depth + 1) step
-    return s!"({← pr names depth xs}).reduce<{tyB}>((({va}: {tyB}, {vx}: {tyA}): {tyB} => {body}), {← pr names depth init})"
+    return s!"({← pr names depth xs}).reduce<{tyB}>((({va}: {tyB}, {vx}: {tyA}): {tyB} => ({body})), {← pr names depth init})"
   | .call name pTy rTy body arg => do
     let fn ← StateT.lift (fnName name)
     match (← get).owners.find? (·.1 == fn) with
