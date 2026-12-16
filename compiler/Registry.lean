@@ -2,6 +2,7 @@ import DomainC.Worker
 import Order
 import Account
 import Expense
+import Ledger
 /-!
 # Production entry-point registry (P1)
 
@@ -36,6 +37,11 @@ def entries : List DomainC.Worker.Entry := [
                ``Domain.Order.step_is_fold, ``Domain.Order.esMachine_step_eq,
                ``Domain.Order.decider_shipped_cannot_cancel, ``Domain.Order.decider_cancelled_terminal,
                ``Domain.Order.replay_example],
-    fileStem := "order_es", source := some "../examples/order/Order.lean" } ]
+    fileStem := "order_es", source := some "../examples/order/Order.lean" },
+  { name := "Domain.Ledger", module := `Ledger,
+    safety := [``Domain.Ledger.total_append, ``Domain.Ledger.count_spec,
+               ``Domain.Ledger.applyAll_le, ``Domain.Ledger.net_spec],
+    irDecls := [``Domain.Ledger.total, ``Domain.Ledger.count, ``Domain.Ledger.net, ``Domain.Ledger.applyAll],
+    fileStem := "ledger", source := some "../examples/ledger/Ledger.lean" } ]
 
 end DomainC.Registry

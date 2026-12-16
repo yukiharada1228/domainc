@@ -25,6 +25,17 @@ instance {α : Type} {a : Ty} [ToIR α a] : ToIR (Option α) (.option a) :=
 instance {ε α : Type} {e a : Ty} [ToIR ε e] [ToIR α a] : ToIR (Except ε α) (.result e a) :=
   ⟨fun | .ok x => .ok (ToIR.conv x) | .error x => .error (ToIR.conv x)⟩
 
+instance {α : Type} {a : Ty} [ToIR α a] : ToIR (List α) (.list a) := ⟨List.map ToIR.conv⟩
+
+@[simp] theorem conv_list {α : Type} {a : Ty} [ToIR α a] (xs : List α) :
+    (ToIR.conv xs : (Ty.list a).denote) = xs.map ToIR.conv := rfl
+
+/-- On base types the representation is the identity (lets `simp` remove
+`List.map ToIR.conv` over numbers and booleans). -/
+@[simp] theorem conv_nat_eq_id : (ToIR.conv : Nat → Ty.nat.denote) = id := rfl
+@[simp] theorem conv_int_eq_id : (ToIR.conv : Int → Ty.int.denote) = id := rfl
+@[simp] theorem conv_bool_eq_id : (ToIR.conv : Bool → Ty.bool.denote) = id := rfl
+
 @[simp] theorem conv_nat (n : Nat) : (ToIR.conv n : Ty.nat.denote) = n := rfl
 @[simp] theorem conv_int (i : Int) : (ToIR.conv i : Ty.int.denote) = i := rfl
 @[simp] theorem conv_bool (b : Bool) : (ToIR.conv b : Ty.bool.denote) = b := rfl

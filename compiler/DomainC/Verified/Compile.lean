@@ -39,6 +39,7 @@ partial def tsTy : Ty → String
   | .option a => s!"\{ readonly _tag: \"None\" } | \{ readonly _tag: \"Some\"; readonly value: {tsTy a} }"
   | .result e a => s!"\{ readonly _tag: \"Ok\"; readonly value: {tsTy a} } | \{ readonly _tag: \"Error\"; readonly error: {tsTy e} }"
   | .named _ _ t => tsTy t
+  | .list a => s!"ReadonlyArray<{tsTy a}>"
 
 def compile {Γ : Ctx} {τ : Ty} : Expr Γ τ → JExpr
   | .var x => .var x.toNat
@@ -64,6 +65,9 @@ def compile {Γ : Ctx} {τ : Ty} : Expr Γ τ → JExpr
   | .ok _ x => .tagged "Ok" "value" (compile x)
   | .err _ x => .tagged "Error" "error" (compile x)
   | @Expr.caseResult _ te ta τ r e a => .caseTag (compile r) "Ok" (some "value") (compile a) (some "error") (compile e) (tsTy (.result te ta)) (tsTy ta) (tsTy te) (tsTy τ)
+  | .nil _ => .nil
+  | .cons x xs => .cons (compile x) (compile xs)
+  | @Expr.foldl _ a b step init xs => .foldl (tsTy a) (tsTy b) (compile step) (compile init) (compile xs)
   | .wrap x => compile x
   | .unwrap x => compile x
   | @Expr.call _ σ ρ name body arg => .call name (tsTy σ) (tsTy ρ) (compile body) (compile arg)
@@ -82,6 +86,8 @@ def enumsWf {Γ : Ctx} {τ : Ty} : Expr Γ τ → Bool
   | .caseOption o n s => enumsWf o && enumsWf n && enumsWf s
   | .caseResult r e a => enumsWf r && enumsWf e && enumsWf a
   | .call _ body arg => enumsWf body && enumsWf arg
+  | .cons x xs => enumsWf x && enumsWf xs
+  | .foldl step init xs => enumsWf step && enumsWf init && enumsWf xs
   | _ => true
 
 theorem encEnv_get {Γ : Ctx} {τ : Ty} (ρ : Env Γ) (x : Var Γ τ) :
@@ -131,6 +137,21 @@ theorem unJ_correct {a b : Ty} (op : UnOp a b) (x : a.denote) :
 
 theorem encEnv_cons {Γ : Ctx} {σ : Ty} (v : σ.denote) (ρ : Env Γ) :
     encode σ v :: encEnv ρ = encEnv (Env.cons v ρ) := rfl
+
+/-- The compiled fold over the encoded list computes the encoded fold. -/
+theorem foldlM_encode {Γ : Ctx} {a b : Ty} (step : Expr (a :: b :: Γ) b) (ρ : Env Γ)
+    (hstep : ∀ ρ' : Env (a :: b :: Γ), evalJ (encEnv ρ') (compile step) = some (encode b (step.eval ρ')))
+    (xs : List a.denote) (acc : b.denote) :
+    (xs.map (encode a)).foldlM (fun acc' v => evalJ (v :: acc' :: encEnv ρ) (compile step)) (encode b acc) =
+      some (encode b (xs.foldl (fun acc x => step.eval (.cons x (.cons acc ρ))) acc)) := by
+  induction xs generalizing acc with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.map_cons, List.foldlM_cons, List.foldl_cons]
+    have h := hstep (.cons x (.cons acc ρ))
+    simp only [encEnv] at h
+    rw [h]
+    exact ih _
 
 /-- **Semantic preservation of the backend** (kernel-checked): compiled code
 evaluates to the encoding of the IR evaluator's result. -/
@@ -215,6 +236,16 @@ theorem compile_correct {Γ : Ctx} {τ : Ty} (e : Expr Γ τ) :
     cases hv : r.eval ρ with
     | ok x => simp [encode, lookupField, bindField, encEnv_cons, iha (.cons x ρ) h.2]
     | error x => simp [encode, lookupField, bindField, encEnv_cons, ihe (.cons x ρ) h.1.2]
+  | nil a => intro _ _; rfl
+  | cons x xs ihx ihxs =>
+    intro ρ h
+    simp only [enumsWf, Bool.and_eq_true] at h
+    simp [compile, evalJ, ihx ρ h.1, ihxs ρ h.2, Expr.eval, encode]
+  | foldl step init xs ihs ihi ihxs =>
+    intro ρ h
+    simp only [enumsWf, Bool.and_eq_true] at h
+    simp only [compile, evalJ, ihi ρ h.1.2, ihxs ρ h.2, Expr.eval, encode, Option.bind_eq_bind, Option.bind_some]
+    exact foldlM_encode step ρ (fun ρ' => ihs ρ' h.1.1) _ _
   | wrap x ih => intro ρ h; simp only [enumsWf] at h; simpa [compile, Expr.eval, encode] using ih ρ h
   | unwrap x ih => intro ρ h; simp only [enumsWf] at h; simpa [compile, Expr.eval, encode] using ih ρ h
   | call name body arg ihb iha =>

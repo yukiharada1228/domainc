@@ -112,3 +112,15 @@ def modJson : Json := moduleToJson "test.account" [withdrawU]
 #guard !(loadModule (moduleToJson "m" [withdrawU, withdrawU])).toBool   -- duplicate id
 #guard !(UExpr.fromJson (Json.mkObj [("k", "nat"), ("v", (5 : Nat))])).toBool  -- JSON number, not string
 #guard !(UExpr.fromJson (Json.mkObj [("k", "loop")])).toBool
+
+-- D20 lists
+#guard (check [] (.cons (.litNat 1) (.nil .nat))).toBool
+#guard !(check [] (.cons (.litNat 1) (.nil .bool))).toBool               -- element type
+#guard !(check [] (.foldl (.var 0) (.litNat 0) (.litNat 3))).toBool      -- not a list
+#guard !(check [] (.foldl (.litBool true) (.litNat 0) (.nil .nat))).toBool -- step type
+#guard match check [.list .nat] (.foldl (.bin "nat.add" (.var 1) (.var 0)) (.litNat 0) (.var 0)) with
+  | .ok ⟨.nat, e⟩ => Ty.show .nat (e.eval (.cons [1, 2, 9007199254740993] .nil)) == "9007199254740996"
+  | _ => false
+theorem foldl_sum_example :
+    (Expr.foldl (.bin .natAdd (.var (.there .here)) (.var .here)) (.litNat 0) (.var .here) : Expr [.list .nat] .nat).eval
+      (.cons [1, 2, 3] .nil) = 6 := rfl

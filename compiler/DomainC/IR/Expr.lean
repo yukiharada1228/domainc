@@ -90,6 +90,12 @@ inductive Expr : Ctx → Ty → Type where
   /-- Enter / leave a nominal record type (no runtime effect, #49). -/
   | wrap {Γ n fs t} : Expr Γ t → Expr Γ (.named n fs t)
   | unwrap {Γ n fs t} : Expr Γ (.named n fs t) → Expr Γ t
+  /-- Lists (D20). `foldl step init xs` is the only list eliminator: the
+  recursion is structural, so evaluation stays total. In `step`, variable 0
+  is the element and variable 1 the accumulator. -/
+  | nil {Γ} (a : Ty) : Expr Γ (.list a)
+  | cons {Γ a} : Expr Γ a → Expr Γ (.list a) → Expr Γ (.list a)
+  | foldl {Γ a b} : Expr (a :: b :: Γ) b → Expr Γ b → Expr Γ (.list a) → Expr Γ b
   /-- Static call of a named closed unary function body. -/
   | call {Γ σ ρ} (name : String) : Expr [σ] ρ → Expr Γ σ → Expr Γ ρ
 
@@ -134,6 +140,9 @@ def Expr.eval {Γ : Ctx} {τ : Ty} : Expr Γ τ → Env Γ → τ.denote
   | .caseResult r e a, ρ => match r.eval ρ with
     | .error v => e.eval (.cons v ρ)
     | .ok v => a.eval (.cons v ρ)
+  | .nil _, _ => []
+  | .cons x xs, ρ => x.eval ρ :: xs.eval ρ
+  | .foldl step init xs, ρ => (xs.eval ρ).foldl (fun acc x => step.eval (.cons x (.cons acc ρ))) (init.eval ρ)
   | .wrap x, ρ => x.eval ρ
   | .unwrap x, ρ => x.eval ρ
   | .call _ body arg, ρ => body.eval (.cons (arg.eval ρ) .nil)

@@ -37,13 +37,14 @@ partial def tyTS : Ty → String
   | .named _ fs t => match t.components fs.length with
     | some cs => "{ " ++ "; ".intercalate ((fs.zip cs).map fun (f, c) => s!"readonly {f}: {tyTS c}") ++ " }"
     | none => "never"
+  | .list a => s!"ReadonlyArray<{tyTS a}>"
 
 partial def checkTy : Ty → Except String Unit
   | .enum n cs => do
     for c in cs do checkIdent s!"constructor of {n}" c
     checkDistinct s!"constructor of {n}" cs
   | .prod a b | .sum a b | .result a b => do checkTy a; checkTy b
-  | .option a => checkTy a
+  | .option a | .list a => checkTy a
   | .named n fs t => do
     for f in fs do checkIdent s!"field of {n}" f
     checkDistinct s!"field of {n}" fs
@@ -76,6 +77,13 @@ def freshVar : M String := do
 def bindConst (ty : Ty) (rhs : String) : M String := do
   let x ← freshVar
   emitLine s!"const {x}: {tyTS ty} = {rhs};"
+  return x
+
+/-- Bind a user-visible variable (`let`, case binders) that the body may not
+read; `void x;` keeps `noUnusedLocals` satisfied without changing meaning. -/
+def bindUser (ty : Ty) (rhs : String) : M String := do
+  let x ← bindConst ty rhs
+  emitLine s!"void {x};"
   return x
 
 /-- Run `k` as a nested block; returns its lines and result expression. -/
@@ -162,7 +170,7 @@ partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M Str
   | .enumEq a b => do return s!"({← go names a} === {← go names b})"
   | @Expr.let_ _ σ _ e b => do
     let v ← go names e
-    let x ← bindConst σ v
+    let x ← bindUser σ v
     go (x :: names) b
   | .ite c t f => do
     let cv ← go names c
@@ -190,15 +198,15 @@ partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M Str
     let sv ← bindConst (.sum a b) (← go names s)
     let res ← freshVar
     emitLine s!"let {res}: {tyTS τ};"
-    let bl ← block (do let x ← bindConst a s!"{sv}.value"; go (x :: names) l)
-    let br ← block (do let x ← bindConst b s!"{sv}.value"; go (x :: names) r)
+    let bl ← block (do let x ← bindUser a s!"{sv}.value"; go (x :: names) l)
+    let br ← block (do let x ← bindUser b s!"{sv}.value"; go (x :: names) r)
     emitBranch res s!"if ({sv}._tag === \"Inl\")" bl br
     return res
   | @Expr.caseOption _ a _ o n s => do
     let ov ← bindConst (.option a) (← go names o)
     let res ← freshVar
     emitLine s!"let {res}: {tyTS τ};"
-    let bs ← block (do let x ← bindConst a s!"{ov}.value"; go (x :: names) s)
+    let bs ← block (do let x ← bindUser a s!"{ov}.value"; go (x :: names) s)
     let bn ← block (go names n)
     emitBranch res s!"if ({ov}._tag === \"Some\")" bs bn
     return res
@@ -206,10 +214,26 @@ partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M Str
     let rv ← bindConst (.result e a) (← go names r)
     let res ← freshVar
     emitLine s!"let {res}: {tyTS τ};"
-    let bo ← block (do let x ← bindConst a s!"{rv}.value"; go (x :: names) ba)
-    let bErr ← block (do let x ← bindConst e s!"{rv}.error"; go (x :: names) be)
+    let bo ← block (do let x ← bindUser a s!"{rv}.value"; go (x :: names) ba)
+    let bErr ← block (do let x ← bindUser e s!"{rv}.error"; go (x :: names) be)
     emitBranch res s!"if ({rv}._tag === \"Ok\")" bo bErr
     return res
+  | .nil a => bindConst (.list a) "[]"
+  | @Expr.cons _ a x xs => do
+    let xv ← go names x
+    let xsv ← go names xs
+    bindConst (.list a) s!"[{xv}, ...{xsv}]"
+  | @Expr.foldl _ a b step init xs => do
+    let xsv ← go names xs
+    let acc ← freshVar
+    emitLine s!"let {acc}: {tyTS b} = {← go names init};"
+    let x := "_" ++ (← freshVar)
+    emitLine s!"for (const {x} of {xsv}) \{"
+    let (body, r) ← block (go (x :: acc :: names) step)
+    modify fun st => { st with lines := st.lines ++ body }
+    emitLine s!"  {acc} = {r};"
+    emitLine "}"
+    return acc
   | @Expr.wrap _ n fs t x => do
     let xv ← bindConst t (← go names x)
     let fields := (List.range fs.length).zip fs |>.map fun (i, f) => s!"{f}: {compAccess xv i fs.length}"
@@ -273,6 +297,10 @@ partial def codecIdx (τ : Ty) : M Nat := do
       pure (s!"const t = tagOf(j);\n  if (t === \"None\" && exactKeys(j, [\"_tag\"])) return ok(\{ _tag: \"None\" });\n  if (t === \"Some\" && exactKeys(j, [\"_tag\", \"value\"])) \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Some\", value: x.value }) : x; }\n  return err(\"bad option\");",
             s!"return v._tag === \"None\" ? \{ _tag: \"None\" } : \{ _tag: \"Some\", value: enc{ia}(v.value) };")
     | .named _ _ _ => pure ("", "")
+    | .list a => do
+      let ia ← codecIdx a
+      pure (s!"if (!Array.isArray(j)) return err(\"expected array\");\n  const out: {tyTS a}[] = [];\n  for (const x of j) \{ const d = dec{ia}(x as unknown); if (d._tag === \"Error\") return d; out.push(d.value); }\n  return ok(out);",
+            s!"return v.map((x) => enc{ia}(x));")
     | .result e a => do
       let ie ← codecIdx e
       let ia ← codecIdx a

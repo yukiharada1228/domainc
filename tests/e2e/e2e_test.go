@@ -506,8 +506,8 @@ func TestIRBackendCoverage(t *testing.T) {
 				t.Errorf("case %d %s %s: lean=%v js=%v", i, c.Fn, c.Arg, c.Expected["result"], js[i]["result"])
 			}
 		}
-		if rejected != 5 {
-			t.Errorf("%s: expected 5 rejected malformed inputs, got %d", mod, rejected)
+		if rejected != 6 {
+			t.Errorf("%s: expected 6 rejected malformed inputs, got %d", mod, rejected)
 		}
 	}
 }
@@ -1097,5 +1097,45 @@ func TestSarifDiagnostics(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("no positioned proof failure in SARIF:\n%s", out)
+	}
+}
+
+// D20: lists and structural folds (Ledger) on both TS backends; the verified
+// backend also validates the lowering (ir=verified).
+func TestLedgerLists(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	for _, c := range [][]string{
+		{"generate", "--entry", "Domain.Ledger", "--out", "gen"},
+		{"generate", "--entry", "Domain.Ledger", "--backend", "verified", "--out", "vgen"},
+		{"testgen", "--entry", "Domain.Ledger"},
+	} {
+		if code := a.Run(context.Background(), c); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", c, code, o.String(), e.String())
+		}
+	}
+	var m struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	b, _ := os.ReadFile(filepath.Join(ws, "vgen", "domainc-manifest.json"))
+	json.Unmarshal(b, &m)
+	if m.Verification.IR != "verified" || m.Verification.Backend != "verified" {
+		t.Errorf("verified backend manifest: %+v", m.Verification)
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "."}, "include": ["gen/*.ts", "vgen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	for _, mod := range []string{"gen", "vgen"} {
+		out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "fixture_runner.mjs"),
+			filepath.Join(ws, "js", mod, "ledger.js"), filepath.Join(ws, "fixtures", "ledger.fixtures.json"))
+		if !strings.Contains(string(out), `"failures":[]`) || !strings.Contains(string(out), `"total":202`) {
+			t.Errorf("%s: %s", mod, out)
+		}
 	}
 }

@@ -16,5 +16,6 @@ partial def Ty.show : (τ : Ty) → τ.denote → String
   | .result _ a, .ok x => s!"ok {a.show x}"
   | .result e _, .error x => s!"error {e.show x}"
   | .named n _ t, v => s!"{n} {t.show v}"
+  | .list a, xs => "[" ++ ", ".intercalate (xs.map (a.show ·)) ++ "]"
 
 end DomainC.IR

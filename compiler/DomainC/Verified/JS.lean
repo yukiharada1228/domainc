@@ -54,6 +54,11 @@ inductive JExpr where
   /-- `if (s._tag === tagA) { [const v = s.fA;] a } else { [const v = s.fB;] b }` -/
   | caseTag (s : JExpr) (tagA : String) (fA : Option String) (a : JExpr) (fB : Option String) (b : JExpr)
       (tyS tyA tyB tyRes : String)
+  /-- Lists (D20): `[]`, `[x, ...xs]` and `xs.reduce(step, init)`; in
+  `step`, variable 0 is the element and variable 1 the accumulator. -/
+  | nil
+  | cons (x xs : JExpr)
+  | foldl (tyA tyB : String) (step init xs : JExpr)
   /-- Call of a closed one-argument function body; `name` and the signature
   strings are for printing only (no semantics). -/
   | call (name : String) (paramTy resTy : String) (body arg : JExpr)
@@ -117,6 +122,17 @@ def evalJ (env : List JVal) : JExpr → Option JVal
         else evalJ (← bindField env kvs fB) b
       | _ => none
     | _ => none
+  | .nil => some (.arr [])
+  | .cons x xs => do
+    let v ← evalJ env x
+    match ← evalJ env xs with
+    | .arr vs => some (.arr (v :: vs))
+    | _ => none
+  | .foldl _ _ step init xs => do
+    let i ← evalJ env init
+    match ← evalJ env xs with
+    | .arr vs => vs.foldlM (fun acc v => evalJ (v :: acc :: env) step) i
+    | _ => none
   | .call _ _ _ body arg => do evalJ [← evalJ env arg] body
 
 /-! ## Value encoding (the runtime representation of IR values) -/
@@ -135,6 +151,7 @@ def encode : (τ : Ty) → τ.denote → JVal
   | .result _ a, .ok x => .obj [("_tag", .str "Ok"), ("value", encode a x)]
   | .result e _, .error x => .obj [("_tag", .str "Error"), ("error", encode e x)]
   | .named _ _ t, v => encode t v
+  | .list a, xs => .arr (xs.map (encode a))
 
 def encEnv : {Γ : Ctx} → Env Γ → List JVal
   | [], .nil => []

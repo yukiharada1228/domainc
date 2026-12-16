@@ -27,7 +27,13 @@ def big : Nat := 9007199254740993 + 1
 def condT (b : Bool) : Nat := cond b 1 2
 def unitV (_u : Unit) : Unit := ()
 
+def lsum (xs : List Nat) : Nat := xs.foldl (fun acc x => acc + x) 0
+def llen (xs : List Bool) : Nat := xs.length
+def lmk (a b : Int) : List Int := [a, b, a - b]
+def lnamed (xs : List Nat) : Nat := xs.foldl Nat.add 0
+
 -- negatives
+def lappend (xs : List Nat) : List Nat := xs ++ xs
 def fact : Nat → Nat
   | 0 => 1
   | n + 1 => (n + 1) * fact n
@@ -104,6 +110,11 @@ open LowerTest in
   -- Lean's own evaluation agrees on the same inputs.
   unless (add3 1 2 3, satSub 3 5, sign (-5), withLet 4, big) == (6, 0, -1, 25, 9007199254740994) do
     throwError "Lean evaluation disagrees with expectations"
+  expectVal ``lsum (.cons (n 1) (.cons (n 2) (.nil .nat))) "3"
+  expectVal ``llen (.cons (.litBool true) (.nil .bool)) "1"
+  expectVal ``lmk (.pair (.litInt 5) (.litInt 7)) "[5, 7, -2]"
+  expectReject ``lnamed "allow-list"
+  expectReject ``lappend "allow-list"
   expectReject ``fact "recursion is not supported"
   expectReject ``viaMatch "match expressions are not supported"
   expectReject ``implicitArg "implicit/instance parameter"
@@ -115,4 +126,4 @@ open LowerTest in
   expectReject ``higher "unsupported type"
   expectReject ``pointFree "bind all"
   expectReject ``callsFact "recursion is not supported"
-  expectReject ``listy "unsupported type"
+  expectVal ``listy (n 4) "[4]"   -- lists are supported since D20
