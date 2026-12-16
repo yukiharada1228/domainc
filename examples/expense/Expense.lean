@@ -1,5 +1,6 @@
 import DomainC.Model.Rules
 import DomainC.Model.Spec
+import DomainC.Model.Derive
 /-!
 # Expense example (P3, Rule DSL)
 
@@ -34,13 +35,7 @@ inductive Event where | submitted | managerApproved | directorApproved | sentBac
 
 def roles : List Role := [.employee, .manager, .director, .finance]
 
-instance : FiniteEnum State where
-  all := [.draft, .submitted, .managerApproved, .approved, .returned, .paid]
-  ident | .draft => "draft" | .submitted => "submitted" | .managerApproved => "managerApproved"
-        | .approved => "approved" | .returned => "returned" | .paid => "paid"
-  complete := by intro a; cases a <;> decide
-  nodup := by decide
-  identsNodup := by decide
+derive_finite_enum State
 
 instance : FiniteEnum Command where
   all := [.submit, .resubmit] ++ roles.map .approve ++ roles.map .sendBack ++ roles.map .pay
@@ -58,21 +53,9 @@ instance : FiniteEnum Command where
   nodup := by decide
   identsNodup := by decide
 
-instance : FiniteEnum Error where
-  all := [.invalidTransition, .unauthorized]
-  ident | .invalidTransition => "invalidTransition" | .unauthorized => "unauthorized"
-  complete := by intro a; cases a <;> decide
-  nodup := by decide
-  identsNodup := by decide
+derive_finite_enum Error
 
-instance : FiniteEnum Event where
-  all := [.submitted, .managerApproved, .directorApproved, .sentBack, .resubmitted, .paid]
-  ident | .submitted => "submitted" | .managerApproved => "managerApproved"
-        | .directorApproved => "directorApproved" | .sentBack => "sentBack"
-        | .resubmitted => "resubmitted" | .paid => "paid"
-  complete := by intro a; cases a <;> decide
-  nodup := by decide
-  identsNodup := by decide
+derive_finite_enum Event
 
 def Command.kind : Command → Kind
   | .submit => .submit | .resubmit => .resubmit | .approve _ => .approve
