@@ -98,3 +98,34 @@ func TestGenerateRefusesHandwritten(t *testing.T) {
 		t.Fatal("handwritten file overwritten")
 	}
 }
+
+func TestInitAndConfig(t *testing.T) {
+	d := chdir(t)
+	a, o, e := app(t, "ok")
+	if code := a.Run(context.Background(), []string{"init", "--entry", "X.Y"}); code != 0 {
+		t.Fatalf("init: %d %s", code, e)
+	}
+	if !bytes.Contains(o.Bytes(), []byte("wrote domainc.toml")) {
+		t.Error(o.String())
+	}
+	b, _ := os.ReadFile(filepath.Join(d, "domainc.toml"))
+	if code := a.Run(context.Background(), []string{"init"}); code != 1 {
+		t.Error("init must refuse to overwrite")
+	}
+	if b2, _ := os.ReadFile(filepath.Join(d, "domainc.toml")); !bytes.Equal(b, b2) {
+		t.Error("domainc.toml modified")
+	}
+	// entry comes from the config file
+	if code := a.Run(context.Background(), []string{"check"}); code != 0 {
+		t.Errorf("check with config entry: %d %s", code, e)
+	}
+	// an invalid config is an input error for commands that need it
+	os.WriteFile(filepath.Join(d, "domainc.toml"), []byte("[project]\nunknown = 1\n"), 0o644)
+	e.Reset()
+	if code := a.Run(context.Background(), []string{"check"}); code != 1 {
+		t.Errorf("invalid config: exit %d", code)
+	}
+	if !bytes.Contains(e.Bytes(), []byte("unknown key")) {
+		t.Error(e.String())
+	}
+}

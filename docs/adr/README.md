@@ -22,3 +22,4 @@
 | [0018](0018-decider-event-sourcing.md) | Deciderを正本とするイベントソーシング | Proposed |
 | [0019](0019-bounded-exploration.md) | 有限到達可能性探索と反例 | Accepted |
 | [0020](0020-testgen.md) | testgen | Accepted |
+| [0021](0021-dx-config-doctor-init.md) | 設定ファイル・doctor・init | Accepted |
