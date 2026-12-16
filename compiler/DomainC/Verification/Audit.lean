@@ -60,11 +60,23 @@ def ppTypeOrMissing (env : Environment) (c : Name) : String :=
   | some ci => toString ci.type.getAppFn.constName
   | none => "<missing>"
 
+/-- Locate the Lean sysroot of the toolchain pinned by the compiler project.
+The worker lives at `<compiler>/.lake/build/bin/<exe>`; `lean` is resolved
+with that directory as cwd so elan honours `<compiler>/lean-toolchain`,
+independent of the caller's working directory. `LEAN_SYSROOT` overrides. -/
+def leanSysroot (compilerDir : System.FilePath) : IO System.FilePath := do
+  if let some p ← IO.getEnv "LEAN_SYSROOT" then return p
+  let out ← IO.Process.output { cmd := "lean", args := #["--print-prefix"], cwd := compilerDir }
+  if out.exitCode != 0 then
+    throw <| IO.userError s!"cannot locate Lean sysroot (lean --print-prefix in {compilerDir}): {out.stderr}"
+  return out.stdout.trimRight
+
 /-- Load the compiled `.olean`s of `modules` into a fresh environment. -/
 def loadEnv (modules : Array Name) : IO Environment := do
   let app ← IO.appPath
-  let libDir := (app.parent.bind (·.parent)).getD "." / "lib" / "lean"
-  initSearchPath (← findSysroot) [libDir]
+  let buildDir := (app.parent.bind (·.parent)).getD "."
+  let compilerDir := ((buildDir.parent).bind (·.parent)).getD "."
+  initSearchPath (← leanSysroot compilerDir) [buildDir / "lib" / "lean"]
   importModules (modules.map ({ module := · })) {}
 
 end DomainC.Verification
