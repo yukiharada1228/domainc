@@ -35,6 +35,15 @@ def validate (d : MachineData) : Except String Unit := do
   unless d.states.contains d.initial do throw "initial state is not a state"
   unless d.rows.length == d.states.length * d.commands.length do
     throw "transition table does not cover every (state, command) pair exactly once"
+  unless d.events.isEmpty && d.rowEvents.all (·.isEmpty) do
+    checkIdent "event type name" d.eventName
+    checkDistinct "type name" [d.stateName, d.commandName, d.errorName, d.eventName]
+    for e in d.events do checkIdent "event" e
+    checkDistinct "event" d.events
+    unless d.rowEvents.length == d.rows.length do throw "event table does not match the transition table"
+    for (evs, (s, c, ok, _)) in d.rowEvents.zip d.rows do
+      for e in evs do unless d.events.contains e do throw s!"row ({s}, {c}) emits unknown event {e}"
+      if !ok && !evs.isEmpty then throw s!"failing row ({s}, {c}) emits events"
   for (s, c, ok, t) in d.rows do
     unless d.states.contains s && d.commands.contains c do throw s!"row ({s}, {c}) is out of range"
     if ok then (unless d.states.contains t do throw s!"row ({s}, {c}) targets unknown state {t}")
@@ -76,6 +85,25 @@ def emit (v : VerifiedMachine) : Except String String := do
     out := out.push "      }"
   out := out.push "  }"
   out := out.push "}"
+  unless d.events.isEmpty do
+    let V := d.eventName
+    out := out.push ""
+    out := out.push s!"export type {V} = {unionType d.events};"
+    out := out.push s!"export const all{V}s: ReadonlyArray<{V}> = {arrayLit d.events};"
+    out := out.push ""
+    out := out.push "/** Events emitted by `step` (empty when the step fails). */"
+    out := out.push s!"export function events(state: {S}, command: {C}): ReadonlyArray<{V}> \{"
+    out := out.push "  switch (state) {"
+    for s in d.states do
+      out := out.push s!"    case {quote s}:"
+      out := out.push "      switch (command) {"
+      for ((s', c, _, _), evs) in d.rows.zip d.rowEvents do
+        if s' == s then
+          out := out.push s!"        case {quote c}:"
+          out := out.push s!"          return {arrayLit evs};"
+      out := out.push "      }"
+    out := out.push "  }"
+    out := out.push "}"
   return "\n".intercalate out.toList ++ "\n"
 
 end DomainC.Backend.TypeScript

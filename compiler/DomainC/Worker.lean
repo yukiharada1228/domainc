@@ -37,60 +37,75 @@ structure Entry where
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
 
-/-- Generic theorems every finite machine relies on, audited by name. -/
+/-- Library theorems (proved once for *every* machine) that the emitted
+table relies on; reported as `generic.*`, not as entry-specific facts. The
+trivial `step ↔ Transition` equivalence of P1 is not listed. -/
 def genericObligations : List (String × Name) := [
-  ("model.step_relation_sound_complete", ``DomainC.Machine.step_iff_transition),
-  ("model.determinism", ``DomainC.Machine.transition_deterministic),
-  ("model.table_sound", ``DomainC.Machine.table_sound),
-  ("model.table_complete", ``DomainC.Machine.table_complete)]
+  ("generic.determinism", ``DomainC.Machine.transition_deterministic),
+  ("generic.table_sound", ``DomainC.Machine.table_sound),
+  ("generic.table_complete", ``DomainC.Machine.table_complete)]
 
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }
 
-/-- Run the strict-mode audit. Returns obligations and failure diagnostics. -/
+/-- Named-theorem obligations (spec fields are audited separately). -/
 def obligationChecks (e : Entry) : List (String × Name) :=
-  let specConst := e.machine.getD Name.anonymous
-  (if e.machine.isSome then
-    [("model.initial_invariant", specConst), ("model.preserves_invariant", specConst)] else []) ++
   e.safety.map (fun n => ("safety." ++ n.toString, n)) ++
   (if e.machine.isSome then genericObligations else [])
 
 def auditIn (env : Environment) (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
-  let mut obs := #[]
-  let mut diags := #[]
-  let specConst := e.machine.getD Name.anonymous
+  let mut obs : Array Obligation := #[]
+  let mut diags : Array Diagnostic := #[]
+  -- Spec fields, audited one by one (not the whole spec constant).
+  if let some specConst := e.machine then
+    match Verification.specFields env specConst with
+    | .error m => diags := diags.push { code := "E_SPEC", message := m }
+    | .ok (_, inv, initP, presP) =>
+      if Verification.invIsTrivial env inv then
+        let msg := s!"{specConst}: the model invariant is `True`; invariant obligations are vacuous and not reported"
+        diags := diags.push { code := "I_TRIVIAL_INVARIANT", severity := "info", message := msg }
+      else
+        for (oid, pf) in [("model.initial_invariant", initP), ("model.preserves_invariant", presP)] do
+          let stmt := s!"field of {specConst}"
+          match Verification.auditExpr env pf with
+          | .ok axs => obs := obs.push { id := oid, status := "proved", decl := specConst.toString, statement := stmt, axioms := axs.map (·.toString) }
+          | .rejected axs bad =>
+            let o : Obligation := { id := oid, status := "rejected", decl := specConst.toString, statement := stmt, axioms := axs.map (·.toString) }
+            obs := obs.push o
+            let msg := s!"{oid} depends on non-allowlisted axioms: {bad.toList}"
+            diags := diags.push { code := "E_PROOF_AXIOM", obligationId := some oid, message := msg }
+          | .missing => pure ()
   let checks := obligationChecks e
-  if checks.isEmpty then
-    diags := diags.push { code := "E_NO_OBLIGATIONS", message := "entry declares no proof obligations; nothing can be verified" }
   let ids := checks.map (·.1)
   if ids.eraseDups.length != ids.length then
     diags := diags.push { code := "E_DUPLICATE_OBLIGATION", message := s!"duplicate obligation ids in {ids}" }
   for (oid, decl) in checks do
-    let stmt ← if decl == specConst then
-        pure s!"proof field of {decl} : {Verification.ppTypeOrMissing env decl}"
-      else Verification.ppType env decl
+    let stmt ← Verification.ppType env decl
     match Verification.auditConst env decl with
     | .ok axs =>
-      obs := obs.push { id := oid, status := "proved", decl := decl.toString, statement := stmt,
-                        axioms := axs.map (·.toString) }
+      obs := obs.push { id := oid, status := "proved", decl := decl.toString, statement := stmt, axioms := axs.map (·.toString) }
+      if oid.startsWith "safety." && !Verification.statementMentionsModule env decl e.module then
+        let msg := s!"{decl}: its statement does not mention anything defined in {e.module}"
+        diags := diags.push { code := "E_UNRELATED_STATEMENT", obligationId := some oid, message := msg }
     | .missing =>
       obs := obs.push { id := oid, status := "missing", decl := decl.toString, statement := stmt }
       diags := diags.push { code := "E_PROOF_MISSING", obligationId := some oid,
                             message := s!"declaration {decl} not found in compiled environment" }
     | .rejected axs bad =>
-      obs := obs.push { id := oid, status := "rejected", decl := decl.toString, statement := stmt,
-                        axioms := axs.map (·.toString) }
+      obs := obs.push { id := oid, status := "rejected", decl := decl.toString, statement := stmt, axioms := axs.map (·.toString) }
       diags := diags.push { code := "E_PROOF_AXIOM", obligationId := some oid,
                             message := s!"{decl} depends on non-allowlisted axioms: {bad.toList}" }
-  -- Emitted code is computed by compiled code; forbid compiled overrides.
-  -- (IR is lowered from kernel definitions, so this applies to the machine path.)
-  let ov := if e.machine.isSome then Verification.compiledOverrides env specConst else #[]
-  unless ov.isEmpty do
-    let msg := s!"spec depends on implemented_by/extern constants outside core: {ov.toList}"
-    diags := diags.push { code := "E_COMPILED_OVERRIDE", message := msg }
+  if obs.isEmpty then
+    diags := diags.push { code := "E_NO_OBLIGATIONS", message := "entry declares no proof obligations; nothing can be verified" }
+  -- Emitted code is computed by kernel reduction / lowering; compiled
+  -- overrides in the spec are still rejected as a conservative measure.
+  if let some specConst := e.machine then
+    let ov := Verification.compiledOverrides env specConst
+    unless ov.isEmpty do
+      let msg := s!"spec depends on implemented_by/extern constants outside core: {ov.toList}"
+      diags := diags.push { code := "E_COMPILED_OVERRIDE", message := msg }
   return (obs, diags)
-/-- Lower the entry's registered IR declarations. Returns the IR module JSON
-or position-carrying diagnostics. -/
+
 def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   auditIn (← Verification.loadEnv #[e.module, `DomainC.Model.Machine]) e
 
@@ -130,12 +145,13 @@ def verifySource (e : Entry) (src : String) : IO (Array Obligation × Array Diag
     diags := diags.push dg
   let (obs, adiags) ← auditIn r.env e
   -- Audit failures are proof failures as well (Lean inserts sorry on error).
-  return (obs, diags ++ adiags, proofErr || !adiags.isEmpty)
+  return (obs, diags ++ adiags, proofErr || adiags.any (·.severity == "error"))
 
-def rowJson (r : String × String × Bool × String) : Json :=
-  let (src, cmd, ok, t) := r
+def rowJson (r : (String × String × Bool × String) × List String) : Json :=
+  let ((src, cmd, ok, t), evs) := r
   let res : Json := if ok then Json.mkObj [("ok", t)] else Json.mkObj [("error", t)]
-  Json.mkObj [("state", src), ("command", cmd), ("result", res)]
+  Json.mkObj [("state", src), ("command", cmd), ("result", res),
+    ("events", Json.arr (evs.toArray.map Json.str))]
 
 def handle (entries : List Entry) (req : Request) : IO Response := do
   if req.method == "version" then
@@ -150,11 +166,15 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let some src := e.source
       | return errResp req.id .inputError "E_NO_SOURCE" s!"entry '{e.name}' has no registered source file"
     let (obs, ds, proofFailed) ← verifySource e src
-    let ok := ds.isEmpty
+    let ok := (ds.filter (·.severity == "error")).isEmpty
     let st : Status := if ok then .ok else if proofFailed then .proofFailed else .inputError
     return { id := req.id, status := st, diagnostics := ds, obligations := obs,
              verification := { model := if ok then "verified" else "not_verified" } }
-  let (obs, diags0) ← audit e
+  let (obs, diags1) ← audit e
+  let mut diags0 := diags1
+  if let some src := e.source then
+    if ← Verification.isStale src e.module then
+      diags0 := diags0.push { code := "E_STALE_BUILD", message := s!"{src} is newer than the compiled {e.module}; run `lake build` (generation audits the build)" }
   -- Machine data comes from reducing the audited environment, not from the
   -- worker binary, so audit and generation see the same definitions (#46).
   let mut diags := diags0
@@ -162,14 +182,19 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
   if let some c := e.machine then
     let env ← Verification.loadEnv #[e.module, `DomainC.Model.MachineData]
     match ← Verification.extractMachineData env c with
-    | .error m => diags := diags.push { code := "E_EXTRACT", message := s!"cannot extract machine data from {c}: {m}" }
+    | .error m => return { errResp req.id .unsupported "E_EXTRACT" s!"cannot extract machine data from {c}: {m}" with obligations := obs }
     | .ok d =>
       match Backend.TypeScript.validate d with
       | .error msg => return errResp req.id .unsupported "E_IDENT" msg
       | .ok () => mdata := some d
-  let verified := diags.isEmpty
+  let errors := diags.filter (·.severity == "error")
+  let verified := errors.isEmpty
   let ver : Verification := { model := if verified then "verified" else "not_verified" }
-  let base : Response := { id := req.id, status := if verified then .ok else .proofFailed,
+  let proofCodes := ["E_PROOF_AXIOM", "E_PROOF_MISSING", "E_UNRELATED_STATEMENT", "E_NO_OBLIGATIONS",
+                      "E_COMPILED_OVERRIDE", "E_DUPLICATE_OBLIGATION", "E_SPEC"]
+  let status : Status := if verified then .ok
+    else if errors.any (fun d => proofCodes.contains d.code) then .proofFailed else .inputError
+  let base : Response := { id := req.id, status,
                            diagnostics := diags, verification := ver, obligations := obs }
   match req.method with
   | "check" | "lower" =>
@@ -185,7 +210,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
   | "table" =>
     let some d := mdata
       | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no (extractable) state machine"
-    return { base with result := Json.arr (d.rows.map rowJson).toArray }
+    let evs ← if d.rowEvents.length == d.rows.length then pure d.rowEvents
+      else if d.rowEvents.isEmpty then pure (d.rows.map fun _ => [])
+      else return errResp req.id .internalError "E_TABLE" "event table length does not match the transition table"
+    return { base with result := Json.arr ((d.rows.zip evs).map rowJson).toArray }
   | "eval" =>
     let some declName := (req.params.getObjValAs? String "decl").toOption
       | return errResp req.id .inputError "E_BAD_PARAMS" "params.decl (string) is required"
@@ -212,8 +240,9 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let dir : System.FilePath := outDir
     let mut files : Array (String × String) := #[]
     if let some d := mdata then
-      let some v := (Verification.certifyMachine e.name d obs diags).toOption
-        | return { base with status := .proofFailed }
+      let v ← match Verification.certifyMachine e.name d obs errors with
+        | .ok v => pure v
+        | .error m => return { base with status := .proofFailed, diagnostics := diags.push { code := "E_GATE", message := m } }
       match Backend.TypeScript.emit v, Graph.Mermaid.emit v showErrors with
       | .ok ts, .ok mmd => files := files ++ #[(e.fileStem ++ ".ts", ts), (e.fileStem ++ ".mmd", mmd)]
       | .error m, _ | _, .error m => return errResp req.id .unsupported "E_EMIT" m
@@ -221,8 +250,9 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       match ← lowerEntryDefs e with
       | .error ds => return { base with status := .unsupported, diagnostics := diags ++ ds }
       | .ok defs =>
-        let some v := (Verification.certifyIR e.name defs obs diags).toOption
-          | return { base with status := .proofFailed }
+        let v ← match Verification.certifyIR e.name defs obs errors with
+          | .ok v => pure v
+          | .error m => return { base with status := .proofFailed, diagnostics := diags.push { code := "E_GATE", message := m } }
         match Backend.IRTS.emitModule v with
         | .ok ts =>
           let name := if e.machine.isSome then e.fileStem ++ ".logic.ts" else e.fileStem ++ ".ts"

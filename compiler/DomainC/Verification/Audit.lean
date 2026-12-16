@@ -25,6 +25,46 @@ def auditConst (env : Environment) (c : Name) : AuditResult :=
     let bad := s.axioms.filter (fun a => !allowedAxioms.contains a)
     if bad.isEmpty then .ok s.axioms else .rejected s.axioms bad
 
+/-- Audit an arbitrary expression (e.g. one field of a structure value). -/
+def auditExpr (env : Environment) (e : Expr) : AuditResult := Id.run do
+  let mut st : CollectAxioms.State := {}
+  for c in e.getUsedConstants do
+    let ((), st') := ((CollectAxioms.collect c).run env).run st
+    st := st'
+  let bad := st.axioms.filter (fun a => !allowedAxioms.contains a)
+  if bad.isEmpty then .ok st.axioms else .rejected st.axioms bad
+
+/-- Fields of a `DomainC.Spec` constant, by kernel reduction:
+(machine, Inv, initialInv proof, preserves proof). -/
+def specFields (env : Environment) (c : Name) : Except String (Expr × Expr × Expr × Expr) := do
+  let r ← match Kernel.whnf env {} (mkConst c) with
+    | .ok r => pure r
+    | .error _ => throw s!"cannot reduce {c}"
+  match r.getAppFn.constName?, r.getAppArgs with
+  | some `DomainC.Spec.mk, #[m, inv, i, p] => pure (m, inv, i, p)
+  | _, _ => throw s!"{c} does not reduce to a Spec structure value"
+
+/-- Is the invariant literally `fun _ => True`? Such an invariant makes the
+two model obligations vacuous; they are then not reported as proved. -/
+def invIsTrivial (env : Environment) (inv : Expr) : Bool :=
+  match Kernel.whnf env {} inv with
+  | .ok (.lam _ _ body _) => !body.hasLooseBVars && body.consumeMData.isConstOf ``True
+  | _ => false
+
+/-- Module that defines constant `n`. -/
+def moduleOf (env : Environment) (n : Name) : Option Name :=
+  (env.getModuleIdxFor? n).bind fun i => env.header.moduleNames[i.toNat]?
+
+/-- Does the type of `n` mention some constant defined in module `m`?
+(Rejects statements unrelated to the entry, such as `True`.) -/
+def statementMentionsModule (env : Environment) (n : Name) (m : Name) : Bool :=
+  match env.find? n with
+  | some ci => ci.type.getUsedConstants.any fun c =>
+      moduleOf env c == some m ||
+      -- constants of the module being elaborated (verify) have no module index
+      ((env.getModuleIdxFor? c).isNone && env.mainModule == m && env.contains c)
+  | none => false
+
 /-- Constants the definition of `c` transitively depends on. -/
 def closure (env : Environment) (c : Name) : NameSet :=
   let (_, s) := ((CollectAxioms.collect c).run env).run {}

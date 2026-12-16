@@ -44,6 +44,7 @@ type row struct {
 	State   string            `json:"state"`
 	Command string            `json:"command"`
 	Result  map[string]string `json:"result"`
+	Events  []string          `json:"events"`
 }
 
 func workerTable(t *testing.T) []row {
@@ -155,6 +156,12 @@ func TestOrderEndToEnd(t *testing.T) {
 	leanRows := workerTable(t)
 	if len(leanRows) != 20 || len(jsRows) != 20 {
 		t.Fatalf("rows: lean=%d js=%d, want 20", len(leanRows), len(jsRows))
+	}
+	for i := range leanRows {
+		if len(leanRows[i].Events) != 0 {
+			t.Errorf("Order emits no events, got %v", leanRows[i])
+		}
+		leanRows[i].Events = nil
 	}
 	if !reflect.DeepEqual(leanRows, jsRows) {
 		t.Errorf("differential mismatch\nlean=%v\njs=%v", leanRows, jsRows)
@@ -538,5 +545,156 @@ func TestExtractionFollowsKernelNotCompiledCode(t *testing.T) {
 	}
 	if okN != 6 {
 		t.Errorf("ok rows = %d, want 6 (kernel step)", okN)
+	}
+}
+
+func entryTable(t *testing.T, entry string) []row {
+	tc, err := toolchain.Locate(filepath.Join(repoRoot(t), "compiler"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runner.Run(context.Background(), runner.Config{WorkerPath: tc.WorkerPath, Dir: tc.CompilerDir},
+		protocol.Request{Version: 1, ID: "t", Method: "table", Params: map[string]any{"entry": entry}})
+	if err != nil || res.Response.Status != "ok" {
+		t.Fatalf("table %s: %v %+v", entry, err, res)
+	}
+	var rows []row
+	if err := json.Unmarshal(res.Response.Result, &rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// D11: Expense is generated from a rule list; table, events, TS and the
+// diagram derive from it. Lean (kernel-extracted table) vs JS, plus
+// independent hand-written acceptance.
+func TestExpenseRulesEndToEnd(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if code, log := generate(t, ws, "Domain.Expense", "gen"); code != 0 {
+		t.Fatalf("generate exit %d\n%s", code, log)
+	}
+	for _, f := range []string{"expense.ts", "expense.mmd", "domainc-manifest.json"} {
+		got, _ := os.ReadFile(filepath.Join(ws, "gen", f))
+		gp := filepath.Join(root, "tests", "golden", "expense", f)
+		if *update {
+			os.MkdirAll(filepath.Dir(gp), 0o755)
+			os.WriteFile(gp, got, 0o644)
+		} else if want, err := os.ReadFile(gp); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("golden mismatch for expense/%s", f)
+		}
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "gen"}, "include": ["gen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "machine_harness.mjs"),
+		filepath.Join(ws, "js", "expense.js"), "ExpenseState", "ExpenseCommand")
+	var js []row
+	if err := json.Unmarshal(out, &js); err != nil {
+		t.Fatal(err)
+	}
+	lean := entryTable(t, "Domain.Expense")
+	if len(js) != 84 || len(lean) != 84 {
+		t.Fatalf("rows lean=%d js=%d, want 84", len(lean), len(js))
+	}
+	for i := range lean {
+		if lean[i].Events == nil {
+			lean[i].Events = []string{}
+		}
+		if js[i].Events == nil {
+			js[i].Events = []string{}
+		}
+	}
+	if !reflect.DeepEqual(lean, js) {
+		t.Error("Lean table and JS step/events differ")
+	}
+	// Independent acceptance.
+	ok, unauthorized := 0, 0
+	for _, r := range js {
+		if r.Result["ok"] != "" {
+			ok++
+		}
+		if r.Result["error"] == "unauthorized" {
+			unauthorized++
+		}
+		if r.State == "approved" && strings.HasPrefix(r.Command, "payBy") {
+			if (r.Command == "payByFinance") != (r.Result["ok"] == "paid") {
+				t.Errorf("only finance may pay: %v", r)
+			}
+		}
+		if r.State == "paid" && r.Result["error"] != "invalidTransition" {
+			t.Errorf("paid must be terminal: %v", r)
+		}
+	}
+	// 7 allowed transitions; 3+3+3+3+3 denied by authority
+	if ok != 7 || unauthorized != 15 {
+		t.Errorf("ok=%d unauthorized=%d, want 7/15", ok, unauthorized)
+	}
+	find := func(s, c string) row {
+		for _, r := range js {
+			if r.State == s && r.Command == c {
+				return r
+			}
+		}
+		t.Fatalf("missing row %s/%s", s, c)
+		return row{}
+	}
+	if r := find("managerApproved", "sendBackByDirector"); r.Result["ok"] != "returned" || !reflect.DeepEqual(r.Events, []string{"sentBack"}) {
+		t.Errorf("send back: %v", r)
+	}
+	if r := find("returned", "resubmit"); r.Result["ok"] != "submitted" || !reflect.DeepEqual(r.Events, []string{"resubmitted"}) {
+		t.Errorf("resubmit: %v", r)
+	}
+	if r := find("submitted", "approveByDirector"); r.Result["error"] != "unauthorized" {
+		t.Errorf("director cannot give the first approval: %v", r)
+	}
+}
+
+// D11: ambiguous rules cannot pass verification (no implicit priority).
+func TestAmbiguousRulesRejected(t *testing.T) {
+	code, log := runCLI(t, "domainc-worker-test", "verify", "--entry", "Test.AmbiguousRules")
+	if code != protocol.ExitProof || !strings.Contains(log, "safety.Test.AmbiguousRules.exclusive") {
+		t.Errorf("exit %d\n%s", code, log)
+	}
+}
+
+// P3 review: unrelated claims, field-level reporting, stale builds.
+func TestAuditRejectsWeakClaims(t *testing.T) {
+	code, log := runCLI(t, "domainc-worker-test", "check", "--entry", "Test.UnrelatedClaim")
+	if code != protocol.ExitProof || !strings.Contains(log, "E_UNRELATED_STATEMENT") {
+		t.Errorf("unrelated claim: exit %d\n%s", code, log)
+	}
+	code, log = runCLI(t, "domainc-worker-test", "check", "--entry", "Test.FieldSorry")
+	if code != protocol.ExitProof || !strings.Contains(log, "E_PROOF_AXIOM [model.preserves_invariant]") ||
+		!strings.Contains(log, "obligation model.initial_invariant") {
+		t.Errorf("field-level: exit %d\n%s", code, log)
+	}
+	if strings.Contains(log, "E_PROOF_AXIOM [model.initial_invariant]") {
+		t.Error("initial invariant wrongly reported as failing")
+	}
+	// trivial invariants are reported as info, not as proved obligations
+	code, log = runCLI(t, "", "check", "--entry", "Domain.Order")
+	if code != 0 || !strings.Contains(log, "I_TRIVIAL_INVARIANT") || strings.Contains(log, "model.initial_invariant") {
+		t.Errorf("trivial invariant: exit %d\n%s", code, log)
+	}
+}
+
+func TestStaleBuildRefused(t *testing.T) {
+	src := filepath.Join(repoRoot(t), "examples", "order", "Order.lean")
+	orig, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.WriteFile(src, orig, 0o644) })
+	os.WriteFile(src, append(append([]byte{}, orig...), []byte("\n-- edited after build\n")...), 0o644)
+	ws := t.TempDir()
+	code, log := generate(t, ws, "Domain.Order", "gen")
+	if code != protocol.ExitInput || !strings.Contains(log, "E_STALE_BUILD") {
+		t.Errorf("exit %d\n%s", code, log)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "gen", "order.ts")); err == nil {
+		t.Error("generated from a stale build")
 	}
 }

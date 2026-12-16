@@ -1,6 +1,7 @@
 import DomainC.Worker
 import Order
 import Account
+import Expense
 /-!
 # Production entry-point registry (P1)
 
@@ -21,6 +22,13 @@ def entries : List DomainC.Worker.Entry := [
                ``Domain.Account.frozen_blocks_deposit, ``Domain.Account.deposit_then_withdraw,
                ``Domain.Account.netChange_spec],
     irDecls := [``Domain.Account.deposit, ``Domain.Account.withdraw, ``Domain.Account.netChange],
-    fileStem := "account", source := some "../examples/account/Account.lean" } ]
+    fileStem := "account", source := some "../examples/account/Account.lean" },
+  { name := "Domain.Expense", module := `Expense, machine := some ``Domain.Expense.spec,
+    safety := [``Domain.Expense.rules_exclusive, ``Domain.Expense.step_iff_rules,
+               ``Domain.Expense.only_finance_pays, ``Domain.Expense.finance_pays,
+               ``Domain.Expense.two_approvals_needed, ``Domain.Expense.paid_is_terminal,
+               ``Domain.Expense.send_back_then_resubmit, ``Domain.Expense.table_size,
+               ``Domain.Expense.decide_iff_rules, ``Domain.Expense.machine_step_eq],
+    fileStem := "expense", source := some "../examples/expense/Expense.lean" } ]
 
 end DomainC.Registry

@@ -42,3 +42,7 @@ srcDir = "../examples/account"
 name = "irts-selftest"
 root = "Tests.IRTSMain"
 supportInterpreter = true
+
+[[lean_lib]]
+name = "Expense"
+srcDir = "../examples/expense"
