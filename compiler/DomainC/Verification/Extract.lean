@@ -67,4 +67,10 @@ def extractMachineData (env : Environment) (specConst : Name) : IO (Except Strin
       evolveRows := ← decodeList (decodePair str (decodePair str str)) maxRows (f `evolveRows) }
   return act.run env
 
+/-- Identifiers of states violating the Bool checker `checker` (a constant
+of type `(Spec.machine c).State → Bool`), by kernel reduction. -/
+def extractBadStates (env : Environment) (specConst checker : Name) : IO (Except String (List String)) := do
+  let e := mkApp2 (mkConst ``DomainC.Machine.badStates) (mkApp (mkConst ``DomainC.Spec.machine) (mkConst specConst)) (mkConst checker)
+  return (decodeList decodeString maxRows e).run env
+
 end DomainC.Verification

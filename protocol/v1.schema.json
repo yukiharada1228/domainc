@@ -11,7 +11,7 @@
       "properties": {
         "version": { "const": 1 },
         "id": { "type": "string", "minLength": 1 },
-        "method": { "enum": ["version", "check", "verify", "generate", "table", "lower", "eval"] },
+        "method": { "enum": ["version", "check", "verify", "generate", "table", "lower", "eval", "explore"] },
         "params": {
           "type": "object",
           "properties": {
@@ -19,7 +19,10 @@
             "target": { "enum": ["typescript"] },
             "strict": { "type": "boolean", "description": "Only true is implemented in P1" },
             "outDir": { "type": "string", "description": "Absolute staging directory created by the CLI (generate only)" },
-            "graphErrors": { "type": "boolean" }
+            "graphErrors": { "type": "boolean" },
+            "maxStates": { "type": "integer", "minimum": 1 },
+            "decl": { "type": "string" },
+            "arg": {}
           }
         }
       }
