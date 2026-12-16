@@ -57,3 +57,6 @@ manifest の各義務の `statement` は worker がカーネル上の型を pret
 | safety.Domain.Expense.machine_step_eq | 生成機械の step = 規則系の step |
 
 generic の義務（table_sound/complete、決定性）も同じく証明済み。生成 TS・Mermaid の意味保存は未証明（差分テスト 84 行とイベントで補助的に確認）。
+
+## Order の Decider 形（ES Epic、`Domain.OrderES`）
+義務: `generic.decider.*`（全 Decider についての定理 6 件）と、safety.Domain.Order.{decider_exclusive, decider_step_eq, step_is_fold, esMachine_step_eq, decider_shipped_cannot_cancel, decider_cancelled_terminal, replay_example}。不正な（`Valid` でない）イベント履歴の replay は安全とは主張しない（ADR-0018）。

@@ -162,4 +162,17 @@ through `DeciderSystem.replay_safe`. -/
 theorem replay_valid_safe {h : List Event} (hv : decider.Valid h) : (fun _ => True) (decider.replay h) :=
   decider.replay_safe (fun _ => True) trivial (fun _ _ _ _ _ => trivial) hv
 
+/-- Spec of the event-sourced form; generated as `order_es.*`. -/
+def esMachine : Machine := decider.toMachine decider_exclusive
+
+theorem esMachine_step_eq (s : OrderState) (c : Command) : esMachine.step s c = step s c := by
+  show decider.step s c = step s c
+  exact decider_step_eq s c
+
+def esSpec : Spec where
+  machine := esMachine
+  Inv := fun _ => True
+  initialInv := trivial
+  preserves := fun _ _ _ _ _ => trivial
+
 end Domain.Order

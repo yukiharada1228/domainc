@@ -1,0 +1,10 @@
+stateDiagram-v2
+  [*] --> draft
+  draft --> submitted : submit / submitted
+  draft --> cancelled : cancel / cancelled
+  submitted --> approved : approve / approved
+  submitted --> cancelled : cancel / cancelled
+  approved --> shipped : ship / shipped
+  approved --> cancelled : cancel / cancelled
+  shipped --> [*]
+  cancelled --> [*]

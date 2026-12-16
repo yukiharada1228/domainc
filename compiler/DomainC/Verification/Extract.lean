@@ -63,7 +63,8 @@ def extractMachineData (env : Environment) (specConst : Name) : IO (Except Strin
       initial := ← str (f `initial),
       rows := ← decodeList (decodePair str (decodePair str (decodePair decodeBool str))) maxRows (f `rows),
       eventName := ← str (f `eventName), events := ← strs (f `events),
-      rowEvents := ← decodeList strs maxRows (f `rowEvents) }
+      rowEvents := ← decodeList strs maxRows (f `rowEvents),
+      evolveRows := ← decodeList (decodePair str (decodePair str str)) maxRows (f `evolveRows) }
   return act.run env
 
 end DomainC.Verification

@@ -29,6 +29,13 @@ def entries : List DomainC.Worker.Entry := [
                ``Domain.Expense.two_approvals_needed, ``Domain.Expense.paid_is_terminal,
                ``Domain.Expense.send_back_then_resubmit, ``Domain.Expense.table_size,
                ``Domain.Expense.decide_iff_rules, ``Domain.Expense.machine_step_eq],
-    fileStem := "expense", source := some "../examples/expense/Expense.lean" } ]
+    fileStem := "expense", source := some "../examples/expense/Expense.lean" },
+  { name := "Domain.OrderES", module := `Order, machine := some ``Domain.Order.esSpec,
+    decider := some ``Domain.Order.decider,
+    safety := [``Domain.Order.decider_exclusive, ``Domain.Order.decider_step_eq,
+               ``Domain.Order.step_is_fold, ``Domain.Order.esMachine_step_eq,
+               ``Domain.Order.decider_shipped_cannot_cancel, ``Domain.Order.decider_cancelled_terminal,
+               ``Domain.Order.replay_example],
+    fileStem := "order_es", source := some "../examples/order/Order.lean" } ]
 
 end DomainC.Registry

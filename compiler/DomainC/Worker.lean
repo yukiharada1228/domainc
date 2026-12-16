@@ -3,6 +3,7 @@ import DomainC.Verification.Audit
 import DomainC.Verification.Elab
 import DomainC.Verification.Extract
 import DomainC.Verification.Gate
+import DomainC.Model.Decider
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -34,6 +35,9 @@ structure Entry where
   fileStem : String
   /-- Source file (relative to the compiler directory) for `verify`. -/
   source : Option String := none
+  /-- Event-sourced entries: the `DeciderSystem` constant (ES Epic). Adds
+  the generic Decider theorems as required obligations. -/
+  decider : Option Name := none
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
 
@@ -48,10 +52,21 @@ def genericObligations : List (String × Name) := [
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }
 
+/-- Library theorems of the Decider form (ES Epic E04), proved once for
+every decider system. -/
+def deciderObligations : List (String × Name) := [
+  ("generic.decider.decide_consistent", ``DomainC.DeciderSystem.decide_consistent),
+  ("generic.decider.step_eq_fold", ``DomainC.DeciderSystem.step_eq_fold),
+  ("generic.decider.replay_append", ``DomainC.DeciderSystem.replay_append),
+  ("generic.decider.replay_safe", ``DomainC.DeciderSystem.replay_safe),
+  ("generic.decider.valid_snoc_step", ``DomainC.DeciderSystem.valid_snoc_step),
+  ("generic.decider.toMachine_step", ``DomainC.DeciderSystem.toMachine_step)]
+
 /-- Named-theorem obligations (spec fields are audited separately). -/
 def obligationChecks (e : Entry) : List (String × Name) :=
   e.safety.map (fun n => ("safety." ++ n.toString, n)) ++
-  (if e.machine.isSome then genericObligations else [])
+  (if e.machine.isSome then genericObligations else []) ++
+  (if e.decider.isSome then deciderObligations else [])
 
 def auditIn (env : Environment) (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   let mut obs : Array Obligation := #[]

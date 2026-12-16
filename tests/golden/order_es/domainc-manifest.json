@@ -1,0 +1,174 @@
+{
+  "schemaVersion": 1,
+  "entry": "Domain.OrderES",
+  "target": "typescript",
+  "protocolVersion": 1,
+  "verification": {
+    "model": "verified",
+    "ir": "not_verified",
+    "backend": "not_verified",
+    "emission": "not_verified"
+  },
+  "obligations": [
+    {
+      "id": "safety.Domain.Order.decider_exclusive",
+      "status": "proved",
+      "decl": "Domain.Order.decider_exclusive",
+      "statement": "Domain.Order.decider.toRuleSystem.Exclusive",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Domain.Order.decider_step_eq",
+      "status": "proved",
+      "decl": "Domain.Order.decider_step_eq",
+      "statement": "∀ (s : Domain.Order.OrderState) (c : Domain.Order.Command), Eq (Domain.Order.decider.step s c) (Domain.Order.step s c)",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Order.step_is_fold",
+      "status": "proved",
+      "decl": "Domain.Order.step_is_fold",
+      "statement": "∀ (s : Domain.Order.OrderState) (c : Domain.Order.Command), Eq (Domain.Order.step s c) (Except.map (Domain.Order.decider.evolveAll s) (Domain.Order.decider.decideEvents s c))",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Domain.Order.esMachine_step_eq",
+      "status": "proved",
+      "decl": "Domain.Order.esMachine_step_eq",
+      "statement": "∀ (s : Domain.Order.OrderState) (c : Domain.Order.Command), Eq (Domain.Order.esMachine.step s c) (Domain.Order.step s c)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Domain.Order.decider_shipped_cannot_cancel",
+      "status": "proved",
+      "decl": "Domain.Order.decider_shipped_cannot_cancel",
+      "statement": "Eq (Domain.Order.decider.decideEvents Domain.Order.OrderState.shipped Domain.Order.Command.cancel) (Except.error Domain.Order.DomainError.invalidTransition)",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Order.decider_cancelled_terminal",
+      "status": "proved",
+      "decl": "Domain.Order.decider_cancelled_terminal",
+      "statement": "∀ (c : Domain.Order.Command), Eq (Domain.Order.decider.decideEvents Domain.Order.OrderState.cancelled c) (Except.error Domain.Order.DomainError.invalidTransition)",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Order.replay_example",
+      "status": "proved",
+      "decl": "Domain.Order.replay_example",
+      "statement": "Eq (Domain.Order.decider.replay (List.cons Domain.Order.Event.submitted (List.cons Domain.Order.Event.approved (List.cons Domain.Order.Event.shipped List.nil)))) Domain.Order.OrderState.shipped",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "generic.determinism",
+      "status": "proved",
+      "decl": "DomainC.Machine.transition_deterministic",
+      "statement": "∀ (M : DomainC.Machine) {s : M.State} {c : M.Command} {s₁ s₂ : M.State}, M.Transition s c s₁ → M.Transition s c s₂ → Eq s₁ s₂",
+      "axioms": []
+    },
+    {
+      "id": "generic.table_sound",
+      "status": "proved",
+      "decl": "DomainC.Machine.table_sound",
+      "statement": "∀ (M : DomainC.Machine) (r : M.Row), List.instMembership.mem M.table r → Eq r.result (M.step r.src r.cmd)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.table_complete",
+      "status": "proved",
+      "decl": "DomainC.Machine.table_complete",
+      "statement": "∀ (M : DomainC.Machine) (s : M.State) (c : M.Command), List.instMembership.mem M.table { src := s, cmd := c, result := M.step s c }",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.decider.decide_consistent",
+      "status": "proved",
+      "decl": "DomainC.DeciderSystem.decide_consistent",
+      "statement": "∀ (D : DomainC.DeciderSystem) (s : D.State) (c : D.Command) (t : D.State) (evs : List D.Event), Eq (D.toRuleSystem.decide s c) (Except.ok { fst := t, snd := evs }) → Eq t (D.evolveAll s evs)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.decider.step_eq_fold",
+      "status": "proved",
+      "decl": "DomainC.DeciderSystem.step_eq_fold",
+      "statement": "∀ (D : DomainC.DeciderSystem) (s : D.State) (c : D.Command), Eq (D.step s c) (Except.map (D.evolveAll s) (D.decideEvents s c))",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.decider.replay_append",
+      "status": "proved",
+      "decl": "DomainC.DeciderSystem.replay_append",
+      "statement": "∀ (D : DomainC.DeciderSystem) (h₁ h₂ : List D.Event), Eq (D.replay (instHAppendOfAppend.hAppend h₁ h₂)) (D.evolveAll (D.replay h₁) h₂)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.decider.replay_safe",
+      "status": "proved",
+      "decl": "DomainC.DeciderSystem.replay_safe",
+      "statement": "∀ (D : DomainC.DeciderSystem) (Inv : D.State → Prop), Inv D.initial → (∀ (s : D.State) (c : D.Command) (t : D.State), Inv s → Eq (D.step s c) (Except.ok t) → Inv t) → ∀ {h : List D.Event}, D.Valid h → Inv (D.replay h)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.decider.valid_snoc_step",
+      "status": "proved",
+      "decl": "DomainC.DeciderSystem.valid_snoc_step",
+      "statement": "∀ (D : DomainC.DeciderSystem) {h : List D.Event} (c : D.Command) (evs : List D.Event), Eq (D.decideEvents (D.replay h) c) (Except.ok evs) → Eq (D.step (D.replay h) c) (Except.ok (D.replay (instHAppendOfAppend.hAppend h evs)))",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.decider.toMachine_step",
+      "status": "proved",
+      "decl": "DomainC.DeciderSystem.toMachine_step",
+      "statement": "∀ (D : DomainC.DeciderSystem) (hex : D.toRuleSystem.Exclusive) (s : D.State) (c : D.Command), Eq ((D.toMachine hex).step s c) (D.step s c)",
+      "axioms": []
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "order_es.mmd",
+      "sha256": "8236eb256cf5308b42411a6f75b1ddeaca340cf4998b585d319ec0aa5e969e07"
+    },
+    {
+      "path": "order_es.ts",
+      "sha256": "9d6cefb6afa329836a225e054500e190e28402805113b6952c727e31dcd6f4d3"
+    }
+  ]
+}

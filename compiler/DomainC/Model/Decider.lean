@@ -160,7 +160,16 @@ theorem valid_snoc_step {h : List D.Event} (c : D.Command) (evs : List D.Event)
   rw [step_eq_fold, hdec, replay_append]
   rfl
 
-def toMachine : Machine := D.toRuleSystem.toMachine
+/-- The machine view (requires exclusivity), carrying the `evolve` table. -/
+def toMachine (hex : D.toRuleSystem.Exclusive) : Machine :=
+  { D.toRuleSystem.toMachine hex with
+    evolveIdents := (FiniteEnum.all (α := D.State)).flatMap fun s =>
+      (FiniteEnum.all (α := D.Event)).map fun e =>
+        (FiniteEnum.ident s, FiniteEnum.ident e, FiniteEnum.ident (D.evolve s e)) }
+
+/-- The generated machine's step is the decider's step. -/
+theorem toMachine_step (hex : D.toRuleSystem.Exclusive) (s : D.State) (c : D.Command) :
+    (D.toMachine hex).step s c = D.step s c := rfl
 
 end DeciderSystem
 end DomainC

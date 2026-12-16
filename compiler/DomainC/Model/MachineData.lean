@@ -25,6 +25,8 @@ structure MachineData where
   events : List String := []
   /-- Events emitted per row (same order as `rows`). -/
   rowEvents : List (List String) := []
+  /-- `evolve` table for decider systems: (state, event, next state). -/
+  evolveRows : List (String × String × String) := []
   deriving BEq, Repr, Inhabited
 
 def Machine.toData (M : Machine) : MachineData where
@@ -41,6 +43,7 @@ def Machine.toData (M : Machine) : MachineData where
   eventName := M.eventName
   events := M.eventIdents
   rowEvents := M.table.map fun r => M.emitIdents r.src r.cmd
+  evolveRows := M.evolveIdents
 
 /-- `rows` has exactly one entry per (state, command) pair, in order. -/
 theorem Machine.toData_rows_length (M : Machine) :
