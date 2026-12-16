@@ -38,7 +38,7 @@ def errResp (id : String) (st : Status) (code msg : String) (ob : Option String 
 
 /-- Run the strict-mode audit. Returns obligations and failure diagnostics. -/
 def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
-  let env ← Verification.loadEnv #[e.module, `DomainC]
+  let env ← Verification.loadEnv #[e.module, `DomainC.Model.Machine]
   let mut obs := #[]
   let mut diags := #[]
   let checks : List (String × Name) :=
