@@ -6,6 +6,7 @@ import DomainC.Verification.Gate
 import DomainC.Model.Decider
 import DomainC.Model.DataDecider
 import DomainC.Explore.BFS
+import DomainC.Explore.Abstract
 import DomainC.TestGen
 import DomainC.Verified.Print
 import DomainC.Verified.Validate
@@ -50,6 +51,12 @@ structure Entry where
   /-- Data deciders (ES Epic E06–E08): adds the generic `DataDecider`
   theorems (replay composition, replay safety, projections, upcasting). -/
   dataDecider : Bool := false
+  /-- Abstract state graph (D21): (abstraction, decide, evolve) IR
+  definitions; the graph is built from observed sample transitions. -/
+  abstraction : Option (Name × Name × Name) := none
+  /-- Optional Bool predicate restricting the sampled states (e.g. the
+  invariant's Bool view). -/
+  abstractDomain : Option Name := none
   /-- Event schema versions, oldest first (E07). Version = position + 1. -/
   eventSchemas : List Name := []
   /-- Upcast compatibility theorems between consecutive versions (each must
@@ -283,6 +290,43 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       return errResp req.id .inputError "E_NOTHING" s!"entry '{e.name}' has nothing to generate fixtures for"
     for (n, c) in files do IO.FS.writeFile (dir / n) c
     return { base with artifacts := files.map (·.1) }
+  | "graph" =>
+    let abstract := (req.params.getObjValAs? Bool "abstract").toOption.getD false
+    if !abstract then
+      let some d := mdata
+        | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no state machine; use --abstract with a registered abstraction"
+      let v ← match Verification.certifyMachine e.name d obs errors with
+        | .ok v => pure v
+        | .error m =>
+          let dg : Diagnostic := { code := "E_GATE", message := m }
+          return { base with status := .proofFailed, diagnostics := diags.push dg }
+      match Graph.Mermaid.emit v with
+      | .ok mmd => return { base with result := Json.mkObj [("kind", "exact"), ("mermaid", mmd)] }
+      | .error m => return errResp req.id .unsupported "E_EMIT" m
+    let some (absN, decN, evoN) := e.abstraction
+      | return errResp req.id .inputError "E_NO_ABSTRACTION" s!"entry '{e.name}' registers no abstraction"
+    let env ← Verification.loadEnv #[e.module]
+    let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
+    let (res, _, _) ← (Frontend.lowerDecls ([absN, decN, evoN] ++ e.abstractDomain.toList)).toIO ctx { env }
+    match res with
+    | .error d => return errResp req.id .unsupported "E_UNSUPPORTED_SYNTAX" d.render
+    | .ok defs =>
+      let find (n : Name) := defs.find? (·.id == n.toString)
+      let (some a, some dd, some ev) := (find absN, find decN, find evoN)
+        | return errResp req.id .internalError "E_INTERNAL" "abstraction definitions missing after lowering"
+      let dom := e.abstractDomain.bind find
+      match Explore.abstractGraph dd ev a dom with
+      | .error m => return errResp req.id .internalError "E_ABSTRACT" m
+      | .ok (edges, nodes) =>
+        let mmd := Explore.abstractMermaid edges nodes
+        let domMsg := match e.abstractDomain with
+          | some d => s!" (samples restricted to {d} = true)"
+          | none => " (all samples, including states that may be unreachable)"
+        let msg := "abstract graph of OBSERVED transitions on sampled states" ++ domMsg ++ ": every edge has a concrete witness; missing edges or unreached abstract states prove nothing (no reachability guarantee)"
+        let note : Diagnostic := { code := "I_ABSTRACT_UNDERAPPROX", severity := "info", message := msg }
+        let ws := Json.arr (edges.toArray.map fun x => Json.mkObj [("src", x.src), ("label", x.label), ("dst", x.dst), ("witness", x.witness)])
+        let res := Json.mkObj [("kind", "abstract-observed"), ("mermaid", mmd), ("edges", ws)]
+        return { base with diagnostics := diags.push note, result := res }
   | "explore" =>
     let some d := mdata
       | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no (extractable) state machine"

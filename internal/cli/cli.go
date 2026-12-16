@@ -55,6 +55,9 @@ commands:
                                 bounded reachability from the initial state; shortest
                                 counterexample for the entry's invariant checker
                                 (exit 5 when the bound is reached: inconclusive)
+  graph    --entry NAME [--abstract]
+                                Mermaid state diagram (exact for finite machines; with
+                                --abstract: observed transitions only, no reachability claim)
   testgen  --entry NAME [--out fixtures]
                                 fixtures (decimal-string bigints) with expected results
                                 from the Lean reference semantics
@@ -84,6 +87,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.explore(ctx, args[1:])
 	case "testgen":
 		return a.publishCmd(ctx, args[1:], "testgen")
+	case "graph":
+		return a.graph(ctx, args[1:])
 	case "-h", "--help", "help":
 		fmt.Fprint(a.Stdout, usage)
 		return protocol.ExitOK
@@ -477,4 +482,28 @@ func eventSchemaOf(r *protocol.Response) *project.EventSchema {
 	}
 	h := sha256.Sum256(res.EventSchema.IR)
 	return &project.EventSchema{Version: res.EventSchema.Version, Type: res.EventSchema.Type, SHA256: hex.EncodeToString(h[:])}
+}
+
+func (a *App) graph(ctx context.Context, args []string) int {
+	var c common
+	fs := a.flags("graph", &c)
+	entry := fs.String("entry", c.cfg.Entry, "registered entry point")
+	abstract := fs.Bool("abstract", false, "abstract graph of observed transitions (data deciders)")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *entry == "" || c.cfgErr != nil {
+		return protocol.ExitInput
+	}
+	r, code := a.call(ctx, c, "graph", map[string]any{"entry": *entry, "abstract": *abstract})
+	if r == nil {
+		return code
+	}
+	for _, d := range r.Diagnostics {
+		fmt.Fprintf(a.Stderr, "%s %s: %s\n", d.Severity, d.Code, d.Message)
+	}
+	var res struct {
+		Mermaid string `json:"mermaid"`
+	}
+	if code == protocol.ExitOK && json.Unmarshal(r.Result, &res) == nil {
+		fmt.Fprint(a.Stdout, res.Mermaid)
+	}
+	return code
 }

@@ -132,4 +132,24 @@ theorem upcast_compatible (h : List Event) : replayV2 (h.map upcast) = replay h 
     (fun s e => by simp [decider, deciderV2, evolve, evolveV2, upcast]) h
   simpa [replayV2, replay, DataDecider.replay, DataDecider.evolveAll, decider, deciderV2] using this
 
+/-! ## Abstraction for the abstract state graph (D21) -/
+
+inductive AbsState where | frozen | empty | funded
+  deriving DecidableEq, Repr
+
+/-- Finite abstraction of the (infinite) account state. -/
+def absState (a : Account) : AbsState :=
+  if a.frozen = true then .frozen else if a.balance = 0 then .empty else .funded
+
+/-- Bool view of the invariant; restricts the sampled states of the
+abstract graph to states that satisfy it. -/
+def isValid (a : Account) : Bool := Decidable.decide (0 ≤ a.balance)
+
+/-- Every valid history replays to a state accepted by `isValid`. -/
+theorem replay_isValid {h : List Event} (hv : decider.Valid h) : isValid (replay h) = true := by
+  simpa [isValid] using replay_nonneg hv
+
+theorem absState_frozen (a : Account) (h : a.frozen = true) : absState a = .frozen := by
+  simp [absState, h]
+
 end Domain.Bank
