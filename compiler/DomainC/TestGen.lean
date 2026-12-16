@@ -16,12 +16,26 @@ tests, plan §13). Bigints are decimal strings (`{"$nat": "…"}`), as in
 namespace DomainC.TestGen
 open Lean DomainC.IR
 
-def natSamples : List Nat := [0, 1, 2, 9007199254740993]
-def intSamples : List Int := [-9007199254740993, -1, 0, 1, 2]
+def natSamples : List Nat := [0, 1, 2, 9007199254740991, 9007199254740992, 9007199254740993]
+def intSamples : List Int :=
+  [-9007199254740993, -9007199254740992, -1, 0, 1, 2, 9007199254740992, 9007199254740993]
 
-/-- Cartesian combination, truncated to `cap` elements. -/
+/-- At most `cap` elements spread evenly over `xs` (keeps variety in every
+position instead of truncating a prefix). -/
+def spread {α : Type} (cap : Nat) (xs : List α) : List α :=
+  if xs.length ≤ cap || cap == 0 then xs else
+    let stride := (xs.length + cap - 1) / cap
+    (List.range cap).filterMap fun i => xs[i * stride]?
+
+/-- Interleave two lists (`a₁ b₁ a₂ b₂ …`), so neither side is dropped by a cap. -/
+def interleave {α : Type} : List α → List α → List α
+  | [], ys => ys
+  | xs, [] => xs
+  | x :: xs, y :: ys => x :: y :: interleave xs ys
+
+/-- Cartesian combination, sampled evenly down to `cap` elements. -/
 def pairs {α β : Type} (cap : Nat) (xs : List α) (ys : List β) : List (α × β) :=
-  (xs.flatMap fun x => ys.map fun y => (x, y)).take cap
+  spread cap (xs.flatMap fun x => ys.map fun y => (x, y))
 
 /-- Boundary samples of a type as JSON values (`cap` bounds the size). -/
 partial def samples (cap : Nat) : Ty → List Json
@@ -32,12 +46,12 @@ partial def samples (cap : Nat) : Ty → List Json
   | .enum _ cs => cs.map Json.str
   | .prod a b => (pairs cap (samples cap a) (samples cap b)).map fun (x, y) => Json.arr #[x, y]
   | .sum a b =>
-    ((samples cap a).map fun x => Json.mkObj [("_tag", "Inl"), ("value", x)]) ++
-    ((samples cap b).map fun y => Json.mkObj [("_tag", "Inr"), ("value", y)]) |>.take cap
+    (interleave ((samples cap a).map fun x => Json.mkObj [("_tag", "Inl"), ("value", x)])
+      ((samples cap b).map fun y => Json.mkObj [("_tag", "Inr"), ("value", y)])).take cap
   | .option a => (Json.mkObj [("_tag", "None")] :: (samples cap a).map fun x => Json.mkObj [("_tag", "Some"), ("value", x)]).take cap
   | .result e a =>
-    ((samples cap a).map fun x => Json.mkObj [("_tag", "Ok"), ("value", x)]) ++
-    ((samples cap e).map fun x => Json.mkObj [("_tag", "Error"), ("error", x)]) |>.take cap
+    (interleave ((samples cap a).map fun x => Json.mkObj [("_tag", "Ok"), ("value", x)])
+      ((samples cap e).map fun x => Json.mkObj [("_tag", "Error"), ("error", x)])).take cap
   | .named _ fs t =>
     -- right-nested product samples, re-keyed by field name
     (samples cap t).filterMap fun j => toRecord fs j
@@ -55,23 +69,29 @@ where
 
 def tsName (id : String) : String := id.map fun c => if c == '.' then '_' else c
 
-/-- Fixtures for exported IR definitions. -/
-def irFixtures (defs : List Def) (capPerDef : Nat := 64) : Json :=
-  let cases := defs.filter (·.export_) |>.flatMap fun d =>
-    (samples capPerDef d.param).take capPerDef |>.filterMap fun arg =>
+/-- Fixtures for exported IR definitions. A sample the Lean evaluator cannot
+decode/evaluate is an error (never silently dropped). -/
+def irFixtures (defs : List Def) (capPerDef : Nat := 64) : Except String Json := do
+  let mut cases : Array Json := #[]
+  for d in defs.filter (·.export_) do
+    let ss := (samples capPerDef d.param).take capPerDef
+    if ss.isEmpty then throw s!"no samples for {d.id}"
+    for arg in ss do
       match d.evalJson arg with
-      | .ok v => some (Json.mkObj [("fn", tsName d.id), ("decl", d.id), ("arg", arg), ("expected", v)])
-      | .error _ => none
-  Json.mkObj [("kind", "ir"), ("cases", Json.arr cases.toArray)]
+      | .ok v => cases := cases.push (Json.mkObj [("fn", tsName d.id), ("decl", d.id), ("arg", arg), ("expected", v)])
+      | .error m => throw s!"cannot evaluate {d.id} on generated sample {arg.compress}: {m}"
+  return Json.mkObj [("kind", "ir"), ("cases", Json.arr cases)]
 
 /-- Fixtures for a finite machine: every table row with its events. -/
-def machineFixtures (d : MachineData) : Json :=
-  let evs := if d.rowEvents.length == d.rows.length then d.rowEvents else d.rows.map fun _ => []
+def machineFixtures (d : MachineData) : Except String Json := do
+  let evs ← if d.rowEvents.length == d.rows.length then pure d.rowEvents
+    else if d.rowEvents.isEmpty then pure (d.rows.map fun _ => [])
+    else throw "event table length does not match the transition table"
   let cases := (d.rows.zip evs).map fun ((s, c, ok, t), es) =>
     Json.mkObj [("state", s), ("command", c),
       ("expected", if ok then Json.mkObj [("ok", t)] else Json.mkObj [("error", t)]),
       ("events", Json.arr (es.toArray.map Json.str))]
-  Json.mkObj [("kind", "machine"), ("stateType", d.stateName), ("commandType", d.commandName),
-    ("cases", Json.arr cases.toArray)]
+  return Json.mkObj [("kind", "machine"), ("stateType", d.stateName), ("commandType", d.commandName),
+    ("hasEvents", !d.events.isEmpty), ("cases", Json.arr cases.toArray)]
 
 end DomainC.TestGen

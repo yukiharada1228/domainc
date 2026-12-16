@@ -43,21 +43,27 @@ def declLines (env : Environment) (n : Name) : IO (Option (Nat × Nat)) := do
 /-- Lake's content hash of a text file (`Lake.Hash.ofText`, Lean 4.24). -/
 def lakeTextHash (text : String) : UInt64 := mixHash 1723 text.crlfToLf.hash
 
-/-- Find the hash Lake recorded for input path `p` in a trace JSON tree. -/
-partial def findInputHash (target : System.FilePath) : Json → IO (Option String)
-  | .arr xs => do
-    if xs.size == 2 then
-      if let (.str path, .str h) := (xs[0]!, xs[1]!) then
-        if ← (System.FilePath.mk path).pathExists then
-          if (← IO.FS.realPath path) == (← IO.FS.realPath target) then return some h
-    for x in xs do
-      if let some h ← findInputHash target x then return some h
-    return none
-  | .obj kvs => do
-    for (_, v) in kvs.toArray do
-      if let some h ← findInputHash target v then return some h
-    return none
-  | _ => return none
+/-- Path components without `.`/`..` (used to match Lake's recorded
+absolute paths by suffix, so an installed/relocated build still matches). -/
+def cleanComponents (p : String) : List String :=
+  (p.splitOn "/").filter fun c => c != "" && c != "." && c != ".."
+
+/-- Find the hash Lake recorded for an input whose path ends with the
+components of `rel` (relative to the compiler directory). -/
+partial def findInputHash (rel : List String) : Json → Option String
+  | .arr xs =>
+    let direct : Option String :=
+      if xs.size == 2 then
+        match xs[0]!, xs[1]! with
+        | .str path, .str h =>
+          let comps := cleanComponents path
+          if !rel.isEmpty && comps.length ≥ rel.length && comps.drop (comps.length - rel.length) == rel
+          then some h else none
+        | _, _ => none
+      else none
+    direct.orElse fun _ => xs.toList.firstM (findInputHash rel)
+  | .obj kvs => kvs.toArray.toList.firstM fun (_, v) => findInputHash rel v
+  | _ => none
 
 /-- Does the module's compiled build correspond to the current source?
 Compares the source hash recorded in Lake's `.trace` with the file content.
@@ -72,7 +78,7 @@ def isStale (src : String) (module : Name) : IO Bool := do
   unless ← trace.pathExists do return true
   let some j := (Json.parse (← IO.FS.readFile trace)).toOption | return true
   let some recorded := (j.getObjVal? "inputs").toOption | return true
-  let some h ← findInputHash srcPath recorded | return true
+  let some h := findInputHash (cleanComponents src) recorded | return true
   return h != toString (lakeTextHash (← IO.FS.readFile srcPath))
 
 end DomainC.Verification

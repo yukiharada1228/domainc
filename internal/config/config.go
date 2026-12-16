@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -68,6 +69,7 @@ func Parse(data []byte) (Config, error) {
 	c := Default()
 	section := ""
 	seen := map[string]bool{}
+	seenSection := map[string]bool{}
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	ln := 0
 	for sc.Scan() {
@@ -84,6 +86,10 @@ func Parse(data []byte) (Config, error) {
 			if section != "project" && section != "compiler" && section != "output" {
 				return c, errf(ln, "unknown section [%s]", section)
 			}
+			if seenSection[section] {
+				return c, errf(ln, "duplicate section [%s]", section)
+			}
+			seenSection[section] = true
 			continue
 		}
 		k, v, ok := strings.Cut(line, "=")
@@ -102,15 +108,18 @@ func Parse(data []byte) (Config, error) {
 		v = strings.TrimSpace(v)
 		var err error
 		if strings.HasPrefix(v, "\"") {
-			s, uerr := strconv.Unquote(v)
-			if uerr != nil {
-				return c, errf(ln, "bad string %s", v)
+			s, ok := parseBasicString(v)
+			if !ok {
+				return c, errf(ln, "bad string %s (only \\\" and \\\\ escapes are supported)", v)
 			}
 			err = set(&c, s, 0, false)
 		} else {
+			if !decimalRe.MatchString(v) {
+				return c, errf(ln, "unsupported value %s (only strings and decimal integers)", v)
+			}
 			n, perr := strconv.Atoi(v)
 			if perr != nil {
-				return c, errf(ln, "unsupported value %s (only strings and integers)", v)
+				return c, errf(ln, "integer out of range: %s", v)
 			}
 			err = set(&c, "", n, true)
 		}
@@ -120,6 +129,9 @@ func Parse(data []byte) (Config, error) {
 	}
 	if err := sc.Err(); err != nil {
 		return c, err
+	}
+	if c.ProjectRoot != "." {
+		return c, fmt.Errorf("%w: project.root must be \".\" (paths are relative to the current directory)", ErrConfig)
 	}
 	if c.SchemaVersion != 1 {
 		return c, fmt.Errorf("%w: unsupported schema_version %d", ErrConfig, c.SchemaVersion)
@@ -133,13 +145,46 @@ func Parse(data []byte) (Config, error) {
 	return c, nil
 }
 
-func stripComment(s string) string {
-	inStr := false
-	for i, r := range s {
+var decimalRe = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
+
+// parseBasicString accepts "..." with only \" and \\ escapes.
+func parseBasicString(v string) (string, bool) {
+	if len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+		return "", false
+	}
+	var b strings.Builder
+	in := v[1 : len(v)-1]
+	for i := 0; i < len(in); i++ {
+		ch := in[i]
 		switch {
-		case r == '"' && (i == 0 || s[i-1] != '\\'):
+		case ch == '\\':
+			if i+1 >= len(in) || (in[i+1] != '"' && in[i+1] != '\\') {
+				return "", false
+			}
+			b.WriteByte(in[i+1])
+			i++
+		case ch == '"':
+			return "", false
+		default:
+			b.WriteByte(ch)
+		}
+	}
+	return b.String(), true
+}
+
+// stripComment removes a trailing # comment outside strings (escape-aware).
+func stripComment(s string) string {
+	inStr, esc := false, false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		switch {
+		case esc:
+			esc = false
+		case inStr && ch == '\\':
+			esc = true
+		case ch == '"':
 			inStr = !inStr
-		case r == '#' && !inStr:
+		case ch == '#' && !inStr:
 			return s[:i]
 		}
 	}

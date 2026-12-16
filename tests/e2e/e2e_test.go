@@ -794,8 +794,8 @@ func TestExplore(t *testing.T) {
 		t.Errorf("complete: exit %d\n%s", code, log)
 	}
 	if code, log := runCLI(t, "domainc-worker-test", "explore", "--entry", "Test.ExploreOk", "--max-states", "2"); code != protocol.ExitInconclusive ||
-		!strings.Contains(log, "inconclusive") {
-		t.Errorf("bound: exit %d\n%s", code, log)
+		!strings.Contains(log, "inconclusive") || strings.Contains(log, "unreachable") {
+		t.Errorf("bound: exit %d (must not claim unreachability)\n%s", code, log)
 	}
 	// Expense: no checker, plain reachability; every state is reachable.
 	if code, log := runCLI(t, "", "explore", "--entry", "Domain.Expense"); code != 0 ||
@@ -849,6 +849,39 @@ func TestTestgenFixtures(t *testing.T) {
 		b2, _ := os.ReadFile(filepath.Join(ws, "fixtures", c.stem+".fixtures.json"))
 		if !bytes.Equal(b1, b2) {
 			t.Errorf("%s fixtures not byte-stable", c.entry)
+		}
+	}
+}
+
+// P4 review: fixtures for pure logic attached to a machine are executed too.
+func TestTestgenMachineWithLogic(t *testing.T) {
+	root := repoRoot(t)
+	t.Setenv("DOMAINC_WORKER_NAME", "domainc-worker-test")
+	ws := t.TempDir()
+	if code, log := generate(t, ws, "Test.MachineWithLogic", "gen"); code != 0 {
+		t.Fatalf("generate: %d\n%s", code, log)
+	}
+	t.Chdir(ws)
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	if code := a.Run(context.Background(), []string{"testgen", "--entry", "Test.MachineWithLogic"}); code != 0 {
+		t.Fatalf("testgen: %d\n%s%s", code, o.String(), e.String())
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "gen"}, "include": ["gen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	for _, pair := range [][2]string{{"mwl.js", "mwl.fixtures.json"}, {"mwl.logic.js", "mwl.logic.fixtures.json"}} {
+		out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "fixture_runner.mjs"),
+			filepath.Join(ws, "js", pair[0]), filepath.Join(ws, "fixtures", pair[1]))
+		var res struct {
+			Total    int               `json:"total"`
+			Failures []json.RawMessage `json:"failures"`
+		}
+		json.Unmarshal(out, &res)
+		if res.Total == 0 || len(res.Failures) != 0 {
+			t.Errorf("%s: %s", pair[1], out)
 		}
 	}
 }
