@@ -5,6 +5,8 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -290,6 +292,13 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	}
 	m := project.Manifest{SchemaVersion: 1, Entry: *entry, Target: tgt, ProtocolVersion: protocol.Version,
 		Verification: r.Verification, Obligations: r.Obligations, Artifacts: arts}
+	if es := eventSchemaOf(r); es != nil {
+		if err := project.CheckEventSchema(outDir, es); err != nil {
+			fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
+			return protocol.ExitInput
+		}
+		m.EventSchema = es
+	}
 	if err := project.Publish(staging, outDir, m); err != nil {
 		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
 		if errors.Is(err, project.ErrWouldOverwrite) || errors.Is(err, project.ErrPath) {
@@ -449,4 +458,23 @@ func firstLine(s string, err error) string {
 		return err.Error()
 	}
 	return strings.TrimSpace(strings.SplitN(s, "\n", 2)[0])
+}
+
+// eventSchemaOf extracts the event schema identity reported by the worker.
+func eventSchemaOf(r *protocol.Response) *project.EventSchema {
+	if len(r.Result) == 0 || string(r.Result) == "null" {
+		return nil
+	}
+	var res struct {
+		EventSchema *struct {
+			Version int             `json:"version"`
+			Type    string          `json:"type"`
+			IR      json.RawMessage `json:"ir"`
+		} `json:"eventSchema"`
+	}
+	if json.Unmarshal(r.Result, &res) != nil || res.EventSchema == nil {
+		return nil
+	}
+	h := sha256.Sum256(res.EventSchema.IR)
+	return &project.EventSchema{Version: res.EventSchema.Version, Type: res.EventSchema.Type, SHA256: hex.EncodeToString(h[:])}
 }

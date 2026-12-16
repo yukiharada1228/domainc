@@ -58,16 +58,16 @@ export function tagOf(j: unknown): unknown {
   return field(j, "_tag");
 }
 
-export function Domain_Account_deposit(arg: readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }]): Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> {
-  const v0: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+export function Domain_Account_deposit(_arg: readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }]): Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> {
+  const v0: readonly [Nat, boolean] = [_arg[1].balance, _arg[1].frozen];
   let v1: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">;
   if (v0[1]) {
     const v2: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Error", error: "frozen" };
     v1 = v2;
   } else {
-    const v3: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
-    const v4: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
-    const v5: readonly [Nat, boolean] = [natAdd(v3[0], arg[0]), v4[1]];
+    const v3: readonly [Nat, boolean] = [_arg[1].balance, _arg[1].frozen];
+    const v4: readonly [Nat, boolean] = [_arg[1].balance, _arg[1].frozen];
+    const v5: readonly [Nat, boolean] = [natAdd(v3[0], _arg[0]), v4[1]];
     const v6: readonly [Nat, boolean] = v5;
     const v7: { readonly balance: Nat; readonly frozen: boolean } = { balance: v6[0], frozen: v6[1] };
     const v8: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Ok", value: v7 };
@@ -76,19 +76,19 @@ export function Domain_Account_deposit(arg: readonly [Nat, { readonly balance: N
   return v1;
 }
 
-export function Domain_Account_withdraw(arg: readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }]): Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> {
-  const v0: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+export function Domain_Account_withdraw(_arg: readonly [Nat, { readonly balance: Nat; readonly frozen: boolean }]): Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> {
+  const v0: readonly [Nat, boolean] = [_arg[1].balance, _arg[1].frozen];
   let v1: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">;
   if (v0[1]) {
     const v2: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Error", error: "frozen" };
     v1 = v2;
   } else {
-    const v3: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
+    const v3: readonly [Nat, boolean] = [_arg[1].balance, _arg[1].frozen];
     let v4: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen">;
-    if ((arg[0] <= v3[0])) {
-      const v5: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
-      const v6: readonly [Nat, boolean] = [arg[1].balance, arg[1].frozen];
-      const v7: readonly [Nat, boolean] = [natSub(v5[0], arg[0]), v6[1]];
+    if ((_arg[0] <= v3[0])) {
+      const v5: readonly [Nat, boolean] = [_arg[1].balance, _arg[1].frozen];
+      const v6: readonly [Nat, boolean] = [_arg[1].balance, _arg[1].frozen];
+      const v7: readonly [Nat, boolean] = [natSub(v5[0], _arg[0]), v6[1]];
       const v8: readonly [Nat, boolean] = v7;
       const v9: { readonly balance: Nat; readonly frozen: boolean } = { balance: v8[0], frozen: v8[1] };
       const v10: Result<{ readonly balance: Nat; readonly frozen: boolean }, "insufficientFunds" | "frozen"> = { _tag: "Ok", value: v9 };
@@ -102,8 +102,8 @@ export function Domain_Account_withdraw(arg: readonly [Nat, { readonly balance: 
   return v1;
 }
 
-export function Domain_Account_netChange(arg: readonly [Nat, Nat]): bigint {
-  return ((arg[0] as bigint) - (arg[1] as bigint));
+export function Domain_Account_netChange(_arg: readonly [Nat, Nat]): bigint {
+  return ((_arg[0] as bigint) - (_arg[1] as bigint));
 }
 
 export function dec1(j: unknown): Result<Nat, string> {

@@ -28,3 +28,4 @@ import DomainC.Verified.Print
 import DomainC.Verified.ToIR
 import DomainC.Verified.Validate
 import DomainC.Backend.Native
+import DomainC.Model.DataDecider

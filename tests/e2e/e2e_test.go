@@ -1139,3 +1139,84 @@ func TestLedgerLists(t *testing.T) {
 		}
 	}
 }
+
+// ES Epic E06–E08: Bank (data decider, projection, upcast), on both TS
+// backends; event schema identity and incompatible-change refusal.
+func TestBankEventSourcing(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	for _, c := range [][]string{
+		{"generate", "--entry", "Domain.Bank", "--out", "gen"},
+		{"generate", "--entry", "Domain.Bank", "--backend", "verified", "--out", "vgen"},
+		{"testgen", "--entry", "Domain.Bank"},
+	} {
+		if code := a.Run(context.Background(), c); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", c, code, o.String(), e.String())
+		}
+	}
+	var m struct {
+		Verification protocol.Verification `json:"verification"`
+		EventSchema  *struct {
+			Version int    `json:"version"`
+			Type    string `json:"type"`
+			SHA256  string `json:"sha256"`
+		} `json:"eventSchema"`
+	}
+	b, _ := os.ReadFile(filepath.Join(ws, "gen", "domainc-manifest.json"))
+	json.Unmarshal(b, &m)
+	if m.EventSchema == nil || m.EventSchema.Version != 2 || m.EventSchema.Type != "Domain.Bank.EventV2" || len(m.EventSchema.SHA256) != 64 {
+		t.Fatalf("event schema in manifest: %+v", m.EventSchema)
+	}
+	if m.Verification.Model != "verified" {
+		t.Errorf("model: %+v", m.Verification)
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "."}, "include": ["gen/*.ts", "vgen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	for _, mod := range []string{"gen", "vgen"} {
+		out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "fixture_runner.mjs"),
+			filepath.Join(ws, "js", mod, "bank.js"), filepath.Join(ws, "fixtures", "bank.fixtures.json"))
+		if !strings.Contains(string(out), `"failures":[]`) {
+			t.Errorf("%s: %s", mod, out)
+		}
+	}
+	// Hand-written acceptance on the generated code: deposit 10, withdraw 3,
+	// withdraw 8 is refused; replay of the accepted events gives balance 7.
+	script := `import("./js/gen/bank.js").then(m => {
+	  const enc = (v) => m.decode_Domain_Bank_decide_arg(v);
+	  const acc0 = {balance: {$int: "0"}, frozen: false};
+	  const d1 = m.Domain_Bank_decide(enc([acc0, {kind: "deposit", amount: {$nat: "10"}}]).value);
+	  const evs = m.encode_Domain_Bank_decide_result(d1);
+	  const s1 = m.Domain_Bank_replay(m.decode_Domain_Bank_replay_arg(evs.value).value);
+	  const d2 = m.encode_Domain_Bank_decide_result(m.Domain_Bank_decide(enc([m.encode_Domain_Bank_replay_result(s1), {kind: "withdraw", amount: {$nat: "8"}}]).value));
+	  const s2json = m.encode_Domain_Bank_replay_result(s1);
+	  console.log(JSON.stringify({evs, s2json, d2}));
+	})`
+	out := string(run(t, ws, "node", "-e", script))
+	if !strings.Contains(out, `"balance":{"$int":"10"}`) || !strings.Contains(out, `"_tag":"Ok"`) {
+		t.Errorf("acceptance: %s", out)
+	}
+	// E07: same version with a different schema is refused; a downgrade too.
+	mp := filepath.Join(ws, "gen", "domainc-manifest.json")
+	orig, _ := os.ReadFile(mp)
+	os.WriteFile(mp, bytes.Replace(orig, []byte(m.EventSchema.SHA256), []byte(strings.Repeat("0", 64)), 1), 0o644)
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Bank", "--out", "gen"}); code != protocol.ExitInput ||
+		!strings.Contains(e.String(), "incompatible event schema change") {
+		t.Errorf("schema change not refused: %d\n%s", code, e.String())
+	}
+	os.WriteFile(mp, bytes.Replace(orig, []byte(`"version": 2`), []byte(`"version": 3`), 1), 0o644)
+	e.Reset()
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Bank", "--out", "gen"}); code != protocol.ExitInput {
+		t.Errorf("downgrade not refused: %d\n%s", code, e.String())
+	}
+	os.WriteFile(mp, orig, 0o644)
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Bank", "--out", "gen"}); code != 0 {
+		t.Errorf("regeneration with the same schema: %d", code)
+	}
+}

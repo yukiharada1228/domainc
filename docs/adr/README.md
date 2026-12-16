@@ -29,3 +29,4 @@
 | [0025](0025-go-rust-backends.md) | Go・Rustバックエンド | Accepted |
 | [0026](0026-sarif-diagnostics.md) | IDE連携（SARIF） | Accepted |
 | [0027](0027-lists-and-folds.md) | リストと構造的な畳み込み | Accepted |
+| [0028](0028-data-deciders.md) | データDecider・Projection・スキーマの進化 | Accepted |

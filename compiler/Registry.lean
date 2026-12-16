@@ -3,6 +3,7 @@ import Order
 import Account
 import Expense
 import Ledger
+import Bank
 /-!
 # Production entry-point registry (P1)
 
@@ -42,6 +43,15 @@ def entries : List DomainC.Worker.Entry := [
     safety := [``Domain.Ledger.total_append, ``Domain.Ledger.count_spec,
                ``Domain.Ledger.applyAll_le, ``Domain.Ledger.net_spec],
     irDecls := [``Domain.Ledger.total, ``Domain.Ledger.count, ``Domain.Ledger.net, ``Domain.Ledger.applyAll],
-    fileStem := "ledger", source := some "../examples/ledger/Ledger.lean" } ]
+    fileStem := "ledger", source := some "../examples/ledger/Ledger.lean" },
+  { name := "Domain.Bank", module := `Bank, dataDecider := true,
+    safety := [``Domain.Bank.step_preserves, ``Domain.Bank.replay_nonneg, ``Domain.Bank.frozen_rejects,
+               ``Domain.Bank.replay_append, ``Domain.Bank.totalDeposited_append, ``Domain.Bank.upcast_compatible,
+               ``Domain.Bank.replay_eq, ``Domain.Bank.totalDeposited_eq],
+    irDecls := [``Domain.Bank.decide, ``Domain.Bank.evolve, ``Domain.Bank.replay, ``Domain.Bank.totalDeposited,
+                ``Domain.Bank.upcast, ``Domain.Bank.replayV2],
+    eventSchemas := [``Domain.Bank.Event, ``Domain.Bank.EventV2],
+    upcasts := [``Domain.Bank.upcast_compatible],
+    fileStem := "bank", source := some "../examples/bank/Bank.lean" } ]
 
 end DomainC.Registry

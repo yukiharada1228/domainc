@@ -88,7 +88,9 @@ def instanceSrc (k : Nat) : Ty → String
   | t@(.enum n cs) =>
     let arms := (List.range cs.length).zip cs |>.map fun (i, c) => s!"    | @{n}.{c} => ⟨{i}, by decide⟩"
     let lemmas := (List.range cs.length).zip cs |>.map fun (i, c) =>
-      s!"@[simp] theorem inst_{k}_c{i} : (DomainC.Verified.ToIR.conv @{n}.{c} : DomainC.IR.Ty.denote {tySrc t}) = ⟨{i}, by decide⟩ := rfl"
+      s!"@[simp] theorem inst_{k}_c{i} : (DomainC.Verified.ToIR.conv @{n}.{c} : DomainC.IR.Ty.denote {tySrc t}) = ⟨{i}, by decide⟩ := rfl\n" ++
+      s!"@[simp] theorem inst_{k}_eq{i} (x : @{n}) : ((DomainC.Verified.ToIR.conv x : DomainC.IR.Ty.denote {tySrc t}) = ⟨{i}, by decide⟩) ↔ x = @{n}.{c} := by\n  cases x <;> decide\n" ++
+      s!"@[simp] theorem inst_{k}_eqn{i} (x : @{n}) : ((DomainC.Verified.ToIR.conv x : Fin {cs.length}) = ({i} : Fin {cs.length})) ↔ x = @{n}.{c} := by\n  cases x <;> decide"
     s!"instance inst_{k} : DomainC.Verified.ToIR @{n} {tySrc t} where\n  conv\n" ++ "\n".intercalate arms ++ "\n" ++ "\n".intercalate lemmas
   | t@(.named n fs _) =>
     let body := nestConv (fs.map fun f => s!"DomainC.Verified.ToIR.conv a.{f}")
@@ -98,7 +100,10 @@ def instanceSrc (k : Nat) : Ty → String
 
 /-- Generate the validation file for an entry. -/
 def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
-  let tys := (defs.flatMap fun d => userTypes d.param ++ userTypes d.result).eraseDups
+  let found := (defs.flatMap fun d => userTypes d.param ++ userTypes d.result).eraseDups
+  -- dependencies first: enums, then records innermost-first
+  let isEnum : Ty → Bool := fun | .enum _ _ => true | _ => false
+  let tys := found.filter isEnum ++ (found.filter (!isEnum ·)).reverse
   let insts := (List.range tys.length).zip tys |>.map fun (k, t) => instanceSrc k t
   let unfold := ", ".intercalate (sigs.map fun s => s.decl.toString)
   let thms := (List.range defs.length).zip defs |>.filterMap fun (i, d) => do
@@ -106,15 +111,16 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     let xs := (List.range sig.params.length).map (s!"x{·}")
     let binders := " ".intercalate ((xs.zip sig.params).map fun (x, t) => s!"({x} : {t})")
     let arg := if xs.isEmpty then "()" else nestConv xs
-    let conv := if xs.isEmpty then "()" else s!"(DomainC.Verified.ToIR.conv {arg})"
+    let conv := s!"(DomainC.Verified.ToIR.conv {arg})"
+    let envS := if xs.isEmpty then "(DomainC.IR.Env.cons (τ := .unit) () .nil)" else s!"(.cons {conv} .nil)"
     let app := if xs.isEmpty then s!"@{sig.decl}" else s!"(@{sig.decl} {" ".intercalate xs})"
     let quant := if xs.isEmpty then "" else s!"∀ {binders}, "
     let part1 := s!"def ir_{i} : DomainC.IR.Expr [{tySrc d.param}] {tySrc d.result} :=\n  {exprSrc d.body}\n\n"
-    let part2 := s!"theorem tv_{i} : {quant}(ir_{i}).eval (.cons {conv} .nil) = DomainC.Verified.ToIR.conv {app} := by\n"
+    let part2 := s!"theorem tv_{i} : {quant}(ir_{i}).eval {envS} = DomainC.Verified.ToIR.conv {app} := by\n"
     let part3 := s!"  intros\n  simp only [DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}, DomainC.Verified.conv_ite]\n  try simp only [List.foldl_map, List.map_id_fun, id_eq]\n"
-    let part4 := "  simp\n  try ((repeat' split) <;> simp_all <;> try omega)\n\n"
+    let part4 := "  simp\n  try ((repeat' split) <;> simp_all <;> try omega)\n  try (apply DomainC.Verified.foldl_conv' <;> intros <;> simp [DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, {unfold}] <;> try ((repeat' split) <;> simp_all <;> try omega))\n\n"
     -- composition with the verified backend: Lean definition ↦ JExpr semantics
-    let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv (.cons {conv} .nil)) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"
+    let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv {envS}) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"
     let part6 := s!"  intros\n  rw [← tv_{i}]\n  exact DomainC.Verified.compile_correct _ _ (by decide)\n"
     pure (part1 ++ part2 ++ part3 ++ part4 ++ part5 ++ part6)
   s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option linter.unusedSimpArgs false\n\n" ++
