@@ -1,0 +1,57 @@
+/-!
+# IR types (P2, ADR-0012)
+
+The closed MVP type set of the plan §6: Bool, Unit, Nat, Int, Enum, Product,
+Sum, Option, Result. Strings, lists and recursion are deliberately absent.
+-/
+namespace DomainC.IR
+
+inductive Ty where
+  | bool | unit | nat | int
+  /-- Nominal enumeration; constructors are identified by index. -/
+  | enum (name : String) (ctors : List String)
+  | prod (a b : Ty)
+  | sum (a b : Ty)
+  | option (a : Ty)
+  | result (e a : Ty)
+  deriving DecidableEq, Repr, Inhabited
+
+/-- Denotation of IR types as Lean types. -/
+@[reducible] def Ty.denote : Ty → Type
+  | .bool => Bool
+  | .unit => Unit
+  | .nat => Nat
+  | .int => Int
+  | .enum _ cs => Fin cs.length
+  | .prod a b => a.denote × b.denote
+  | .sum a b => a.denote ⊕ b.denote
+  | .option a => Option a.denote
+  | .result e a => Except e.denote a.denote
+
+instance Ty.decEq : (τ : Ty) → DecidableEq τ.denote
+  | .bool => inferInstanceAs (DecidableEq Bool)
+  | .unit => inferInstanceAs (DecidableEq Unit)
+  | .nat => inferInstanceAs (DecidableEq Nat)
+  | .int => inferInstanceAs (DecidableEq Int)
+  | .enum _ cs => inferInstanceAs (DecidableEq (Fin cs.length))
+  | .prod a b =>
+    have := Ty.decEq a; have := Ty.decEq b
+    inferInstanceAs (DecidableEq (a.denote × b.denote))
+  | .sum a b =>
+    have := Ty.decEq a; have := Ty.decEq b
+    inferInstanceAs (DecidableEq (a.denote ⊕ b.denote))
+  | .option a =>
+    have := Ty.decEq a
+    inferInstanceAs (DecidableEq (Option a.denote))
+  | .result e a =>
+    have := Ty.decEq e; have := Ty.decEq a
+    fun x y => match x, y with
+      | .ok u, .ok v => if h : u = v then isTrue (h ▸ rfl) else isFalse (by intro hh; cases hh; exact h rfl)
+      | .error u, .error v => if h : u = v then isTrue (h ▸ rfl) else isFalse (by intro hh; cases hh; exact h rfl)
+      | .ok _, .error _ => isFalse (by intro hh; cases hh)
+      | .error _, .ok _ => isFalse (by intro hh; cases hh)
+
+/-- Typing contexts: de Bruijn, innermost variable first. -/
+abbrev Ctx := List Ty
+
+end DomainC.IR

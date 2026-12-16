@@ -13,3 +13,4 @@
 | [0009](0009-order-approved-cancel.md) | Order仕様の矛盾解消（approved→cancel） | Accepted（所有者確認待ち） |
 | [0010](0010-toolchain-pins.md) | ツールチェーンの固定 | Accepted |
 | [0011](0011-ts-enum-encoding.md) | 列挙のTypeScript表現 | Accepted |
+| [0012](0012-typed-ir.md) | 型付きIR | Accepted |
