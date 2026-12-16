@@ -45,7 +45,7 @@ rm -rf demo && mkdir demo && cd demo
 | `doctor` | toolchain の固定、`lean`/`lake`、worker、プロトコル、Lean のバージョンを点検 |
 | `check` | ビルド済みの成果物の公理監査と lowering の検査（古いビルドは拒否） |
 | `verify` | ソースを再エラボレートし、失敗した義務と未解決ゴールを報告 |
-| `generate` | 検証ゲートを通ったエントリから TS・Mermaid を生成（`--backend verified` で、純粋関数を意味保存が証明済みのコンパイラで出力） |
+| `generate` | 検証ゲートを通ったエントリから TS・Mermaid を生成（`--backend verified` で、純粋関数を意味保存が証明済みのコンパイラで出力。`--target go|rust` で状態機械を Go/Rust に出力） |
 | `explore` | 有限の到達可能性。最短の反例、上限に達したら inconclusive |
 | `testgen` | fixture（bigint は十進文字列、期待値は Lean の参照意味論） |
 | `version` | CLI・プロトコル・コンパイラのバージョン |

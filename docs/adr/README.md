@@ -26,3 +26,4 @@
 | [0022](0022-derive-finite-enum.md) | FiniteEnumの自動導出 | Accepted |
 | [0023](0023-verified-backend.md) | 検証済みバックエンド | Accepted |
 | [0024](0024-lowering-translation-validation.md) | loweringの翻訳検証と合成 | Accepted |
+| [0025](0025-go-rust-backends.md) | Go・Rustバックエンド | Accepted |
