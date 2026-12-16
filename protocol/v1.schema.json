@@ -11,7 +11,7 @@
       "properties": {
         "version": { "const": 1 },
         "id": { "type": "string", "minLength": 1 },
-        "method": { "enum": ["version", "check", "generate", "table", "lower"] },
+        "method": { "enum": ["version", "check", "verify", "generate", "table", "lower", "eval"] },
         "params": {
           "type": "object",
           "properties": {

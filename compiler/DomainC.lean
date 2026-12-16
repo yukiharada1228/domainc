@@ -14,3 +14,4 @@ import DomainC.Frontend.Lower
 import DomainC.IR.Show
 import DomainC.IR.Value
 import DomainC.Backend.IRTypeScript
+import DomainC.Verification.Elab

@@ -1,5 +1,6 @@
 import DomainC.Model.Spec
 import DomainC.Verification.Audit
+import DomainC.Verification.Elab
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -28,6 +29,8 @@ structure Entry where
   /-- Required business-safety theorems (all must exist and pass the audit). -/
   safety : List Name
   fileStem : String
+  /-- Source file (relative to the compiler directory) for `verify`. -/
+  source : Option String := none
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
 
@@ -42,16 +45,18 @@ def errResp (id : String) (st : Status) (code msg : String) (ob : Option String 
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }
 
 /-- Run the strict-mode audit. Returns obligations and failure diagnostics. -/
-def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
-  let env ← Verification.loadEnv #[e.module, `DomainC.Model.Machine]
+def obligationChecks (e : Entry) : List (String × Name) :=
+  let specConst := (e.machine.map (·.1)).getD Name.anonymous
+  (if e.machine.isSome then
+    [("model.initial_invariant", specConst), ("model.preserves_invariant", specConst)] else []) ++
+  e.safety.map (fun n => ("safety." ++ n.toString, n)) ++
+  (if e.machine.isSome then genericObligations else [])
+
+def auditIn (env : Environment) (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   let mut obs := #[]
   let mut diags := #[]
   let specConst := (e.machine.map (·.1)).getD Name.anonymous
-  let checks : List (String × Name) :=
-    (if e.machine.isSome then
-      [("model.initial_invariant", specConst), ("model.preserves_invariant", specConst)] else []) ++
-    e.safety.map (fun n => ("safety." ++ n.toString, n)) ++
-    (if e.machine.isSome then genericObligations else [])
+  let checks := obligationChecks e
   if checks.isEmpty then
     diags := diags.push { code := "E_NO_OBLIGATIONS", message := "entry declares no proof obligations; nothing can be verified" }
   let ids := checks.map (·.1)
@@ -83,6 +88,9 @@ def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   return (obs, diags)
 /-- Lower the entry's registered IR declarations. Returns the IR module JSON
 or position-carrying diagnostics. -/
+def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
+  auditIn (← Verification.loadEnv #[e.module, `DomainC.Model.Machine]) e
+
 def lowerEntryDefs (e : Entry) : IO (Except (Array Diagnostic) (List IR.Def)) := do
   let env ← Verification.loadEnv #[e.module]
   let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
@@ -99,6 +107,31 @@ def lowerEntryDefs (e : Entry) : IO (Except (Array Diagnostic) (List IR.Def)) :=
 
 def lowerEntry (e : Entry) : IO (Except (Array Diagnostic) Json) := do
   return (← lowerEntryDefs e).map fun ds => IR.moduleToJson e.name (ds.map (·.erase))
+
+/-- Elaborate the entry's source and attribute errors to obligations (D10). -/
+def verifySource (e : Entry) (src : String) : IO (Array Obligation × Array Diagnostic × Bool) := do
+  let dir ← Verification.compilerDir
+  let _ ← Verification.loadEnv #[]   -- initialises the search path
+  let path := dir / src
+  unless ← path.pathExists do
+    return (#[], #[{ code := "E_SOURCE", message := s!"source file {src} not found" }], false)
+  let r ← Verification.elabFile path src e.module
+  let mut ranges : Array (String × Nat × Nat) := #[]
+  for (oid, decl) in obligationChecks e do
+    if let some (a, b) ← Verification.declLines r.env decl then ranges := ranges.push (oid, a, b)
+  let mut diags : Array Diagnostic := #[]
+  let mut proofErr := false
+  for m in r.messages do
+    unless m.severity == .error do continue
+    let text ← m.toString
+    let ob := (ranges.find? fun (_, a, b) => a ≤ m.pos.line && m.pos.line ≤ b).map (·.1)
+    if ob.isSome then proofErr := true
+    let code := if ob.isSome then "E_PROOF_FAILED" else "E_ELAB"
+    let dg : Diagnostic := { code, message := text.trimRight, obligationId := ob, file := some src, line := some m.pos.line, column := some m.pos.column }
+    diags := diags.push dg
+  let (obs, adiags) ← auditIn r.env e
+  -- Audit failures are proof failures as well (Lean inserts sorry on error).
+  return (obs, diags ++ adiags, proofErr || !adiags.isEmpty)
 
 def rowJson (M : Machine) (r : M.Row) : Json :=
   let res : Json := match r.result with
@@ -119,6 +152,14 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     match Backend.TypeScript.validate sp.machine with
     | .error msg => return errResp req.id .unsupported "E_IDENT" msg
     | .ok () => pure ()
+  if req.method == "verify" then
+    let some src := e.source
+      | return errResp req.id .inputError "E_NO_SOURCE" s!"entry '{e.name}' has no registered source file"
+    let (obs, ds, proofFailed) ← verifySource e src
+    let ok := ds.isEmpty
+    let st : Status := if ok then .ok else if proofFailed then .proofFailed else .inputError
+    return { id := req.id, status := st, diagnostics := ds, obligations := obs,
+             verification := { model := if ok then "verified" else "not_verified" } }
   let (obs, diags) ← audit e
   let verified := diags.isEmpty
   let ver : Verification := { model := if verified then "verified" else "not_verified" }

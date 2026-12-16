@@ -38,7 +38,9 @@ const usage = `usage: domainc <command> [flags]
 
 commands:
   version                       print CLI, protocol and compiler versions
-  check    --entry NAME         type/proof check a registered entry
+  check    --entry NAME         type/proof check a registered entry (compiled)
+  verify   --entry NAME         re-elaborate the entry's source; report failed
+                                obligations with their unsolved goals
   generate --entry NAME --target typescript --out DIR
                                 generate code after the verification gate
 `
@@ -52,7 +54,9 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	case "version":
 		return a.version(ctx, args[1:])
 	case "check":
-		return a.check(ctx, args[1:])
+		return a.check(ctx, args[1:], "check")
+	case "verify":
+		return a.check(ctx, args[1:], "verify")
 	case "generate":
 		return a.generate(ctx, args[1:])
 	case "-h", "--help", "help":
@@ -145,18 +149,18 @@ func (a *App) version(ctx context.Context, args []string) int {
 	return code
 }
 
-func (a *App) check(ctx context.Context, args []string) int {
+func (a *App) check(ctx context.Context, args []string, method string) int {
 	var c common
-	fs := a.flags("check", &c)
+	fs := a.flags(method, &c)
 	entry := fs.String("entry", "", "registered entry point (e.g. Domain.Order)")
 	if err := fs.Parse(args); err != nil {
 		return protocol.ExitInput
 	}
 	if *entry == "" || fs.NArg() != 0 {
-		fmt.Fprintln(a.Stderr, "domainc check: --entry is required and no positional arguments are accepted")
+		fmt.Fprintf(a.Stderr, "domainc %s: --entry is required and no positional arguments are accepted\n", method)
 		return protocol.ExitInput
 	}
-	r, code := a.call(ctx, c, "check", map[string]any{"entry": *entry})
+	r, code := a.call(ctx, c, method, map[string]any{"entry": *entry})
 	if r != nil {
 		a.report(r, c)
 	}

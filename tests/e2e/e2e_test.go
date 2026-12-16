@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/yukiharada1228/domainc/internal/cli"
@@ -398,5 +399,48 @@ func TestAccountDifferential(t *testing.T) {
 		if !reflect.DeepEqual(a, b) {
 			t.Errorf("acceptance case %d: want %s got %s", i, w, js[i]["result"])
 		}
+	}
+}
+
+func runCLI(t *testing.T, worker string, args ...string) (int, string) {
+	t.Helper()
+	if worker != "" {
+		t.Setenv("DOMAINC_WORKER_NAME", worker)
+	}
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(repoRoot(t), "compiler"))
+	t.Chdir(t.TempDir())
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	code := a.Run(context.Background(), args)
+	return code, o.String() + e.String()
+}
+
+// D10: verify re-elaborates sources, reports obligation ids and unsolved goals.
+func TestVerifyReportsObligationAndGoal(t *testing.T) {
+	for _, entry := range []string{"Domain.Order", "Domain.Account"} {
+		if code, log := runCLI(t, "", "verify", "--entry", entry); code != 0 {
+			t.Errorf("%s: exit %d\n%s", entry, code, log)
+		}
+	}
+	code, log := runCLI(t, "domainc-worker-test", "verify", "--entry", "Test.BrokenProof")
+	if code != protocol.ExitProof {
+		t.Fatalf("exit %d\n%s", code, log)
+	}
+	for _, want := range []string{"E_PROOF_FAILED [safety.Test.BrokenProof.withdraw_never_fails]", "unsolved goals", "sorryAx", "../tests/fixtures/verify/BrokenProof.lean:"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("missing %q in:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, repoRoot(t)) {
+		t.Error("diagnostics leak absolute paths")
+	}
+	if !strings.Contains(log, "obligation safety.Test.BrokenProof.fine") || !strings.Contains(log, "proved") {
+		t.Errorf("the correct obligation should still be reported as proved:\n%s", log)
+	}
+	if code, log := runCLI(t, "domainc-worker-test", "verify", "--entry", "Test.SorryProof"); code != protocol.ExitProof || !strings.Contains(log, "sorryAx") {
+		t.Errorf("sorry: exit %d\n%s", code, log)
+	}
+	if code, log := runCLI(t, "domainc-worker-test", "verify", "--entry", "Test.TypeError"); code != protocol.ExitInput || !strings.Contains(log, "E_ELAB") {
+		t.Errorf("type error: exit %d\n%s", code, log)
 	}
 }

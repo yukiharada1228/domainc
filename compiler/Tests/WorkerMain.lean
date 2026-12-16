@@ -21,6 +21,14 @@ def testEntries : List Worker.Entry := Registry.entries ++ [
     irDecls := [``Test.RecursiveOrder.ok, ``Test.RecursiveOrder.countdown] },
   { name := "Test.LowerOk", module := `Tests.Fixtures.RecursiveOrder,
     machine := some (``Domain.Order.spec, Domain.Order.spec),
-    safety := [], fileStem := "lowerok", irDecls := [``Test.RecursiveOrder.ok] } ]
+    safety := [], fileStem := "lowerok", irDecls := [``Test.RecursiveOrder.ok] },
+  { name := "Test.BrokenProof", module := `Test.BrokenProof, fileStem := "broken",
+    safety := [`Test.BrokenProof.withdraw_never_fails, `Test.BrokenProof.fine],
+    source := some "../tests/fixtures/verify/BrokenProof.lean" },
+  { name := "Test.SorryProof", module := `Test.SorryProof, fileStem := "sorryproof",
+    safety := [`Test.SorryProof.claim], source := some "../tests/fixtures/verify/SorryProof.lean" },
+  { name := "Test.TypeError", module := `Test.TypeError, fileStem := "typeerror",
+    safety := [`Test.TypeError.trivialOk], source := some "../tests/fixtures/verify/TypeError.lean" } ]
+
 
 def main : IO UInt32 := Worker.main testEntries
