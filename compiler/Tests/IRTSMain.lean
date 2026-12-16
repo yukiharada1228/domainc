@@ -36,9 +36,9 @@ def defs : List UDef := [
     body := .let_ (.bin "int.mul" (.fst (.var 0)) (.snd (.var 0)))
       (.pair (.bin "int.sub" (.bin "int.add" (.var 0) (.litInt 7)) (.fst (.var 1)))
         (.pair (.bin "int.lt" (.var 0) (.litInt 0)) (.bin "int.le" (.snd (.var 1)) (.var 0)))) },
+  { id := "cover.helper", param := .nat, result := .nat, body := .bin "nat.mul" (.var 0) (n 2), export_ := false },
   { id := "cover.calls", param := .nat, result := .nat,
-    body := .call "cover.helper" .nat (.bin "nat.mul" (.var 0) (n 2))
-      (.call "cover.helper" .nat (.bin "nat.mul" (.var 0) (n 2)) (.var 0)) },
+    body := .callRef "cover.helper" (.callRef "cover.helper" (.var 0)) },
   { id := "cover.unitId", param := .unit, result := .unit, body := .var 0 } ]
 
 def args : List (String × Json) :=
@@ -62,11 +62,9 @@ def args : List (String × Json) :=
 def main (argv : List String) : IO UInt32 := do
   let some out := argv.head? | IO.eprintln "usage: irts-selftest <outDir>"; return 2
   let mut ok := true
-  let mut checked : List Def := []
-  for d in defs do
-    match checkDef d with
-    | .ok c => checked := checked ++ [c]
-    | .error e => IO.eprintln s!"FAIL check {d.id}: {e}"; ok := false
+  let checked ← match checkModule defs with
+    | .ok c => pure c
+    | .error e => IO.eprintln s!"FAIL check: {e}"; return 1
   let ts ← match emitT "cover" checked with
     | .ok t => pure t
     | .error e => IO.eprintln s!"FAIL emit: {e}"; return 1
@@ -75,6 +73,7 @@ def main (argv : List String) : IO UInt32 := do
   let mut cases := #[]
   for (fn, a) in args do
     let some d := checked.find? (·.id == fn) | IO.eprintln s!"FAIL no def {fn}"; return 1
+    unless d.export_ do IO.eprintln s!"FAIL {fn} is not exported"; return 1
     let expected : Json := match d.evalJson a with
       | .ok v => Json.mkObj [("result", v)]
       | .error _ => Json.mkObj [("rejected", true)]
@@ -84,7 +83,12 @@ def main (argv : List String) : IO UInt32 := do
   let mk (id : String) (b : UExpr) : Def := match checkDef { id, param := .nat, result := .nat, body := b } with
     | .ok d => d | .error _ => { id, param := .nat, result := .nat, body := .var .here }
   let collide := [mk "X.f_g" (.var 0), mk "X_f.g" (.bin "nat.add" (.var 0) (n 1))]
-  let callCollide := [mk "Y.main" (.bin "nat.add" (.call "f" .nat (.var 0) (.var 0)) (.call "f" .nat (.bin "nat.add" (.var 0) (n 1)) (.var 0)))]
+  -- Two typed calls named "f" with different bodies (cannot come from a
+  -- checked module, but the backend must still refuse to merge them).
+  let fA : Expr [.nat] .nat := .var .here
+  let fB : Expr [.nat] .nat := .bin .natAdd (.var .here) (.litNat 1)
+  let collideBody : Expr [.nat] .nat := .bin .natAdd (.call "f" fA (.var .here)) (.call "f" fB (.var .here))
+  let callCollide : List Def := [⟨"Y.main", .nat, .nat, collideBody, true⟩]
   for (label, ds) in [("entry collision", collide), ("call collision", callCollide),
                       ("prelude name", [mk "natSub" (.var 0)]), ("generated name", [mk "v0" (.var 0)]),
                       ("generated codec", [mk "dec3" (.var 0)]), ("param name", [mk "arg" (.var 0)])] do

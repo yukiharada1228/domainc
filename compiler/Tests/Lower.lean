@@ -49,10 +49,10 @@ end LowerTest
 
 /-- Lower `n`, apply it to the untyped argument literal `arg`, evaluate. -/
 def runLowered (n : Name) (arg : UExpr) : MetaM String := do
-  match ← lowerDecl n with
+  match ← lowerDecls [n] with
   | .error d => throwError "lowering {n} failed: {d.render}"
-  | .ok d =>
-    match check [] (.call d.id d.param d.erase.body arg) with
+  | .ok ds =>
+    match checkIn ds [] (.callRef n.toString arg) with
     | .error m => throwError "applying {n}: {m}"
     | .ok ⟨τ, e⟩ => return τ.show (e.eval .nil)
 
@@ -87,6 +87,11 @@ open LowerTest in
   expectVal ``sign (.litInt 7) "1"
   expectVal ``withLet (n 4) "25"
   expectVal ``useCall (n 2) "5"
+  -- the callee is lowered once and referenced, not inlined
+  match ← lowerDecls [``useCall] with
+  | .ok ds => unless ds.map (·.id) == ["LowerTest.add3", "LowerTest.useCall"] && ds.map (·.export_) == [false, true] do
+      throwError "unexpected definition table {ds.map (·.id)}"
+  | .error d => throwError d.render
   expectVal ``optDefault (.litBool true) "some 1"
   expectVal ``optDefault (.litBool false) "none"
   expectVal ``toInt (n 1) "-2"

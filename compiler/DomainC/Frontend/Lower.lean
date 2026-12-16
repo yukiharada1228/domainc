@@ -47,7 +47,11 @@ structure LCtx where
   (`false` = fst, `true` = snd). -/
   params : List (FVarId × List Bool) := []
 
-abbrev LowerM := ReaderT LCtx (ExceptT Diag MetaM)
+/-- Lowered definitions so far, in dependency order (callees first). -/
+structure LState where
+  defs : Array UDef := #[]
+
+abbrev LowerM := ReaderT LCtx (StateT LState (ExceptT Diag MetaM))
 
 def isCoreModule (m : Name) : Bool := [`Init, `Std, `Lean].any (·.isPrefixOf m)
 
@@ -198,9 +202,12 @@ partial def lowerProp (p : Expr) : LowerM UExpr := do
   | _, _ => fail s!"unsupported proposition {← showE p}"
 
 partial def lowerCall (f : Name) (args : Array Expr) : LowerM UExpr := do
-  let (paramTy, _, body) ← lowerDeclCore f
+  let ctx ← read
+  if ctx.stack.contains f then fail s!"recursion through '{f}' is not supported"
+  unless (← get).defs.any (·.id == f.toString) do
+    lowerDeclCore f false
   let argEs ← args.toList.mapM lower
-  return .call f.toString paramTy body (nestPair argEs)
+  return .callRef f.toString (nestPair argEs)
 
 partial def lower (e : Expr) : LowerM UExpr := do
   let e := e.consumeMData
@@ -317,8 +324,8 @@ partial def lowerApp (e : Expr) : LowerM UExpr := do
   | some (.recInfo _) => fail s!"recursor '{f}' (recursion or match) is not supported"
   | _ => fail s!"unsupported constant '{f}'"
 
-/-- Lower a user definition to (IR parameter type, result type, body). -/
-partial def lowerDeclCore (n : Name) : LowerM (Ty × Ty × UExpr) := do
+/-- Lower a user definition and append it to the definition table. -/
+partial def lowerDeclCore (n : Name) (exported : Bool) : LowerM Unit := do
   let ctx ← read
   if ctx.stack.contains n then fail s!"recursion through '{n}' is not supported"
   withReader (fun _ => { decl := n, stack := n :: ctx.stack }) do
@@ -340,17 +347,35 @@ partial def lowerDeclCore (n : Name) : LowerM (Ty × Ty × UExpr) := do
       let paths := (List.range xs.size).map (prodPath · xs.size)
       let params := xs.toList.map (·.fvarId!) |>.zip paths
       let ub ← withReader (fun c => { c with binders := [], params }) (lower body)
-      return (nestProd tys.toList, resTy, ub)
+      let ud : UDef := { id := n.toString, param := nestProd tys.toList, result := resTy, body := ub, export_ := exported }
+      modify fun st => { st with defs := st.defs.push ud }
 
 end
 
-/-- Lower an explicitly requested entry point and re-type-check the result. -/
-def lowerDecl (n : Name) : MetaM (Except Diag Def) := do
-  match ← ((lowerDeclCore n).run { decl := n }).run with
+/-- Lower explicitly requested entry points (sharing one definition table,
+so every function is lowered once) and re-type-check the module. Helpers
+reached only through calls are included with `export_ := false`. -/
+def lowerDecls (ns : List Name) : MetaM (Except Diag (List Def)) := do
+  let act : LowerM Unit := do
+    for n in ns do
+      if (← get).defs.any (·.id == n.toString) then
+        modify fun st => { st with defs := st.defs.map fun d => if d.id == n.toString then { d with export_ := true } else d }
+      else
+        withReader (fun _ => { decl := n }) (lowerDeclCore n true)
+  match ← ((act.run { decl := ns.headD Name.anonymous }).run {}).run with
   | .error d => return .error d
-  | .ok (p, r, b) =>
-    match checkDef { id := n.toString, param := p, result := r, body := b } with
-    | .ok d => return .ok d
-    | .error msg => return .error { decl := n, message := s!"lowered IR failed to type-check: {msg}" }
+  | .ok (_, st) =>
+    match checkModule st.defs.toList with
+    | .ok ds => return .ok ds
+    | .error msg => return .error { decl := ns.headD Name.anonymous, message := s!"lowered IR failed to type-check: {msg}" }
+
+/-- Lower a single entry point; returns its definition (helpers are inlined
+by reference in its typed body). -/
+def lowerDecl (n : Name) : MetaM (Except Diag Def) := do
+  match ← lowerDecls [n] with
+  | .error d => return .error d
+  | .ok ds => match ds.find? (·.id == n.toString) with
+    | some d => return .ok d
+    | none => return .error { decl := n, message := "internal: entry missing after lowering" }
 
 end DomainC.Frontend

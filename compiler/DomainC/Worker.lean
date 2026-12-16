@@ -97,16 +97,12 @@ def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
 def lowerEntryDefs (e : Entry) : IO (Except (Array Diagnostic) (List IR.Def)) := do
   let env ← Verification.loadEnv #[e.module]
   let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
-  let (res, _, _) ← (e.irDecls.mapM Frontend.lowerDecl).toIO ctx { env }
-  let mut defs := #[]
-  let mut diags := #[]
-  for r in res do
-    match r with
-    | .ok d => defs := defs.push d
-    | .error d =>
-      let dg : Diagnostic := { code := "E_UNSUPPORTED_SYNTAX", message := d.render, file := d.module.map toString, line := d.line, column := d.column }
-      diags := diags.push dg
-  if diags.isEmpty then return .ok defs.toList else return .error diags
+  let (res, _, _) ← (Frontend.lowerDecls e.irDecls).toIO ctx { env }
+  match res with
+  | .ok defs => return .ok defs
+  | .error d =>
+    let dg : Diagnostic := { code := "E_UNSUPPORTED_SYNTAX", message := d.render, file := d.module.map toString, line := d.line, column := d.column }
+    return .error #[dg]
 
 def lowerEntry (e : Entry) : IO (Except (Array Diagnostic) Json) := do
   return (← lowerEntryDefs e).map fun ds => IR.moduleToJson e.name (ds.map (·.erase))
