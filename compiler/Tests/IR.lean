@@ -1,4 +1,6 @@
 import DomainC.IR.Json
+import DomainC.IR.Show
+import DomainC.IR.Value
 /-! Tests for the typed IR (D07). `#guard` runs at build time; theorems are
 kernel-checked. -/
 open DomainC.IR Lean
@@ -48,7 +50,32 @@ theorem withdraw_exact : withdrawT.eval (.cons ((5 : Nat), (5 : Nat)) .nil) = .o
 #guard !(check [] (.fst (.litNat 0))).toBool
 #guard !(check [] (.enumLit (.enum "S" ["a"]) 1)).toBool
 #guard !(check [] (.bin "nat.div" (.litNat 1) (.litNat 1))).toBool   -- division unsupported
-#guard !(check [] (.call "f" .nat (.var 0) (.litBool true))).toBool
+#guard !(check [] (.callRef "f" (.litBool true))).toBool          -- unknown function
+-- Call by reference into a definition table (#50).
+def incU : UDef := { id := "m.inc", param := .nat, result := .nat, body := .bin "nat.add" (.var 0) (.litNat 1), export_ := false }
+def twiceU : UDef := { id := "m.twice", param := .nat, result := .nat,
+                       body := .callRef "m.inc" (.callRef "m.inc" (.var 0)) }
+def natArg (k : Nat) : Json := Json.mkObj [("$nat", toString k)]
+#guard match checkModule [incU, twiceU] with
+  | .ok [_, d] => (d.evalJson (natArg 40)).toOption == some (natArg 42)
+  | _ => false
+#guard !(checkModule [twiceU, incU]).toBool                      -- callee must precede caller (acyclic)
+#guard !(checkModule [incU, { twiceU with body := .callRef "m.inc" (.litBool true) }]).toBool  -- argument type
+-- Diamond-shaped call graph: serialised size is linear in the number of definitions.
+def mkNatU (id : String) (b : UExpr) : UDef := { id, param := .nat, result := .nat, body := b }
+def dbl (k : Nat) : UExpr := .bin "nat.add" (.callRef s!"d.f{k}" (.var 0)) (.callRef s!"d.f{k}" (.var 0))
+def chain : Nat → List UDef
+  | 0 => [mkNatU "d.f0" (.var 0)]
+  | k + 1 => chain k ++ [mkNatU s!"d.f{k+1}" (dbl k)]
+#guard match checkModule (chain 40) with
+  | .ok ds => (moduleToJson "diamond" (ds.map (·.erase))).compress.length < 40 * 400
+  | .error _ => false
+-- f40 evaluates 2^40 leaf calls conceptually; the IR itself stays small.
+#guard match checkModule (chain 10) with
+  | .ok ds => match ds.getLast? with
+    | some d => (d.evalJson (natArg 1)).toOption == some (natArg 1024)
+    | none => false
+  | .error _ => false
 #guard !(checkDef { withdrawU with result := .nat }).toBool
 #guard !(checkDef { withdrawU with id := "Bad Id" }).toBool
 
@@ -78,7 +105,10 @@ def modJson : Json := moduleToJson "test.account" [withdrawU]
 #guard !(parseNatStr "-1").toBool
 #guard !(parseNatStr "1e3").toBool
 #guard !(parseIntStr "-0").toBool
-#guard !(loadModule (Json.mkObj [("irVersion", (2 : Nat)), ("module", "m"), ("defs", Json.arr #[])])).toBool
+#guard !(loadModule (Json.mkObj [("irVersion", (1 : Nat)), ("module", "m"), ("defs", Json.arr #[])])).toBool
+#guard match loadModule (moduleToJson "m" [incU, twiceU]) with
+  | .ok (_, [a, b]) => !a.export_ && b.export_
+  | _ => false
 #guard !(loadModule (moduleToJson "m" [withdrawU, withdrawU])).toBool   -- duplicate id
 #guard !(UExpr.fromJson (Json.mkObj [("k", "nat"), ("v", (5 : Nat))])).toBool  -- JSON number, not string
 #guard !(UExpr.fromJson (Json.mkObj [("k", "loop")])).toBool

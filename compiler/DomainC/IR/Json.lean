@@ -11,7 +11,7 @@ import DomainC.IR.Untyped
 namespace DomainC.IR
 open Lean
 
-def irVersion : Nat := 1
+def irVersion : Nat := 2
 
 partial def Ty.toJson : Ty → Json
   | .bool => Json.mkObj [("t", "bool")]
@@ -70,7 +70,7 @@ partial def UExpr.toJson : UExpr → Json
   | .ok e x => Json.mkObj [("k", "ok"), ("other", e.toJson), ("x", x.toJson)]
   | .err a x => Json.mkObj [("k", "err"), ("other", a.toJson), ("x", x.toJson)]
   | .caseResult r e a => Json.mkObj [("k", "caseResult"), ("r", r.toJson), ("error", e.toJson), ("ok", a.toJson)]
-  | .call n p b a => Json.mkObj [("k", "call"), ("name", n), ("param", p.toJson), ("body", b.toJson), ("arg", a.toJson)]
+  | .callRef n a => Json.mkObj [("k", "call"), ("name", n), ("arg", a.toJson)]
 
 partial def UExpr.fromJson (j : Json) : Except String UExpr := do
   let k ← j.getObjValAs? String "k"
@@ -100,24 +100,11 @@ partial def UExpr.fromJson (j : Json) : Except String UExpr := do
   | "ok" => pure (.ok (← t "other") (← e "x"))
   | "err" => pure (.err (← t "other") (← e "x"))
   | "caseResult" => pure (.caseResult (← e "r") (← e "error") (← e "ok"))
-  | "call" => pure (.call (← j.getObjValAs? String "name") (← t "param") (← e "body") (← e "arg"))
+  | "call" => pure (.callRef (← j.getObjValAs? String "name") (← e "arg"))
   | other => throw s!"unknown IR node kind '{other}'"
 
-/-- A serialised definition: a closed unary function with a stable id. -/
-structure UDef where
-  id : String
-  param : Ty
-  result : Ty
-  body : UExpr
-
-/-- A type-checked definition. -/
-structure Def where
-  id : String
-  param : Ty
-  result : Ty
-  body : Expr [param] result
-
-def Def.erase (d : Def) : UDef := { id := d.id, param := d.param, result := d.result, body := d.body.erase }
+def Def.erase (d : Def) : UDef :=
+  { id := d.id, param := d.param, result := d.result, body := d.body.erase, export_ := d.export_ }
 
 /-- Enums must have pairwise distinct constructor names. -/
 partial def Ty.wf : Ty → Except String Unit
@@ -130,7 +117,7 @@ partial def Ty.wf : Ty → Except String Unit
 partial def UExpr.types : UExpr → List Ty
   | .enumLit t _ | .none t => [t]
   | .inl t x | .inr t x | .ok t x | .err t x => t :: x.types
-  | .call _ p b a => p :: b.types ++ a.types
+  | .callRef _ a => a.types
   | .enumEq a b | .let_ a b | .bin _ a b | .pair a b => a.types ++ b.types
   | .ite a b c | .caseSum a b c | .caseOption a b c | .caseResult a b c => a.types ++ b.types ++ c.types
   | .un _ a | .fst a | .snd a | .some a => a.types
@@ -144,17 +131,32 @@ def isStableId (s : String) : Bool :=
     | c :: cs => c.isAlpha && c.toNat < 128 && cs.all fun d => (d.isAlphanum || d == '_') && d.toNat < 128
     | [] => false
 
-def checkDef (d : UDef) : Except String Def := do
+/-- Type-check one definition; `fns` are the definitions it may call
+(earlier in the module, hence the call graph is acyclic). -/
+def checkDefIn (fns : List Def) (d : UDef) : Except String Def := do
   unless isStableId d.id do throw s!"invalid stable id '{d.id}'"
   for t in d.param :: d.result :: d.body.types do t.wf
-  let ⟨ρ, b⟩ ← check [d.param] d.body |>.mapError (s!"{d.id}: " ++ ·)
-  if h : ρ = d.result then pure { id := d.id, param := d.param, result := d.result, body := h ▸ b }
+  let ⟨ρ, b⟩ ← checkIn fns [d.param] d.body |>.mapError (s!"{d.id}: " ++ ·)
+  if h : ρ = d.result then
+    pure { id := d.id, param := d.param, result := d.result, body := h ▸ b, export_ := d.export_ }
   else throw s!"{d.id}: declared result {repr d.result} but body has type {repr ρ}"
+
+def checkDef (d : UDef) : Except String Def := checkDefIn [] d
+
+/-- Type-check a whole module in order: each definition may only call
+definitions that precede it; ids must be unique. -/
+def checkModule (ds : List UDef) : Except String (List Def) := do
+  let mut out : Array Def := #[]
+  for d in ds do
+    if out.any (·.id == d.id) then throw s!"duplicate definition id '{d.id}'"
+    out := out.push (← checkDefIn out.toList d)
+  return out.toList
 
 def moduleToJson (name : String) (defs : List UDef) : Json :=
   Json.mkObj [("irVersion", (irVersion : Json)), ("module", name),
     ("defs", Json.arr (defs.toArray.map fun d => Json.mkObj [
-      ("id", d.id), ("param", d.param.toJson), ("result", d.result.toJson), ("body", d.body.toJson)]))]
+      ("id", d.id), ("export", d.export_), ("param", d.param.toJson), ("result", d.result.toJson),
+      ("body", d.body.toJson)]))]
 
 /-- Parse and re-type-check a serialised module. -/
 def loadModule (j : Json) : Except String (String × List Def) := do
@@ -162,15 +164,13 @@ def loadModule (j : Json) : Except String (String × List Def) := do
   unless v == irVersion do throw s!"unsupported irVersion {v}"
   let name ← j.getObjValAs? String "module"
   let ds ← j.getObjValAs? (Array Json) "defs"
-  let mut out := #[]
-  let mut seen : List String := []
+  let mut us : Array UDef := #[]
   for dj in ds do
-    let d : UDef := { id := ← dj.getObjValAs? String "id", param := ← Ty.fromJson (← dj.getObjVal? "param"),
-                      result := ← Ty.fromJson (← dj.getObjVal? "result"),
-                      body := ← UExpr.fromJson (← dj.getObjVal? "body") }
-    if seen.contains d.id then throw s!"duplicate definition id '{d.id}'"
-    seen := d.id :: seen
-    out := out.push (← checkDef d)
-  return (name, out.toList)
+    us := us.push { id := ← dj.getObjValAs? String "id",
+                    export_ := ← dj.getObjValAs? Bool "export",
+                    param := ← Ty.fromJson (← dj.getObjVal? "param"),
+                    result := ← Ty.fromJson (← dj.getObjVal? "result"),
+                    body := ← UExpr.fromJson (← dj.getObjVal? "body") }
+  return (name, ← checkModule us.toList)
 
 end DomainC.IR

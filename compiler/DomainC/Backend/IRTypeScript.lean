@@ -50,7 +50,7 @@ structure St where
   /-- Emitted helper functions: (ts name, source). -/
   fns : Array (String × String) := #[]
   /-- Which IR function (name, signature, body) owns each TS name. -/
-  owners : Array (String × UExpr) := #[]
+  owners : Array (String × (String × Ty × Ty × UExpr)) := #[]
   /-- Decoder/encoder functions keyed by type. -/
   codecs : Array (Ty × Nat) := #[]
   codecSrc : Array String := #[]
@@ -194,7 +194,8 @@ partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M Str
     let fn ← StateT.lift (tsName name)
     let av ← go names arg
     -- Distinct IR names / bodies must never share one TS function.
-    let key : UExpr := .call name σ body.erase .unit
+    -- Bodies erase to call-by-reference IR, so this comparison is linear.
+    let key := (name, σ, ρ, body.erase)
     match (← get).owners.find? (·.1 == fn) with
     | some (_, k) =>
       unless k == key do
@@ -316,9 +317,9 @@ def emitModule (v : DomainC.Verification.VerifiedIR) : Except String String := d
   for d in defs do checkTy d.param; checkTy d.result
   let act : M (List String) := do
     let mut entries := []
-    for d in defs do
+    for d in defs.filter (·.export_) do
       let fn ← StateT.lift (tsName d.id)
-      let key : UExpr := .call d.id d.param d.body.erase .unit
+      let key := (d.id, d.param, d.result, d.body.erase)
       if let some (_, k) := (← get).owners.find? (·.1 == fn) then
         unless k == key do
           throw s!"name collision: entry '{d.id}' maps to TS '{fn}', already used by a different definition"
