@@ -1,0 +1,115 @@
+{
+  "schemaVersion": 1,
+  "entry": "Domain.Order",
+  "target": "typescript",
+  "protocolVersion": 1,
+  "verification": {
+    "model": "verified",
+    "ir": "not_verified",
+    "backend": "not_verified",
+    "emission": "not_verified"
+  },
+  "obligations": [
+    {
+      "id": "model.initial_invariant",
+      "status": "proved",
+      "decl": "Domain.Order.spec",
+      "statement": "proof field of Domain.Order.spec : DomainC.Spec",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "model.preserves_invariant",
+      "status": "proved",
+      "decl": "Domain.Order.spec",
+      "statement": "proof field of Domain.Order.spec : DomainC.Spec",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Order.shipped_cannot_cancel",
+      "status": "proved",
+      "decl": "Domain.Order.shipped_cannot_cancel",
+      "statement": "Eq (Domain.Order.step Domain.Order.OrderState.shipped Domain.Order.Command.cancel) (Except.error Domain.Order.DomainError.invalidTransition)",
+      "axioms": []
+    },
+    {
+      "id": "safety.Domain.Order.cancelled_is_terminal",
+      "status": "proved",
+      "decl": "Domain.Order.cancelled_is_terminal",
+      "statement": "∀ (c : Domain.Order.Command), Eq (Domain.Order.step Domain.Order.OrderState.cancelled c) (Except.error Domain.Order.DomainError.invalidTransition)",
+      "axioms": []
+    },
+    {
+      "id": "safety.Domain.Order.approved_can_cancel",
+      "status": "proved",
+      "decl": "Domain.Order.approved_can_cancel",
+      "statement": "Eq (Domain.Order.step Domain.Order.OrderState.approved Domain.Order.Command.cancel) (Except.ok Domain.Order.OrderState.cancelled)",
+      "axioms": []
+    },
+    {
+      "id": "safety.Domain.Order.success_count",
+      "status": "proved",
+      "decl": "Domain.Order.success_count",
+      "statement": "Eq Domain.Order.machine.successCount 6",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Order.table_size",
+      "status": "proved",
+      "decl": "Domain.Order.table_size",
+      "statement": "Eq Domain.Order.machine.table.length 20",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "model.step_relation_sound_complete",
+      "status": "proved",
+      "decl": "DomainC.Machine.step_iff_transition",
+      "statement": "∀ (M : DomainC.Machine) (s : M.State) (c : M.Command) (s' : M.State), Iff (Eq (M.step s c) (Except.ok s')) (M.Transition s c s')",
+      "axioms": []
+    },
+    {
+      "id": "model.determinism",
+      "status": "proved",
+      "decl": "DomainC.Machine.transition_deterministic",
+      "statement": "∀ (M : DomainC.Machine) {s : M.State} {c : M.Command} {s₁ s₂ : M.State}, M.Transition s c s₁ → M.Transition s c s₂ → Eq s₁ s₂",
+      "axioms": []
+    },
+    {
+      "id": "model.table_sound",
+      "status": "proved",
+      "decl": "DomainC.Machine.table_sound",
+      "statement": "∀ (M : DomainC.Machine) (r : M.Row), List.instMembership.mem M.table r → Eq r.result (M.step r.src r.cmd)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "model.table_complete",
+      "status": "proved",
+      "decl": "DomainC.Machine.table_complete",
+      "statement": "∀ (M : DomainC.Machine) (s : M.State) (c : M.Command), List.instMembership.mem M.table { src := s, cmd := c, result := M.step s c }",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "order.mmd",
+      "sha256": "294f939483530cce609e54802f8524e54be9ff5e02a0ef4235d58decc2292e0f"
+    },
+    {
+      "path": "order.ts",
+      "sha256": "f30dc423bcce8b43e67cb24efeda7e91d01613497483140d4539d0a5031ea52a"
+    }
+  ]
+}

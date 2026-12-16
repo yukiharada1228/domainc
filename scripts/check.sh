@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Runs every check required by the plan's Definition of Done (§16) for P0/P1.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+echo "== go vet / go test (unit, fake worker)"
+test -z "$(gofmt -l cmd internal tests)" || { echo "gofmt needed:"; gofmt -l cmd internal tests; exit 1; }
+go vet ./...
+go vet -tags e2e ./tests/e2e
+go test ./...
+
+echo "== lean build (worker, audit self-test, compile-time tests)"
+(cd compiler && lake build domainc-worker domainc-worker-test audit-selftest Tests.Backend)
+
+echo "== proof audit self-test"
+compiler/.lake/build/bin/audit-selftest
+
+echo "== no sorry/admit/native_decide in trusted sources"
+if grep -rnE '\b(sorry|admit|native_decide)\b' --include='*.lean' compiler/DomainC compiler/Main.lean compiler/Registry.lean examples \
+    | grep -vE '^\S+:[0-9]+:\s*(--|/-|\*)' | grep -v '`sorry`\|`admit`\|`native_decide`\|sorryAx\|(sorry/admit)\|(from `sorry`'; then
+  echo "found forbidden tactic in trusted sources"; exit 1
+fi
+
+echo "== domainc check (audit of registered entry)"
+go build -o bin/domainc ./cmd/domainc
+DOMAINC_COMPILER_DIR="$root/compiler" bin/domainc check --entry Domain.Order
+
+echo "== negative Lean tests (must fail for the intended reason)"
+tests/negative/run.sh
+
+echo "== e2e (tsc strict, differential, golden, regeneration)"
+(cd tests/ts && npm ci --no-audit --no-fund >/dev/null)
+go test -tags e2e -count=1 ./tests/e2e
+
+echo "ALL CHECKS PASSED"
