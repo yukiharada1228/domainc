@@ -8,6 +8,7 @@ import DomainC.Explore.BFS
 import DomainC.TestGen
 import DomainC.Verified.Print
 import DomainC.Verified.Validate
+import DomainC.Backend.Native
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -319,8 +320,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       | .error m => return errResp req.id .inputError "E_BAD_VALUE" m
   | "generate" =>
     let target := (req.params.getObjValAs? String "target").toOption.getD ""
-    unless target == "typescript" do
-      return errResp req.id .unsupported "E_TARGET" s!"target '{target}' is not supported (only 'typescript')"
+    unless target == "typescript" || target == "go" || target == "rust" do
+      return errResp req.id .unsupported "E_TARGET" s!"target '{target}' is not supported (typescript | go | rust)"
+    if target != "typescript" && !e.irDecls.isEmpty then
+      return errResp req.id .unsupported "E_TARGET" s!"target '{target}' supports finite machines only; pure IR logic is not supported yet (#67)"
     let strict := (req.params.getObjValAs? Bool "strict").toOption.getD true
     unless strict do
       return errResp req.id .unsupported "E_MODE" "only strict verification mode is implemented"
@@ -349,8 +352,12 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       let v ← match Verification.certifyMachine e.name d obs errors with
         | .ok v => pure v
         | .error m => return { base with status := .proofFailed, diagnostics := diags.push { code := "E_GATE", message := m } }
-      match Backend.TypeScript.emit v, Graph.Mermaid.emit v showErrors with
-      | .ok ts, .ok mmd => files := files ++ #[(e.fileStem ++ ".ts", ts), (e.fileStem ++ ".mmd", mmd)]
+      let code : Except String (String × String) :=
+        if target == "go" then (do return (e.fileStem ++ ".go", ← Backend.Native.emitGo v (← Backend.Native.pkgName e.fileStem)))
+        else if target == "rust" then (do let _ ← Backend.Native.pkgName e.fileStem; return (e.fileStem ++ ".rs", ← Backend.Native.emitRust v))
+        else (do return (e.fileStem ++ ".ts", ← Backend.TypeScript.emit v))
+      match code, Graph.Mermaid.emit v showErrors with
+      | .ok (cn, cs), .ok mmd => files := files ++ #[(cn, cs), (e.fileStem ++ ".mmd", mmd)]
       | .error m, _ | _, .error m => return errResp req.id .unsupported "E_EMIT" m
     unless e.irDecls.isEmpty do
       match ← lowerEntryDefs e with

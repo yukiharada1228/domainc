@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -247,8 +248,9 @@ func TestUnknownEntryAndTarget(t *testing.T) {
 	var o, e bytes.Buffer
 	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
 	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(repoRoot(t), "compiler"))
-	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Order", "--target", "rust", "--out", "g"}); code != protocol.ExitUnsupported {
-		t.Errorf("rust target exit %d", code)
+	// go and rust are supported for machines (D18/D19); other targets are not
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Order", "--target", "python", "--out", "g"}); code != protocol.ExitUnsupported {
+		t.Errorf("python target exit %d", code)
 	}
 }
 
@@ -927,5 +929,136 @@ func TestVerifiedBackendAccount(t *testing.T) {
 	e.Reset()
 	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Order", "--backend", "verified", "--out", "g2"}); code != protocol.ExitUnsupported {
 		t.Errorf("Order with verified backend: exit %d", code)
+	}
+}
+
+// P7 (D18, D19): Go and Rust backends for finite machines, differential
+// against the kernel-extracted Lean table (+ events, + decider replay).
+func TestNativeBackends(t *testing.T) {
+	type ent struct{ entry, stem, S, C, V string }
+	ents := []ent{{"Domain.Order", "order", "OrderState", "Command", ""},
+		{"Domain.Expense", "expense", "ExpenseState", "ExpenseCommand", "ExpenseEvent"},
+		{"Domain.OrderES", "order_es", "OrderState", "Command", "OrderEvent"}}
+	if _, err := exec.LookPath("rustc"); err != nil {
+		t.Fatal("rustc is required for the Rust backend test (install the Rust toolchain)")
+	}
+	for _, en := range ents {
+		lean := entryTable(t, en.entry)
+		want := map[string]row{}
+		for _, r := range lean {
+			want[r.State+"/"+r.Command] = r
+		}
+		check := func(lang string, out []byte) {
+			var got []row
+			if err := json.Unmarshal(out, &got); err != nil {
+				t.Fatalf("%s %s: %v\n%s", lang, en.entry, err, out)
+			}
+			if len(got) != len(lean) {
+				t.Fatalf("%s %s: %d rows, want %d", lang, en.entry, len(got), len(lean))
+			}
+			for _, g := range got {
+				w := want[g.State+"/"+g.Command]
+				if !reflect.DeepEqual(g.Result, w.Result) || strings.Join(g.Events, ",") != strings.Join(w.Events, ",") {
+					t.Errorf("%s %s %s/%s: got %v %v want %v %v", lang, en.entry, g.State, g.Command, g.Result, g.Events, w.Result, w.Events)
+				}
+			}
+		}
+		// Go
+		ws := t.TempDir()
+		t.Chdir(ws)
+		var o, e bytes.Buffer
+		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(repoRoot(t), "compiler"))
+		if code := a.Run(context.Background(), []string{"generate", "--entry", en.entry, "--target", "go", "--out", en.stem}); code != 0 {
+			t.Fatalf("go generate %s: %d\n%s%s", en.entry, code, o.String(), e.String())
+		}
+		if out := run(t, ws, "gofmt", "-l", en.stem); len(bytes.TrimSpace(out)) != 0 {
+			t.Errorf("generated Go is not gofmt-clean: %s", out)
+		}
+		os.Remove(filepath.Join(ws, en.stem, "domainc-manifest.json"))
+		os.Remove(filepath.Join(ws, en.stem, en.stem+".mmd"))
+		os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module h\n\ngo 1.26\n"), 0o644)
+		evs := "[]string{}"
+		if en.V != "" {
+			evs = "func() []string { r := []string{}; for _, x := range m.Events(s, c) { r = append(r, string(x)) }; return r }()"
+		}
+		replay := ""
+		if en.entry == "Domain.OrderES" {
+			replay = `if m.Replay([]m.OrderEvent{m.OrderEventSubmitted, m.OrderEventApproved, m.OrderEventShipped}) != m.OrderStateShipped { panic("replay") }`
+		}
+		harness := fmt.Sprintf(`package main
+
+import (
+	"encoding/json"
+	"os"
+
+	m "h/%s"
+)
+
+type row struct {
+	State   string            `+"`json:\"state\"`"+`
+	Command string            `+"`json:\"command\"`"+`
+	Result  map[string]string `+"`json:\"result\"`"+`
+	Events  []string          `+"`json:\"events\"`"+`
+}
+
+func main() {
+	%s
+	rows := []row{}
+	for _, s := range m.All%ss {
+		for _, c := range m.All%ss {
+			r := m.Step(s, c)
+			res := map[string]string{"error": string(r.Err)}
+			if r.Ok {
+				res = map[string]string{"ok": string(r.Value)}
+			}
+			rows = append(rows, row{string(s), string(c), res, %s})
+		}
+	}
+	json.NewEncoder(os.Stdout).Encode(rows)
+}
+`, en.stem, replay, en.S, en.C, evs)
+		os.WriteFile(filepath.Join(ws, "main.go"), []byte(harness), 0o644)
+		check("go", run(t, ws, "go", "run", "."))
+		// Rust
+		rs := t.TempDir()
+		t.Chdir(rs)
+		if code := a.Run(context.Background(), []string{"generate", "--entry", en.entry, "--target", "rust", "--out", "gen"}); code != 0 {
+			t.Fatalf("rust generate %s: %d\n%s%s", en.entry, code, o.String(), e.String())
+		}
+		src, _ := os.ReadFile(filepath.Join(rs, "gen", en.stem+".rs"))
+		os.WriteFile(filepath.Join(rs, en.stem+".rs"), src, 0o644)
+		evRs := `String::from("[]")`
+		if en.V != "" {
+			evRs = `format!("[{}]", m::events(*s, *c).iter().map(|e| format!("\"{}\"", e.ident())).collect::<Vec<_>>().join(","))`
+		}
+		replayRs := ""
+		if en.entry == "Domain.OrderES" {
+			replayRs = `assert_eq!(m::replay(&[m::OrderEvent::Submitted, m::OrderEvent::Approved, m::OrderEvent::Shipped]), m::OrderState::Shipped);`
+		}
+		mainRs := fmt.Sprintf(`#[path = "%s.rs"]
+mod m;
+fn main() {
+    %s
+    let mut rows = Vec::new();
+    for s in m::%s::ALL.iter() {
+        for c in m::%s::ALL.iter() {
+            let res = match m::step(*s, *c) {
+                Ok(t) => format!("{{\"ok\":\"{}\"}}", t.ident()),
+                Err(e) => format!("{{\"error\":\"{}\"}}", e.ident()),
+            };
+            rows.push(format!("{{\"state\":\"{}\",\"command\":\"{}\",\"result\":{},\"events\":{}}}", s.ident(), c.ident(), res, %s));
+        }
+    }
+    println!("[{}]", rows.join(","));
+}
+`, en.stem, replayRs, en.S, en.C, evRs)
+		os.WriteFile(filepath.Join(rs, "main.rs"), []byte(mainRs), 0o644)
+		run(t, rs, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
+		check("rust", run(t, rs, "./h"))
+	}
+	// pure IR logic is refused for these targets (explicit, tracked)
+	if code, log := runCLI(t, "", "generate", "--entry", "Domain.Account", "--target", "rust", "--out", "x"); code != protocol.ExitUnsupported {
+		t.Errorf("Account rust: %d\n%s", code, log)
 	}
 }
