@@ -1220,3 +1220,29 @@ func TestBankEventSourcing(t *testing.T) {
 		t.Errorf("regeneration with the same schema: %d", code)
 	}
 }
+
+// D21: abstract graph of observed transitions (no reachability claim).
+func TestAbstractGraph(t *testing.T) {
+	code, out := runCLI(t, "", "graph", "--entry", "Domain.Bank", "--abstract")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	for _, want := range []string{"missing edges / unreached states prove NOTHING", "I_ABSTRACT_UNDERAPPROX",
+		"samples restricted to Domain.Bank.isValid", "empty --> funded : deposit", "funded --> empty : withdraw", "funded --> frozen : freeze"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	// a frozen account accepts nothing (frozen_rejects), so no edge leaves frozen
+	if strings.Contains(out, "frozen -->") {
+		t.Errorf("unexpected edge from frozen:\n%s", out)
+	}
+	// exact graph for a finite machine
+	code, out = runCLI(t, "", "graph", "--entry", "Domain.Expense")
+	if code != 0 || !strings.Contains(out, "approved --> paid : payByFinance / paid") {
+		t.Errorf("exact graph: %d\n%s", code, out)
+	}
+	if code, _ := runCLI(t, "", "graph", "--entry", "Domain.Account", "--abstract"); code != protocol.ExitInput {
+		t.Errorf("entry without abstraction: %d", code)
+	}
+}

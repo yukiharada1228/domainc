@@ -47,9 +47,11 @@ def entries : List DomainC.Worker.Entry := [
   { name := "Domain.Bank", module := `Bank, dataDecider := true,
     safety := [``Domain.Bank.step_preserves, ``Domain.Bank.replay_nonneg, ``Domain.Bank.frozen_rejects,
                ``Domain.Bank.replay_append, ``Domain.Bank.totalDeposited_append, ``Domain.Bank.upcast_compatible,
-               ``Domain.Bank.replay_eq, ``Domain.Bank.totalDeposited_eq],
+               ``Domain.Bank.replay_eq, ``Domain.Bank.totalDeposited_eq, ``Domain.Bank.replay_isValid],
     irDecls := [``Domain.Bank.decide, ``Domain.Bank.evolve, ``Domain.Bank.replay, ``Domain.Bank.totalDeposited,
                 ``Domain.Bank.upcast, ``Domain.Bank.replayV2],
+    abstraction := some (``Domain.Bank.absState, ``Domain.Bank.decide, ``Domain.Bank.evolve),
+    abstractDomain := some ``Domain.Bank.isValid,
     eventSchemas := [``Domain.Bank.Event, ``Domain.Bank.EventV2],
     upcasts := [``Domain.Bank.upcast_compatible],
     fileStem := "bank", source := some "../examples/bank/Bank.lean" } ]
