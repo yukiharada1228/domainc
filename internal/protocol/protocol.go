@@ -145,7 +145,9 @@ func DecodeResponse(stdout []byte, wantID string) (*Response, error) {
 	if r.Verification.Model == "verified" && len(r.Obligations) == 0 {
 		return nil, protoErr("model reported verified without any obligations")
 	}
-	if r.Verification.Model == "verified" && r.Status != StatusOK {
+	// A verified model may still use unsupported syntax in its pure logic
+	// (lowering rejected); any other non-ok status contradicts "verified".
+	if r.Verification.Model == "verified" && r.Status != StatusOK && r.Status != StatusUnsupported {
 		return nil, protoErr("model reported verified with status %q", r.Status)
 	}
 	if r.Status != StatusOK && len(r.Artifacts) != 0 {

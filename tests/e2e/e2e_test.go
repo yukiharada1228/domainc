@@ -248,3 +248,23 @@ func strconvQuote(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestLoweringRejectsRecursionWithPosition(t *testing.T) {
+	t.Setenv("DOMAINC_WORKER_NAME", "domainc-worker-test")
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(repoRoot(t), "compiler"))
+	t.Chdir(t.TempDir())
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	code := a.Run(context.Background(), []string{"check", "--entry", "Test.RecursiveOrder"})
+	if code != protocol.ExitUnsupported {
+		t.Fatalf("exit %d, want %d\n%s%s", code, protocol.ExitUnsupported, o.String(), e.String())
+	}
+	if !bytes.Contains(e.Bytes(), []byte("Tests.Fixtures.RecursiveOrder:5:0")) || !bytes.Contains(e.Bytes(), []byte("recursion is not supported")) {
+		t.Errorf("missing positioned diagnostic:\n%s", e.String())
+	}
+	o.Reset()
+	e.Reset()
+	if code := a.Run(context.Background(), []string{"check", "--entry", "Test.LowerOk"}); code != 0 {
+		t.Errorf("Test.LowerOk exit %d\n%s", code, e.String())
+	}
+}

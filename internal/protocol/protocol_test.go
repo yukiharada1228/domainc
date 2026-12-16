@@ -41,6 +41,13 @@ func TestDecodeRejects(t *testing.T) {
 	}
 }
 
+func TestVerifiedButUnsupportedIsValid(t *testing.T) {
+	in := `{"version":1,"id":"r","status":"unsupported","diagnostics":[{"code":"E_UNSUPPORTED_SYNTAX","severity":"error","message":"m","file":"M","line":5,"column":0}],"verification":{"model":"verified","ir":"not_verified","backend":"not_verified","emission":"not_verified"},"obligations":[{"id":"o","status":"proved","decl":"d","statement":"s","axioms":[]}],"artifacts":[],"result":null}`
+	if _, err := DecodeResponse([]byte(in), "r"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestExitCodes(t *testing.T) {
 	want := map[string]int{StatusOK: 0, StatusInputError: 1, StatusProofFailed: 2, StatusUnsupported: 3,
 		StatusProtocolError: 4, StatusInconclusive: 5, StatusInternalError: 6, "???": 6}
