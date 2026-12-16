@@ -21,3 +21,9 @@
 
 ## 検証
 `compiler/Tests/AuditMain.lean`（`audit-selftest`）と、テスト専用 worker `domainc-worker-test`（負例 `Test.SorryOrder` / `Test.MissingProof` / `Test.OverrideOrder` を登録。本番 worker には含めない）を使う E2E が sorry・native_decide・独自 axiom・未存在定数の拒否と、正当な証明の受理を検査する。
+
+## P3 独立レビューを受けた改訂（2026-12-16）
+- Spec のフィールド（`initialInv`/`preserves`）は**フィールドごとに**監査する（`auditExpr`）。不変条件がカーネル簡約で `fun _ => True` になる場合、2 つの不変条件の義務は内容が自明なので **proved として数えない**。代わりに情報診断 `I_TRIVIAL_INVARIANT` を出す。
+- 汎用定理は `generic.*`（全機械について 1 度だけ証明したライブラリ定理）として表示する。P1 の自明な `step ↔ Transition` は義務から外した。
+- 安全性定理の命題が、エントリのモジュールで定義された定数に一切言及しない場合（例: `True`）は `E_UNRELATED_STATEMENT` で拒否する。これは最低限の構文的な検査であり、命題が「意図どおり」かは人間のレビュー（manifest の `statement`）に依存する。
+- `check`/`generate` は監査対象のビルドが古くないかを検査する。Lake の `.trace` に記録されたソースハッシュと現在の内容を比べ、不一致なら `E_STALE_BUILD`（終了コード 1）。比較するのはモジュール自身のソースだけ。

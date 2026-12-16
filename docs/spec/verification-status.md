@@ -7,20 +7,19 @@
 | `backend` | `not_verified` | TS エミッタの意味保存は未証明（P6） |
 | `emission` | `not_verified` | 出力テキストとの対応は未証明（P6） |
 
+> 注: Order と Expense の不変条件は `True` で自明なため、`model.initial_invariant`/`model.preserves_invariant` は義務に数えず、情報診断 `I_TRIVIAL_INVARIANT` を出す（P3 独立レビュー）。`generic.*` は全機械について証明したライブラリ定理。
+
 ## Order で証明済みの命題（Lean kernel、許可公理 `propext` のみ）
 | 義務 ID | 内容 | 定数 |
 |---|---|---|
-| model.initial_invariant | `Inv initial`（Order では `Inv := True`） | `Domain.Order.spec` |
-| model.preserves_invariant | `Inv s → step s c = ok s' → Inv s'` | `Domain.Order.spec` |
 | safety.Domain.Order.shipped_cannot_cancel | `step shipped cancel = error invalidTransition` | `Domain.Order.shipped_cannot_cancel` |
 | safety.Domain.Order.cancelled_is_terminal | `∀ c, step cancelled c = error invalidTransition` | `Domain.Order.cancelled_is_terminal` |
 | safety.Domain.Order.approved_can_cancel | `step approved cancel = ok cancelled`（ADR-0009） | `Domain.Order.approved_can_cancel` |
 | safety.Domain.Order.success_count | 20 組中ちょうど 6 組が成功 | `Domain.Order.success_count` |
 | safety.Domain.Order.table_size | 導出表は 20 行 | `Domain.Order.table_size` |
-| model.step_relation_sound_complete | `step s c = ok s' ↔ Transition s c s'`（P1 では定義上自明） | `DomainC.Machine.step_iff_transition` |
-| model.determinism | 成功遷移の決定性 | `DomainC.Machine.transition_deterministic` |
-| model.table_sound | 表の各行は `step` と一致 | `DomainC.Machine.table_sound` |
-| model.table_complete | 全 (s, c) が表に含まれる | `DomainC.Machine.table_complete` |
+| generic.determinism | 成功遷移の決定性 | `DomainC.Machine.transition_deterministic` |
+| generic.table_sound | 表の各行は `step` と一致 | `DomainC.Machine.table_sound` |
+| generic.table_complete | 全 (s, c) が表に含まれる | `DomainC.Machine.table_complete` |
 
 加えて `FiniteEnum` インスタンスが完全性・重複なし・識別子の重複なしを証明している。
 
@@ -54,5 +53,7 @@ manifest の各義務の `statement` は worker がカーネル上の型を pret
 | safety.Domain.Expense.paid_is_terminal | paid からはすべて `invalidTransition` |
 | safety.Domain.Expense.send_back_then_resubmit | director の差戻し→再提出で submitted |
 | safety.Domain.Expense.table_size | 表は 84 行 |
+| safety.Domain.Expense.decide_iff_rules | `decide s c = ok (t, evs) ↔ RelE s c t evs`（イベントを含む） |
+| safety.Domain.Expense.machine_step_eq | 生成機械の step = 規則系の step |
 
-model の汎用義務（table_sound/complete、決定性）も同じく証明済み。生成 TS・Mermaid の意味保存は未証明（差分テスト 84 行とイベントで補助的に確認）。
+generic の義務（table_sound/complete、決定性）も同じく証明済み。生成 TS・Mermaid の意味保存は未証明（差分テスト 84 行とイベントで補助的に確認）。

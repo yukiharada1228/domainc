@@ -84,6 +84,11 @@ inductive Rel : R.State → R.Command → R.State → Prop
   | mk {s c t evs} (r : R.R') (mem : r ∈ R.rules) (app : R.applies r s c = true)
       (out : r.outcome = .allow t evs) : Rel s c t
 
+/-- The relation including emitted events. -/
+inductive RelE : R.State → R.Command → R.State → List R.Event → Prop
+  | mk {s c t evs} (r : R.R') (mem : r ∈ R.rules) (app : R.applies r s c = true)
+      (out : r.outcome = .allow t evs) : RelE s c t evs
+
 /-- No (state, command) pair has two applicable rules. -/
 def Exclusive : Prop := ∀ s c, (R.applicable s c).length ≤ 1
 
@@ -131,13 +136,47 @@ theorem step_iff_rel (hex : R.Exclusive) (s : R.State) (c : R.Command) (t : R.St
     rw [hone]
     simp [out, Except.map]
 
+/-- The decider (target *and events*) is sound and complete for the rule
+relation with events, for every exclusive rule system. -/
+theorem decide_iff_relE (hex : R.Exclusive) (s : R.State) (c : R.Command) (t : R.State)
+    (evs : List R.Event) : R.decide s c = .ok (t, evs) ↔ R.RelE s c t evs := by
+  constructor
+  · intro h
+    unfold decide at h
+    split at h
+    · rename_i r hr
+      have hmem : r ∈ R.applicable s c := by rw [hr]; simp
+      unfold applicable at hmem
+      rw [List.mem_filter] at hmem
+      split at h
+      · rename_i t' evs' hout
+        simp at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact .mk r hmem.1 hmem.2 hout
+      · simp at h
+    · simp at h
+  · intro ⟨r, mem, app, out⟩
+    have hin : r ∈ R.applicable s c := by
+      unfold applicable; rw [List.mem_filter]; exact ⟨mem, app⟩
+    have hlen := hex s c
+    have hone : R.applicable s c = [r] := by
+      match hl : R.applicable s c with
+      | [] => rw [hl] at hin; simp at hin
+      | [x] => rw [hl] at hin; simp at hin; rw [hin]
+      | _ :: _ :: _ => rw [hl] at hlen; simp at hlen
+    unfold decide
+    rw [hone]
+    simp [out]
+
 /-- If no rule applies, the result is the `noRule` error. -/
 theorem no_rule (s : R.State) (c : R.Command) (h : R.applicable s c = []) :
     R.decide s c = .error R.noRule := by
   unfold decide; rw [h]
 
-/-- The finite machine view (for tables, graphs and the existing backends). -/
-def toMachine : Machine where
+/-- The finite machine view (for tables, graphs and the existing backends).
+Requires a proof that the rules are exclusive, so an ambiguous rule system
+cannot be turned into anything that is generated (no implicit priority). -/
+def toMachine (_hex : R.Exclusive) : Machine where
   stateName := R.stateName
   commandName := R.commandName
   errorName := R.errorName

@@ -27,7 +27,8 @@ def entries : List DomainC.Worker.Entry := [
     safety := [``Domain.Expense.rules_exclusive, ``Domain.Expense.step_iff_rules,
                ``Domain.Expense.only_finance_pays, ``Domain.Expense.finance_pays,
                ``Domain.Expense.two_approvals_needed, ``Domain.Expense.paid_is_terminal,
-               ``Domain.Expense.send_back_then_resubmit, ``Domain.Expense.table_size],
+               ``Domain.Expense.send_back_then_resubmit, ``Domain.Expense.table_size,
+               ``Domain.Expense.decide_iff_rules, ``Domain.Expense.machine_step_eq],
     fileStem := "expense", source := some "../examples/expense/Expense.lean" } ]
 
 end DomainC.Registry

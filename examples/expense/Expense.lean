@@ -124,11 +124,17 @@ def system : RuleSystem where
   noRule := .invalidTransition
   rules := rules
 
-def machine : Machine := system.toMachine
-
 /-! ## Obligations -/
 
 theorem rules_exclusive : system.Exclusive := system.exclusive_of_B (by decide)
+
+/-- The generated machine is built from `system` *together with* the proof
+that its rules are exclusive (type-level link, no other system can slip in). -/
+def machine : Machine := system.toMachine rules_exclusive
+
+theorem decide_iff_rules (s : State) (c : Command) (t : State) (evs : List Event) :
+    system.decide s c = .ok (t, evs) ↔ system.RelE s c t evs :=
+  system.decide_iff_relE rules_exclusive s c t evs
 
 theorem step_iff_rules (s : State) (c : Command) (t : State) :
     system.step s c = .ok t ↔ system.Rel s c t :=
@@ -157,6 +163,10 @@ theorem send_back_then_resubmit :
     (system.step .managerApproved (.sendBack .director) >>= fun s => system.step s .resubmit) = .ok .submitted := rfl
 
 theorem table_size : machine.table.length = 84 := by decide
+
+/-- The machine's step is the rule system's step (so the theorems above,
+stated for `system`, are about what is generated). -/
+theorem machine_step_eq (s : State) (c : Command) : machine.step s c = system.step s c := rfl
 
 def spec : Spec where
   machine := machine
