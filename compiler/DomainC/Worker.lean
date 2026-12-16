@@ -11,6 +11,7 @@ import DomainC.TestGen
 import DomainC.Verified.Print
 import DomainC.Verified.Validate
 import DomainC.Backend.Native
+import DomainC.Backend.GoIR
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -383,8 +384,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let target := (req.params.getObjValAs? String "target").toOption.getD ""
     unless target == "typescript" || target == "go" || target == "rust" do
       return errResp req.id .unsupported "E_TARGET" s!"target '{target}' is not supported (typescript | go | rust)"
-    if target != "typescript" && !e.irDecls.isEmpty then
-      return errResp req.id .unsupported "E_TARGET" s!"target '{target}' supports finite machines only; pure IR logic is not supported yet (#67)"
+    if target == "rust" && !e.irDecls.isEmpty then
+      return errResp req.id .unsupported "E_TARGET" "target 'rust' supports finite machines only; pure IR logic is not supported yet (#67)"
+    if target == "go" && !e.irDecls.isEmpty && e.machine.isSome then
+      return errResp req.id .unsupported "E_TARGET" "target 'go' supports either a finite machine or pure IR logic per entry, not both"
     let strict := (req.params.getObjValAs? Bool "strict").toOption.getD true
     unless strict do
       return errResp req.id .unsupported "E_MODE" "only strict verification mode is implemented"
@@ -427,10 +430,12 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         let v ← match Verification.certifyIR e.name defs obs errors with
           | .ok v => pure v
           | .error m => return { base with status := .proofFailed, diagnostics := diags.push { code := "E_GATE", message := m } }
-        let emitted := if backend == "verified" then Verified.emitModule v else Backend.IRTS.emitModule v
+        let emitted := if target == "go" then (do Backend.GoIR.emitModule v (← Backend.Native.pkgName e.fileStem))
+          else if backend == "verified" then Verified.emitModule v else Backend.IRTS.emitModule v
         match emitted with
         | .ok ts =>
-          let name := if e.machine.isSome then e.fileStem ++ ".logic.ts" else e.fileStem ++ ".ts"
+          let name := if target == "go" then e.fileStem ++ ".go"
+            else if e.machine.isSome then e.fileStem ++ ".logic.ts" else e.fileStem ++ ".ts"
           files := files.push (name, ts)
         | .error m => return errResp req.id .unsupported "E_EMIT" m
     -- Write only after every artifact was produced successfully.

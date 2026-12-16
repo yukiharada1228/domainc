@@ -2,6 +2,7 @@ import DomainC.IR.Value
 import DomainC.Backend.IRTypeScript
 import DomainC.Verification.Gate
 import DomainC.Verified.Print
+import DomainC.Backend.GoIR
 /-! Coverage self-test for the IR → TypeScript backend (all IR constructs).
 Usage: irts-selftest <outDir>
 Writes `cover.ts` and `cases.json` (fn, arg, expected result from the Lean IR
@@ -103,6 +104,12 @@ def main (argv : List String) : IO UInt32 := do
     | .ok t => pure t
     | .error e => IO.eprintln s!"FAIL verified emit: {e}"; return 1
   IO.FS.writeFile (System.FilePath.mk out / "cover_verified.ts") vts
+  -- Go backend (#67) on the same definitions
+  let gsrc ← match certT "cover" checked >>= (DomainC.Backend.GoIR.emitModule · "cover") with
+    | .ok t => pure t
+    | .error e => IO.eprintln s!"FAIL go emit: {e}"; return 1
+  IO.FS.createDirAll (System.FilePath.mk out / "gocover")
+  IO.FS.writeFile (System.FilePath.mk out / "gocover" / "cover.go") gsrc
   let mut cases := #[]
   for (fn, a) in args do
     let some d := checked.find? (·.id == fn) | IO.eprintln s!"FAIL no def {fn}"; return 1

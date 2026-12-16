@@ -1246,3 +1246,108 @@ func TestAbstractGraph(t *testing.T) {
 		t.Errorf("entry without abstraction: %d", code)
 	}
 }
+
+const goFixtureHarness = `package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"reflect"
+
+	m "h/%s"
+)
+
+type fx struct {
+	Cases []struct {
+		Fn       string          ` + "`json:\"fn\"`" + `
+		Arg      json.RawMessage ` + "`json:\"arg\"`" + `
+		Expected json.RawMessage ` + "`json:\"expected\"`" + `
+	} ` + "`json:\"cases\"`" + `
+}
+
+func main() {
+	b, _ := os.ReadFile(os.Args[1])
+	var f fx
+	if err := json.Unmarshal(b, &f); err != nil {
+		// coverage cases are a top-level array
+		if err2 := json.Unmarshal(b, &f.Cases); err2 != nil {
+			panic(err)
+		}
+	}
+	fails, rejected := 0, 0
+	for _, c := range f.Cases {
+		var arg any
+		json.Unmarshal(c.Arg, &arg)
+		got, err := m.Entries[c.Fn](arg)
+		var want any
+		json.Unmarshal(c.Expected, &want)
+		if wm, ok := want.(map[string]any); ok && wm["rejected"] == true {
+			if err == nil {
+				fails++
+				fmt.Fprintln(os.Stderr, "accepted malformed", c.Fn, string(c.Arg))
+			} else {
+				rejected++
+			}
+			continue
+		}
+		if wm, ok := want.(map[string]any); ok {
+			if r, ok := wm["result"]; ok && len(wm) == 1 {
+				want = r
+			}
+		}
+		if err != nil {
+			fails++
+			fmt.Fprintln(os.Stderr, "error", c.Fn, err)
+			continue
+		}
+		gb, _ := json.Marshal(got)
+		var g any
+		json.Unmarshal(gb, &g)
+		if !reflect.DeepEqual(g, want) {
+			fails++
+			fmt.Fprintln(os.Stderr, "mismatch", c.Fn, string(c.Arg), string(gb), string(c.Expected))
+		}
+	}
+	fmt.Printf("{\"total\":%%d,\"failures\":%%d,\"rejected\":%%d}\n", len(f.Cases), fails, rejected)
+}
+`
+
+// #67: Go backend for pure IR logic, against Lean fixtures and coverage.
+func TestGoIRBackend(t *testing.T) {
+	root := repoRoot(t)
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}} {
+		ws := t.TempDir()
+		t.Chdir(ws)
+		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+		var o, e bytes.Buffer
+		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+		if code := a.Run(context.Background(), []string{"generate", "--entry", en.entry, "--target", "go", "--out", en.stem}); code != 0 {
+			t.Fatalf("%s: %d\n%s%s", en.entry, code, o.String(), e.String())
+		}
+		if code := a.Run(context.Background(), []string{"testgen", "--entry", en.entry}); code != 0 {
+			t.Fatalf("testgen %s", en.entry)
+		}
+		os.Remove(filepath.Join(ws, en.stem, "domainc-manifest.json"))
+		if out := run(t, ws, "gofmt", "-l", en.stem); len(bytes.TrimSpace(out)) != 0 {
+			t.Errorf("not gofmt-clean: %s", out)
+		}
+		os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module h\n\ngo 1.26\n"), 0o644)
+		os.WriteFile(filepath.Join(ws, "main.go"), []byte(fmt.Sprintf(goFixtureHarness, en.stem)), 0o644)
+		out := string(run(t, ws, "go", "run", ".", filepath.Join(ws, "fixtures", en.stem+".fixtures.json")))
+		if !strings.Contains(out, `"failures":0`) || strings.Contains(out, `"total":0`) {
+			t.Errorf("%s: %s", en.entry, out)
+		}
+	}
+	// coverage of every IR construct (+ malformed-input rejection)
+	ws := t.TempDir()
+	run(t, ws, filepath.Join(root, "compiler", ".lake", "build", "bin", "irts-selftest"), filepath.Join(ws, "gen"))
+	gw := filepath.Join(ws, "gen")
+	os.WriteFile(filepath.Join(gw, "go.mod"), []byte("module h\n\ngo 1.26\n"), 0o644)
+	// cases.json uses {"fn": "cover_x", "arg", "expected": {"result": v} | {"rejected": true}}
+	os.WriteFile(filepath.Join(gw, "main.go"), []byte(fmt.Sprintf(goFixtureHarness, "gocover")), 0o644)
+	out := string(run(t, gw, "go", "run", ".", filepath.Join(gw, "cases.json")))
+	if !strings.Contains(out, `"failures":0`) || !strings.Contains(out, `"rejected":6`) {
+		t.Errorf("go coverage: %s", out)
+	}
+}
