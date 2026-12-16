@@ -1,29 +1,26 @@
-import DomainC.Model.Machine
 import DomainC.Backend.TypeScript
 /-!
-# Mermaid state diagram (P1)
+# Mermaid state diagram
 
-Generated from the same derived transition table as the TypeScript code.
+Generated from the same verified machine data as the TypeScript code.
 Successful transitions only by default; `showErrors` adds failing pairs as
 self-loops labelled with the error. Terminal states (no successful command)
 get an edge to `[*]`.
 -/
 namespace DomainC.Graph.Mermaid
-open DomainC
+open DomainC DomainC.Verification
 
-def emit (M : Machine) (showErrors : Bool := false) : Except String String := do
-  Backend.TypeScript.validate M
-  let id := fun (s : M.State) => FiniteEnum.ident s
+def emit (v : VerifiedMachine) (showErrors : Bool := false) : Except String String := do
+  let d := v.data
+  Backend.TypeScript.validate d
   let mut out : Array String := #["stateDiagram-v2"]
-  out := out.push s!"  [*] --> {id M.initial}"
-  for r in M.table do
-    match r.result with
-    | .ok s' => out := out.push s!"  {id r.src} --> {id s'} : {FiniteEnum.ident r.cmd}"
-    | .error e =>
-      if showErrors then
-        out := out.push s!"  {id r.src} --> {id r.src} : {FiniteEnum.ident r.cmd} / error {FiniteEnum.ident e}"
-  for s in FiniteEnum.all (α := M.State) do
-    if M.isTerminal s then out := out.push s!"  {id s} --> [*]"
+  out := out.push s!"  [*] --> {d.initial}"
+  for (s, c, ok, t) in d.rows do
+    if ok then out := out.push s!"  {s} --> {t} : {c}"
+    else if showErrors then out := out.push s!"  {s} --> {s} : {c} / error {t}"
+  for s in d.states do
+    unless d.rows.any (fun (s', _, ok, _) => s' == s && ok) do
+      out := out.push s!"  {s} --> [*]"
   return "\n".intercalate out.toList ++ "\n"
 
 end DomainC.Graph.Mermaid

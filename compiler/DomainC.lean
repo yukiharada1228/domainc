@@ -15,3 +15,6 @@ import DomainC.IR.Show
 import DomainC.IR.Value
 import DomainC.Backend.IRTypeScript
 import DomainC.Verification.Elab
+import DomainC.Model.MachineData
+import DomainC.Verification.Extract
+import DomainC.Verification.Gate

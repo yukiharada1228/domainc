@@ -1,5 +1,6 @@
 import DomainC.IR.Json
 import DomainC.Backend.Ident
+import DomainC.Verification.Gate
 /-!
 # TypeScript backend for the typed IR (D09, ADR-0014)
 
@@ -309,7 +310,9 @@ export function tagOf(j: unknown): unknown {
 }"
 
 /-- Emit a module for the given entry definitions. -/
-def emitModule (moduleName : String) (defs : List Def) : Except String String := do
+def emitModule (v : DomainC.Verification.VerifiedIR) : Except String String := do
+  let moduleName := v.entry
+  let defs := v.defs
   for d in defs do checkTy d.param; checkTy d.result
   let act : M (List String) := do
     let mut entries := []

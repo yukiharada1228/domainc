@@ -1,6 +1,8 @@
 import DomainC.Model.Spec
 import DomainC.Verification.Audit
 import DomainC.Verification.Elab
+import DomainC.Verification.Extract
+import DomainC.Verification.Gate
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -24,8 +26,9 @@ structure Entry where
   name : String
   /-- Module whose `.olean` holds the constants below. -/
   module : Name
-  /-- Optional finite state machine: (registered constant, value). -/
-  machine : Option (Name × DomainC.Spec) := none
+  /-- Optional finite state machine: the registered `DomainC.Spec` constant.
+  Its data is extracted from the audited environment by reduction (#46). -/
+  machine : Option Name := none
   /-- Required business-safety theorems (all must exist and pass the audit). -/
   safety : List Name
   fileStem : String
@@ -46,7 +49,7 @@ def errResp (id : String) (st : Status) (code msg : String) (ob : Option String 
 
 /-- Run the strict-mode audit. Returns obligations and failure diagnostics. -/
 def obligationChecks (e : Entry) : List (String × Name) :=
-  let specConst := (e.machine.map (·.1)).getD Name.anonymous
+  let specConst := e.machine.getD Name.anonymous
   (if e.machine.isSome then
     [("model.initial_invariant", specConst), ("model.preserves_invariant", specConst)] else []) ++
   e.safety.map (fun n => ("safety." ++ n.toString, n)) ++
@@ -55,7 +58,7 @@ def obligationChecks (e : Entry) : List (String × Name) :=
 def auditIn (env : Environment) (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   let mut obs := #[]
   let mut diags := #[]
-  let specConst := (e.machine.map (·.1)).getD Name.anonymous
+  let specConst := e.machine.getD Name.anonymous
   let checks := obligationChecks e
   if checks.isEmpty then
     diags := diags.push { code := "E_NO_OBLIGATIONS", message := "entry declares no proof obligations; nothing can be verified" }
@@ -133,11 +136,10 @@ def verifySource (e : Entry) (src : String) : IO (Array Obligation × Array Diag
   -- Audit failures are proof failures as well (Lean inserts sorry on error).
   return (obs, diags ++ adiags, proofErr || !adiags.isEmpty)
 
-def rowJson (M : Machine) (r : M.Row) : Json :=
-  let res : Json := match r.result with
-    | .ok s => Json.mkObj [("ok", FiniteEnum.ident s)]
-    | .error e => Json.mkObj [("error", FiniteEnum.ident e)]
-  Json.mkObj [("state", FiniteEnum.ident r.src), ("command", FiniteEnum.ident r.cmd), ("result", res)]
+def rowJson (r : String × String × Bool × String) : Json :=
+  let (src, cmd, ok, t) := r
+  let res : Json := if ok then Json.mkObj [("ok", t)] else Json.mkObj [("error", t)]
+  Json.mkObj [("state", src), ("command", cmd), ("result", res)]
 
 def handle (entries : List Entry) (req : Request) : IO Response := do
   if req.method == "version" then
@@ -148,10 +150,6 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     | return errResp req.id .inputError "E_BAD_PARAMS" "params.entry (string) is required"
   let some e := entries.find? (·.name == entryName)
     | return errResp req.id .inputError "E_UNKNOWN_ENTRY" s!"entry '{entryName}' is not registered"
-  if let some (_, sp) := e.machine then
-    match Backend.TypeScript.validate sp.machine with
-    | .error msg => return errResp req.id .unsupported "E_IDENT" msg
-    | .ok () => pure ()
   if req.method == "verify" then
     let some src := e.source
       | return errResp req.id .inputError "E_NO_SOURCE" s!"entry '{e.name}' has no registered source file"
@@ -160,7 +158,19 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let st : Status := if ok then .ok else if proofFailed then .proofFailed else .inputError
     return { id := req.id, status := st, diagnostics := ds, obligations := obs,
              verification := { model := if ok then "verified" else "not_verified" } }
-  let (obs, diags) ← audit e
+  let (obs, diags0) ← audit e
+  -- Machine data comes from reducing the audited environment, not from the
+  -- worker binary, so audit and generation see the same definitions (#46).
+  let mut diags := diags0
+  let mut mdata : Option MachineData := none
+  if let some c := e.machine then
+    let env ← Verification.loadEnv #[e.module, `DomainC.Model.MachineData]
+    match ← Verification.extractMachineData env c with
+    | .error m => diags := diags.push { code := "E_EXTRACT", message := s!"cannot extract machine data from {c}: {m}" }
+    | .ok d =>
+      match Backend.TypeScript.validate d with
+      | .error msg => return errResp req.id .unsupported "E_IDENT" msg
+      | .ok () => mdata := some d
   let verified := diags.isEmpty
   let ver : Verification := { model := if verified then "verified" else "not_verified" }
   let base : Response := { id := req.id, status := if verified then .ok else .proofFailed,
@@ -177,9 +187,9 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       return { base with status := st, diagnostics := diags ++ ds }
     | .ok ir => return { base with result := if req.method == "lower" then ir else Json.null }
   | "table" =>
-    let some (_, sp) := e.machine
-      | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no state machine"
-    return { base with result := Json.arr (sp.machine.table.map (rowJson sp.machine)).toArray }
+    let some d := mdata
+      | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no (extractable) state machine"
+    return { base with result := Json.arr (d.rows.map rowJson).toArray }
   | "eval" =>
     let some declName := (req.params.getObjValAs? String "decl").toOption
       | return errResp req.id .inputError "E_BAD_PARAMS" "params.decl (string) is required"
@@ -205,15 +215,19 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let showErrors := (req.params.getObjValAs? Bool "graphErrors").toOption.getD false
     let dir : System.FilePath := outDir
     let mut files : Array (String × String) := #[]
-    if let some (_, sp) := e.machine then
-      match Backend.TypeScript.emit sp.machine e.name, Graph.Mermaid.emit sp.machine showErrors with
+    if let some d := mdata then
+      let some v := (Verification.certifyMachine e.name d obs diags).toOption
+        | return { base with status := .proofFailed }
+      match Backend.TypeScript.emit v, Graph.Mermaid.emit v showErrors with
       | .ok ts, .ok mmd => files := files ++ #[(e.fileStem ++ ".ts", ts), (e.fileStem ++ ".mmd", mmd)]
       | .error m, _ | _, .error m => return errResp req.id .unsupported "E_EMIT" m
     unless e.irDecls.isEmpty do
       match ← lowerEntryDefs e with
       | .error ds => return { base with status := .unsupported, diagnostics := diags ++ ds }
       | .ok defs =>
-        match Backend.IRTS.emitModule e.name defs with
+        let some v := (Verification.certifyIR e.name defs obs diags).toOption
+          | return { base with status := .proofFailed }
+        match Backend.IRTS.emitModule v with
         | .ok ts =>
           let name := if e.machine.isSome then e.fileStem ++ ".logic.ts" else e.fileStem ++ ".ts"
           files := files.push (name, ts)

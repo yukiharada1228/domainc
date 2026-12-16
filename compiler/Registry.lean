@@ -10,7 +10,7 @@ translated. Test fixtures live in `Tests/WorkerMain.lean`, not here.
 namespace DomainC.Registry
 
 def entries : List DomainC.Worker.Entry := [
-  { name := "Domain.Order", module := `Order, machine := some (``Domain.Order.spec, Domain.Order.spec),
+  { name := "Domain.Order", module := `Order, machine := some ``Domain.Order.spec,
     safety := [``Domain.Order.shipped_cannot_cancel, ``Domain.Order.cancelled_is_terminal,
                ``Domain.Order.approved_can_cancel, ``Domain.Order.success_count,
                ``Domain.Order.table_size],

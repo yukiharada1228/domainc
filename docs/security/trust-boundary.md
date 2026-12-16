@@ -4,7 +4,7 @@
 - Lean 4.24.0 のカーネルと、worker のビルドに使った `.olean`（ADR-0005）。
 - Lean コンパイラが生成した worker 実行コードがカーネル定義と一致すること。
 - 未検証の TS/Mermaid エミッタ（差分テスト・golden テストで補助）。
-- 監査した `.olean` と worker バイナリが同一ビルド由来であること（未照合）。
+- 監査と生成に使う `.olean` 環境（生成も同じ環境のカーネル簡約・カーネル定義に基づく。ADR-0016）。
 - core（Init/Std/Lean）内の `extern`/`implemented_by`。
 - 出力ディレクトリの `domainc-manifest.json`（手書きファイル保護の根拠）。
 
