@@ -268,3 +268,190 @@ func TestLoweringRejectsRecursionWithPosition(t *testing.T) {
 		t.Errorf("Test.LowerOk exit %d\n%s", code, e.String())
 	}
 }
+
+type irCase struct {
+	Fn   string          `json:"fn"`
+	Decl string          `json:"-"`
+	Arg  json.RawMessage `json:"arg"`
+}
+
+func natJ(s string) string { return `{"$nat":"` + s + `"}` }
+func intJ(s string) string { return `{"$int":"` + s + `"}` }
+
+// Account: boundary cases evaluated by the Lean IR evaluator (worker "eval")
+// and by the generated TypeScript under node; results must be identical.
+func TestAccountDifferential(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if code, log := generate(t, ws, "Domain.Account", "gen"); code != 0 {
+		t.Fatalf("generate exit %d\n%s", code, log)
+	}
+	ts, _ := os.ReadFile(filepath.Join(ws, "gen", "account.ts"))
+	for _, f := range []string{"account.ts", "domainc-manifest.json"} {
+		got, _ := os.ReadFile(filepath.Join(ws, "gen", f))
+		gp := filepath.Join(root, "tests", "golden", "account", f)
+		if *update {
+			os.MkdirAll(filepath.Dir(gp), 0o755)
+			os.WriteFile(gp, got, 0o644)
+		} else if want, err := os.ReadFile(gp); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("golden mismatch for account/%s (run with -update after review)", f)
+		}
+	}
+	if code, log := generate(t, ws, "Domain.Account", "gen"); code != 0 {
+		t.Fatalf("regenerate exit %d\n%s", code, log)
+	}
+	if again, _ := os.ReadFile(filepath.Join(ws, "gen", "account.ts")); !bytes.Equal(again, ts) {
+		t.Error("account.ts changed on regeneration")
+	}
+	if bytes.Contains(ts, []byte("import ")) || bytes.Contains(ts, []byte("require(")) {
+		t.Error("generated account.ts has imports")
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "gen"}, "include": ["gen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+
+	acct := func(bal string, frozen bool) string {
+		f := "false"
+		if frozen {
+			f = "true"
+		}
+		return "[" + natJ(bal) + "," + f + "]"
+	}
+	big := "9007199254740993" // 2^53 + 1
+	type tc struct{ fn, decl, arg string }
+	W, D, N := "Domain_Account_withdraw", "Domain_Account_deposit", "Domain_Account_netChange"
+	cases := []tc{
+		{W, "Domain.Account.withdraw", "[" + natJ("0") + "," + acct("0", false) + "]"},   // balance 0, withdraw 0
+		{W, "Domain.Account.withdraw", "[" + natJ("1") + "," + acct("0", false) + "]"},   // balance 0, overdraw
+		{W, "Domain.Account.withdraw", "[" + natJ("10") + "," + acct("10", false) + "]"}, // exact
+		{W, "Domain.Account.withdraw", "[" + natJ("11") + "," + acct("10", false) + "]"}, // exceeds
+		{W, "Domain.Account.withdraw", "[" + natJ("3") + "," + acct("10", true) + "]"},   // frozen
+		{W, "Domain.Account.withdraw", "[" + natJ("1") + "," + acct(big, false) + "]"},   // > 2^53
+		{W, "Domain.Account.withdraw", "[" + natJ(big) + "," + acct(big, false) + "]"},
+		{D, "Domain.Account.deposit", "[" + natJ(big) + "," + acct(big, false) + "]"},
+		{D, "Domain.Account.deposit", "[" + natJ("0") + "," + acct("0", true) + "]"},
+		{N, "Domain.Account.netChange", "[" + natJ("3") + "," + natJ("10") + "]"},
+		{N, "Domain.Account.netChange", "[" + natJ(big) + "," + natJ("0") + "]"},
+		// negative / malformed external input must be rejected at the boundary
+		{W, "Domain.Account.withdraw", "[" + natJ("-1") + "," + acct("10", false) + "]"},
+		{W, "Domain.Account.withdraw", "[" + natJ("01") + "," + acct("10", false) + "]"},
+		{W, "Domain.Account.withdraw", "[{\"$nat\":5}," + acct("10", false) + "]"},
+		{N, "Domain.Account.netChange", "[" + intJ("-3") + "," + natJ("1") + "]"},
+	}
+	var jsCases []irCase
+	for _, c := range cases {
+		jsCases = append(jsCases, irCase{Fn: c.fn, Arg: json.RawMessage(c.arg)})
+	}
+	cb, _ := json.Marshal(jsCases)
+	os.WriteFile(filepath.Join(ws, "cases.json"), cb, 0o644)
+	out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "ir_harness.mjs"), filepath.Join(ws, "js", "account.js"), "cases.json")
+	var js []map[string]json.RawMessage
+	if err := json.Unmarshal(out, &js); err != nil {
+		t.Fatal(err)
+	}
+	tc2, _ := toolchain.Locate(filepath.Join(root, "compiler"))
+	rejected := 0
+	for i, c := range cases {
+		res, err := runner.Run(context.Background(), runner.Config{WorkerPath: tc2.WorkerPath, Dir: tc2.CompilerDir},
+			protocol.Request{Version: 1, ID: "e", Method: "eval", Params: map[string]any{"entry": "Domain.Account", "decl": c.decl, "arg": json.RawMessage(c.arg)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, jsRejected := js[i]["rejected"]
+		leanRejected := res.Response.Status != "ok"
+		if leanRejected && (len(res.Response.Diagnostics) == 0 || res.Response.Diagnostics[0].Code != "E_BAD_VALUE") {
+			t.Errorf("case %d: lean failed for a reason other than input rejection: %+v", i, res.Response.Diagnostics)
+			continue
+		}
+		if jsRejected != leanRejected {
+			t.Errorf("case %d (%s %s): lean rejected=%v js rejected=%v", i, c.fn, c.arg, leanRejected, jsRejected)
+			continue
+		}
+		if jsRejected {
+			rejected++
+			continue
+		}
+		var a, b any
+		json.Unmarshal(res.Response.Result, &a)
+		json.Unmarshal(js[i]["result"], &b)
+		if !reflect.DeepEqual(a, b) {
+			t.Errorf("case %d (%s %s): lean=%s js=%s", i, c.fn, c.arg, res.Response.Result, js[i]["result"])
+		}
+	}
+	if rejected != 4 {
+		t.Errorf("expected 4 rejected boundary inputs, got %d", rejected)
+	}
+	// Hand-written acceptance (independent of both implementations).
+	want := map[int]string{
+		0:  `{"_tag":"Ok","value":[{"$nat":"0"},false]}`,
+		1:  `{"_tag":"Error","error":"insufficientFunds"}`,
+		2:  `{"_tag":"Ok","value":[{"$nat":"0"},false]}`,
+		3:  `{"_tag":"Error","error":"insufficientFunds"}`,
+		4:  `{"_tag":"Error","error":"frozen"}`,
+		5:  `{"_tag":"Ok","value":[{"$nat":"9007199254740992"},false]}`,
+		6:  `{"_tag":"Ok","value":[{"$nat":"0"},false]}`,
+		8:  `{"_tag":"Error","error":"frozen"}`,
+		7:  `{"_tag":"Ok","value":[{"$nat":"18014398509481986"},false]}`,
+		9:  `{"$int":"-7"}`,
+		10: `{"$int":"9007199254740993"}`,
+	}
+	for i, w := range want {
+		var a, b any
+		json.Unmarshal([]byte(w), &a)
+		json.Unmarshal(js[i]["result"], &b)
+		if !reflect.DeepEqual(a, b) {
+			t.Errorf("acceptance case %d: want %s got %s", i, w, js[i]["result"])
+		}
+	}
+}
+
+// Backend coverage: every IR construct, evaluated by the Lean IR evaluator
+// (expected values written by irts-selftest) and by the generated TS.
+func TestIRBackendCoverage(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	run(t, ws, filepath.Join(root, "compiler", ".lake", "build", "bin", "irts-selftest"), filepath.Join(ws, "gen"))
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "gen"}, "include": ["gen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	var cases []struct {
+		Fn       string          `json:"fn"`
+		Arg      json.RawMessage `json:"arg"`
+		Expected map[string]any  `json:"expected"`
+	}
+	b, _ := os.ReadFile(filepath.Join(ws, "gen", "cases.json"))
+	if err := json.Unmarshal(b, &cases); err != nil {
+		t.Fatal(err)
+	}
+	out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "ir_harness.mjs"), filepath.Join(ws, "js", "cover.js"), filepath.Join(ws, "gen", "cases.json"))
+	var js []map[string]any
+	if err := json.Unmarshal(out, &js); err != nil {
+		t.Fatal(err)
+	}
+	if len(js) != len(cases) || len(cases) < 20 {
+		t.Fatalf("cases: %d js: %d", len(cases), len(js))
+	}
+	rejected := 0
+	for i, c := range cases {
+		_, wantRej := c.Expected["rejected"]
+		_, gotRej := js[i]["rejected"]
+		if wantRej != gotRej {
+			t.Errorf("case %d %s %s: lean rejected=%v js rejected=%v (%v)", i, c.Fn, c.Arg, wantRej, gotRej, js[i])
+			continue
+		}
+		if wantRej {
+			rejected++
+			continue
+		}
+		if !reflect.DeepEqual(c.Expected["result"], js[i]["result"]) {
+			t.Errorf("case %d %s %s: lean=%v js=%v", i, c.Fn, c.Arg, c.Expected["result"], js[i]["result"])
+		}
+	}
+	if rejected != 4 {
+		t.Errorf("expected 4 rejected malformed inputs, got %d", rejected)
+	}
+}
