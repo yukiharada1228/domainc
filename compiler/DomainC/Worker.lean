@@ -5,6 +5,7 @@ import DomainC.Verification.Extract
 import DomainC.Verification.Gate
 import DomainC.Model.Decider
 import DomainC.Explore.BFS
+import DomainC.TestGen
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -233,6 +234,24 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       else if d.rowEvents.isEmpty then pure (d.rows.map fun _ => [])
       else return errResp req.id .internalError "E_TABLE" "event table length does not match the transition table"
     return { base with result := Json.arr ((d.rows.zip evs).map rowJson).toArray }
+  | "testgen" =>
+    let some outDir := (req.params.getObjValAs? String "outDir").toOption
+      | return errResp req.id .inputError "E_BAD_PARAMS" "params.outDir (string) is required"
+    unless verified do return base  -- same verification gate as generation
+    let dir : System.FilePath := outDir
+    let mut files : Array (String × String) := #[]
+    if let some d := mdata then
+      files := files.push (e.fileStem ++ ".fixtures.json", (TestGen.machineFixtures d).pretty ++ "\n")
+    unless e.irDecls.isEmpty do
+      match ← lowerEntryDefs e with
+      | .error ds => return { base with status := .unsupported, diagnostics := diags ++ ds }
+      | .ok defs =>
+        let name := if mdata.isSome then e.fileStem ++ ".logic.fixtures.json" else e.fileStem ++ ".fixtures.json"
+        files := files.push (name, (TestGen.irFixtures defs).pretty ++ "\n")
+    if files.isEmpty then
+      return errResp req.id .inputError "E_NOTHING" s!"entry '{e.name}' has nothing to generate fixtures for"
+    for (n, c) in files do IO.FS.writeFile (dir / n) c
+    return { base with artifacts := files.map (·.1) }
   | "explore" =>
     let some d := mdata
       | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no (extractable) state machine"
