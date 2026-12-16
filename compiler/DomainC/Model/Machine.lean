@@ -24,6 +24,11 @@ structure Machine where
   [errorDecEq : DecidableEq Error]
   initial : State
   step : State → Command → Except Error State
+  /-- Optional events (rule systems, D11): type name, identifiers and the
+  identifiers emitted by each successful step. -/
+  eventName : String := "Event"
+  eventIdents : List String := []
+  emitIdents : State → Command → List String := fun _ _ => []
 
 attribute [instance] Machine.stateEnum Machine.commandEnum Machine.errorEnum
   Machine.stateDecEq Machine.commandDecEq Machine.errorDecEq

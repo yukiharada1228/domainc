@@ -20,6 +20,11 @@ structure MachineData where
   initial : String
   /-- (state, command, ok?, target state or error), table order. -/
   rows : List (String × String × Bool × String)
+  /-- Event type name and identifiers (empty: no events). -/
+  eventName : String := "Event"
+  events : List String := []
+  /-- Events emitted per row (same order as `rows`). -/
+  rowEvents : List (List String) := []
   deriving BEq, Repr, Inhabited
 
 def Machine.toData (M : Machine) : MachineData where
@@ -33,6 +38,9 @@ def Machine.toData (M : Machine) : MachineData where
   rows := M.table.map fun r => match r.result with
     | .ok s => (FiniteEnum.ident r.src, FiniteEnum.ident r.cmd, true, FiniteEnum.ident s)
     | .error e => (FiniteEnum.ident r.src, FiniteEnum.ident r.cmd, false, FiniteEnum.ident e)
+  eventName := M.eventName
+  events := M.eventIdents
+  rowEvents := M.table.map fun r => M.emitIdents r.src r.cmd
 
 /-- `rows` has exactly one entry per (state, command) pair, in order. -/
 theorem Machine.toData_rows_length (M : Machine) :

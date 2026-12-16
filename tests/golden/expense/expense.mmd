@@ -1,0 +1,10 @@
+stateDiagram-v2
+  [*] --> draft
+  draft --> submitted : submit / submitted
+  submitted --> managerApproved : approveByManager / managerApproved
+  submitted --> returned : sendBackByManager / sentBack
+  managerApproved --> approved : approveByDirector / directorApproved
+  managerApproved --> returned : sendBackByDirector / sentBack
+  approved --> paid : payByFinance / paid
+  returned --> submitted : resubmit / resubmitted
+  paid --> [*]

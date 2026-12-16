@@ -28,7 +28,9 @@ def testEntries : List Worker.Entry := Registry.entries ++ [
   { name := "Test.SorryProof", module := `Test.SorryProof, fileStem := "sorryproof",
     safety := [`Test.SorryProof.claim], source := some "../tests/fixtures/verify/SorryProof.lean" },
   { name := "Test.TypeError", module := `Test.TypeError, fileStem := "typeerror",
-    safety := [`Test.TypeError.trivialOk], source := some "../tests/fixtures/verify/TypeError.lean" } ]
+    safety := [`Test.TypeError.trivialOk], source := some "../tests/fixtures/verify/TypeError.lean" },
+  { name := "Test.AmbiguousRules", module := `Test.AmbiguousRules, fileStem := "ambiguous",
+    safety := [`Test.AmbiguousRules.exclusive], source := some "../tests/fixtures/verify/AmbiguousRules.lean" } ]
 
 
 def main : IO UInt32 := Worker.main testEntries

@@ -132,10 +132,11 @@ def verifySource (e : Entry) (src : String) : IO (Array Obligation × Array Diag
   -- Audit failures are proof failures as well (Lean inserts sorry on error).
   return (obs, diags ++ adiags, proofErr || !adiags.isEmpty)
 
-def rowJson (r : String × String × Bool × String) : Json :=
-  let (src, cmd, ok, t) := r
+def rowJson (r : (String × String × Bool × String) × List String) : Json :=
+  let ((src, cmd, ok, t), evs) := r
   let res : Json := if ok then Json.mkObj [("ok", t)] else Json.mkObj [("error", t)]
-  Json.mkObj [("state", src), ("command", cmd), ("result", res)]
+  Json.mkObj [("state", src), ("command", cmd), ("result", res),
+    ("events", Json.arr (evs.toArray.map Json.str))]
 
 def handle (entries : List Entry) (req : Request) : IO Response := do
   if req.method == "version" then
@@ -185,7 +186,8 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
   | "table" =>
     let some d := mdata
       | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no (extractable) state machine"
-    return { base with result := Json.arr (d.rows.map rowJson).toArray }
+    let evs := if d.rowEvents.length == d.rows.length then d.rowEvents else d.rows.map fun _ => []
+    return { base with result := Json.arr ((d.rows.zip evs).map rowJson).toArray }
   | "eval" =>
     let some declName := (req.params.getObjValAs? String "decl").toOption
       | return errResp req.id .inputError "E_BAD_PARAMS" "params.decl (string) is required"

@@ -24,7 +24,7 @@ def kwhnf (e : Expr) : KM Expr := do
 def decodeString (e : Expr) : KM String := do
   match ← kwhnf e with
   | .lit (.strVal s) => return s
-  | r => throw s!"expected a string literal, got {r}"
+  | r => throw s!"identifiers must reduce to string literals (write them as literals, not computed strings); got {r}"
 
 def decodeBool (e : Expr) : KM Bool := do
   let r ← kwhnf e
@@ -61,7 +61,9 @@ def extractMachineData (env : Environment) (specConst : Name) : IO (Except Strin
       errorName := ← str (f `errorName), states := ← strs (f `states),
       commands := ← strs (f `commands), errors := ← strs (f `errors),
       initial := ← str (f `initial),
-      rows := ← decodeList (decodePair str (decodePair str (decodePair decodeBool str))) maxRows (f `rows) }
+      rows := ← decodeList (decodePair str (decodePair str (decodePair decodeBool str))) maxRows (f `rows),
+      eventName := ← str (f `eventName), events := ← strs (f `events),
+      rowEvents := ← decodeList strs maxRows (f `rowEvents) }
   return act.run env
 
 end DomainC.Verification

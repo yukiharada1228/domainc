@@ -42,3 +42,17 @@ manifest の各義務の `statement` は worker がカーネル上の型を pret
 | safety.Domain.Account.netChange_spec | `netChange d w + w = d`（Int） |
 
 `deposit`・`withdraw`・`netChange` は IR に lowering され（ADR-0013）、TypeScript を生成する（ADR-0014）。**lowering とバックエンドの意味保存は未証明**で、ir/backend/emission は not_verified のまま。Lean の IR 評価と生成 JS の一致は、境界ケース 15 件の差分テストで補助的に確認している。
+
+## Expense（P3、Rule DSL、`Domain.Expense`）で証明済みの命題
+| 義務 ID | 内容 |
+|---|---|
+| safety.Domain.Expense.rules_exclusive | どの (状態, コマンド) にも、適用できる規則は高々 1 つ |
+| safety.Domain.Expense.step_iff_rules | `step s c = ok t ↔ Rel s c t`（規則から定義した関係との同値。汎用定理 `RuleSystem.step_iff_rel` の具体化） |
+| safety.Domain.Expense.only_finance_pays | finance 以外の支払いは `unauthorized` |
+| safety.Domain.Expense.finance_pays | finance の支払いは `paid` と `[paid]` イベント |
+| safety.Domain.Expense.two_approvals_needed | 提出直後の承認 1 回では approved にならない |
+| safety.Domain.Expense.paid_is_terminal | paid からはすべて `invalidTransition` |
+| safety.Domain.Expense.send_back_then_resubmit | director の差戻し→再提出で submitted |
+| safety.Domain.Expense.table_size | 表は 84 行 |
+
+model の汎用義務（table_sound/complete、決定性）も同じく証明済み。生成 TS・Mermaid の意味保存は未証明（差分テスト 84 行とイベントで補助的に確認）。
