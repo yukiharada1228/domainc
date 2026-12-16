@@ -803,3 +803,52 @@ func TestExplore(t *testing.T) {
 		t.Errorf("expense: exit %d\n%s", code, log)
 	}
 }
+
+// D13: testgen fixtures (Lean reference results) pass on generated code.
+func TestTestgenFixtures(t *testing.T) {
+	root := repoRoot(t)
+	tsDir := filepath.Join(root, "tests", "ts")
+	for _, c := range []struct {
+		entry, stem string
+		min         int
+	}{{"Domain.Account", "account", 80}, {"Domain.Expense", "expense", 84}, {"Domain.OrderES", "order_es", 20}} {
+		ws := t.TempDir()
+		if code, log := generate(t, ws, c.entry, "gen"); code != 0 {
+			t.Fatalf("%s generate: %d\n%s", c.entry, code, log)
+		}
+		code, log := runCLI(t, "", "testgen", "--entry", c.entry, "--out", filepath.Join("..", filepath.Base(ws), "fx"))
+		if code != protocol.ExitInput {
+			t.Errorf("testgen must refuse paths outside the working dir, got %d", code)
+		}
+		t.Chdir(ws)
+		var o, e bytes.Buffer
+		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+		if code := a.Run(context.Background(), []string{"testgen", "--entry", c.entry}); code != 0 {
+			t.Fatalf("%s testgen: %d\n%s%s", c.entry, code, o.String(), e.String())
+		}
+		_ = log
+		cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+			`, "compilerOptions": {"outDir": "js", "rootDir": "gen"}, "include": ["gen/*.ts"]}`
+		os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+		run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+		out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "fixture_runner.mjs"),
+			filepath.Join(ws, "js", c.stem+".js"), filepath.Join(ws, "fixtures", c.stem+".fixtures.json"))
+		var res struct {
+			Total    int               `json:"total"`
+			Failures []json.RawMessage `json:"failures"`
+		}
+		json.Unmarshal(out, &res)
+		if res.Total < c.min || len(res.Failures) != 0 {
+			t.Errorf("%s: total=%d failures=%d %s", c.entry, res.Total, len(res.Failures), out)
+		}
+		// fixtures are byte-stable
+		b1, _ := os.ReadFile(filepath.Join(ws, "fixtures", c.stem+".fixtures.json"))
+		if code := a.Run(context.Background(), []string{"testgen", "--entry", c.entry}); code != 0 {
+			t.Fatal("regenerate fixtures")
+		}
+		b2, _ := os.ReadFile(filepath.Join(ws, "fixtures", c.stem+".fixtures.json"))
+		if !bytes.Equal(b1, b2) {
+			t.Errorf("%s fixtures not byte-stable", c.entry)
+		}
+	}
+}

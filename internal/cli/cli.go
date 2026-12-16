@@ -45,6 +45,9 @@ commands:
                                 bounded reachability from the initial state; shortest
                                 counterexample for the entry's invariant checker
                                 (exit 5 when the bound is reached: inconclusive)
+  testgen  --entry NAME [--out fixtures]
+                                fixtures (decimal-string bigints) with expected results
+                                from the Lean reference semantics
   generate --entry NAME --target typescript --out DIR
                                 generate code after the verification gate
 `
@@ -62,9 +65,11 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	case "verify":
 		return a.check(ctx, args[1:], "verify")
 	case "generate":
-		return a.generate(ctx, args[1:])
+		return a.publishCmd(ctx, args[1:], "generate")
 	case "explore":
 		return a.explore(ctx, args[1:])
+	case "testgen":
+		return a.publishCmd(ctx, args[1:], "testgen")
 	case "-h", "--help", "help":
 		fmt.Fprint(a.Stdout, usage)
 		return protocol.ExitOK
@@ -173,18 +178,24 @@ func (a *App) check(ctx context.Context, args []string, method string) int {
 	return code
 }
 
-func (a *App) generate(ctx context.Context, args []string) int {
+// publishCmd runs generate or testgen: worker writes into a staging dir
+// inside --out; the CLI inspects and publishes (ADR-0008).
+func (a *App) publishCmd(ctx context.Context, args []string, method string) int {
 	var c common
-	fs := a.flags("generate", &c)
+	fs := a.flags(method, &c)
 	entry := fs.String("entry", "", "registered entry point (e.g. Domain.Order)")
 	target := fs.String("target", "typescript", "code generation target")
-	out := fs.String("out", "generated", "output directory (relative to the current directory)")
+	defOut := "generated"
+	if method == "testgen" {
+		defOut = "fixtures"
+	}
+	out := fs.String("out", defOut, "output directory (relative to the current directory)")
 	graphErrors := fs.Bool("graph-errors", false, "include failing transitions in the Mermaid graph")
 	if err := fs.Parse(args); err != nil {
 		return protocol.ExitInput
 	}
 	if *entry == "" || fs.NArg() != 0 {
-		fmt.Fprintln(a.Stderr, "domainc generate: --entry is required and no positional arguments are accepted")
+		fmt.Fprintf(a.Stderr, "domainc %s: --entry is required and no positional arguments are accepted\n", method)
 		return protocol.ExitInput
 	}
 	cwd, err := os.Getwd()
@@ -207,7 +218,7 @@ func (a *App) generate(ctx context.Context, args []string) int {
 		return protocol.ExitInternal
 	}
 	defer os.RemoveAll(staging)
-	r, code := a.call(ctx, c, "generate", map[string]any{
+	r, code := a.call(ctx, c, method, map[string]any{
 		"entry": *entry, "target": *target, "strict": true, "outDir": staging, "graphErrors": *graphErrors,
 	})
 	if r == nil {
@@ -228,7 +239,11 @@ func (a *App) generate(ctx context.Context, args []string) int {
 		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
 		return protocol.ExitToolchain
 	}
-	m := project.Manifest{SchemaVersion: 1, Entry: *entry, Target: *target, ProtocolVersion: protocol.Version,
+	tgt := *target
+	if method == "testgen" {
+		tgt = "fixtures"
+	}
+	m := project.Manifest{SchemaVersion: 1, Entry: *entry, Target: tgt, ProtocolVersion: protocol.Version,
 		Verification: r.Verification, Obligations: r.Obligations, Artifacts: arts}
 	if err := project.Publish(staging, outDir, m); err != nil {
 		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)

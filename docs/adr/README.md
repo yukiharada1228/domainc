@@ -21,3 +21,4 @@
 | [0017](0017-rule-dsl.md) | Rule DSLとイベント | Accepted |
 | [0018](0018-decider-event-sourcing.md) | Deciderを正本とするイベントソーシング | Proposed |
 | [0019](0019-bounded-exploration.md) | 有限到達可能性探索と反例 | Accepted |
+| [0020](0020-testgen.md) | testgen | Accepted |
