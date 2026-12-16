@@ -22,6 +22,7 @@ import (
 	"github.com/yukiharada1228/domainc/internal/project"
 	"github.com/yukiharada1228/domainc/internal/protocol"
 	"github.com/yukiharada1228/domainc/internal/runner"
+	"github.com/yukiharada1228/domainc/internal/sarif"
 	"github.com/yukiharada1228/domainc/internal/toolchain"
 )
 
@@ -96,6 +97,7 @@ type common struct {
 	compilerDir string
 	timeout     time.Duration
 	jsonOut     bool
+	format      string
 }
 
 // loadConfig reads ./domainc.toml if present (flags take precedence).
@@ -117,6 +119,7 @@ func (a *App) flags(name string, c *common) *flag.FlagSet {
 	fs.StringVar(&c.compilerDir, "compiler-dir", cfg.CompilerDir, "Lean compiler directory (default: domainc.toml, $DOMAINC_COMPILER_DIR or ./compiler)")
 	fs.DurationVar(&c.timeout, "timeout", 5*time.Minute, "worker timeout")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the raw worker response as JSON")
+	fs.StringVar(&c.format, "format", "text", "output format for diagnostics: text | json | sarif (SARIF 2.1.0 for IDEs/code scanning)")
 	return fs
 }
 
@@ -141,7 +144,16 @@ func (a *App) call(ctx context.Context, c common, method string, params map[stri
 }
 
 func (a *App) report(r *protocol.Response, c common) {
-	if c.jsonOut {
+	if c.format == "sarif" {
+		b, err := sarif.Render(r, Version)
+		if err != nil {
+			fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
+			return
+		}
+		fmt.Fprintln(a.Stdout, string(b))
+		return
+	}
+	if c.jsonOut || c.format == "json" {
 		b, _ := json.MarshalIndent(r, "", "  ")
 		fmt.Fprintln(a.Stdout, string(b))
 		return
