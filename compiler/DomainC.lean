@@ -30,3 +30,4 @@ import DomainC.Verified.Validate
 import DomainC.Backend.Native
 import DomainC.Model.DataDecider
 import DomainC.Explore.Abstract
+import DomainC.Backend.GoIR
