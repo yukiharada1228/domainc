@@ -263,7 +263,7 @@ partial def codecIdx (τ : Ty) : M Nat := do
   modify fun st => { st with codecSrc := st.codecSrc.push src }
   return i
 
-def prelude : String := (include_str "go_prelude.go").trimRight
+def prelude : String := (include_str "go_prelude.go.txt").trimRight
 
 def emitModule (v : DomainC.Verification.VerifiedIR) (pkg : String) : Except String String := do
   let act : M (List String) := do
