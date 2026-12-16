@@ -40,7 +40,9 @@ def testEntries : List Worker.Entry := Registry.entries ++ [
   { name := "Test.ExploreBad", module := `Tests.Fixtures.Explore, machine := some ``Domain.Order.spec,
     invariantCheck := some ``Test.Explore.neverShipped, safety := [], fileStem := "explorebad" },
   { name := "Test.ExploreOk", module := `Tests.Fixtures.Explore, machine := some ``Domain.Order.spec,
-    invariantCheck := some ``Test.Explore.anything, safety := [], fileStem := "exploreok" } ]
+    invariantCheck := some ``Test.Explore.anything, safety := [], fileStem := "exploreok" },
+  { name := "Test.MachineWithLogic", module := `Tests.Fixtures.RecursiveOrder, machine := some ``Domain.Order.spec,
+    safety := [], fileStem := "mwl", irDecls := [``Test.RecursiveOrder.ok] } ]
 
 
 def main : IO UInt32 := Worker.main testEntries

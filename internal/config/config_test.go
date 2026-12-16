@@ -24,6 +24,11 @@ func TestParseRejects(t *testing.T) {
 		"target":          "[output]\ntarget = \"rust\"\n",
 		"string int":      "schema_version = \"1\"\n",
 		"no equals":       "[project]\nentry\n",
+		"plus int":        "schema_version = +1\n",
+		"leading zero":    "schema_version = 01\n",
+		"go escape":       "[project]\nentry = \"\\x41\"\n",
+		"dup section":     "[project]\n[output]\n[project]\n",
+		"root":            "[project]\nroot = \"src\"\n",
 	}
 	for name, in := range bad {
 		if _, err := Parse([]byte(in)); !errors.Is(err, ErrConfig) {
@@ -36,5 +41,12 @@ func TestComments(t *testing.T) {
 	c, err := Parse([]byte("# top\n[project]\nentry = \"A#B\" # trailing\n"))
 	if err != nil || c.Entry != "A#B" {
 		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestEscapedBackslashAndComment(t *testing.T) {
+	c, err := Parse([]byte("[compiler]\ndir = \"C:\\\\\" # x\n"))
+	if err != nil || c.CompilerDir != `C:\` {
+		t.Fatalf("%q %v", c.CompilerDir, err)
 	}
 }

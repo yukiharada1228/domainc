@@ -36,6 +36,7 @@ for (const c of fx.cases) {
     const r = mod.step(c.state, c.command);
     const got = r._tag === "Ok" ? { ok: r.value } : { error: r.error };
     if (canon(got) !== canon(c.expected)) failures.push({ case: c, why: "step differs", got });
+    if (fx.hasEvents && typeof mod.events !== "function") { failures.push({ case: c, why: "module exports no events()" }); continue; }
     const evs = typeof mod.events === "function" ? [...mod.events(c.state, c.command)] : [];
     if (JSON.stringify(evs) !== JSON.stringify(c.events)) failures.push({ case: c, why: "events differ", got: evs });
   }

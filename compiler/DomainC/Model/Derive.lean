@@ -31,6 +31,13 @@ elab "derive_finite_enum " id:ident : command => do
   let ident (c : Name) : String := match c with
     | .str _ s => s
     | _ => c.toString
+  for c in iv.ctors do
+    let s := ident c
+    let ok := match s.toList with
+      | ch :: cs => ch.isAlpha && ch.toNat < 128 && cs.all fun d => d.isAlphanum && d.toNat < 128
+      | [] => false
+    unless ok do
+      throwError "derive_finite_enum: constructor name '{s}' is not an ASCII identifier [A-Za-z][A-Za-z0-9]*"
   let all := ", ".intercalate (iv.ctors.map fun c => s!"@{c}")
   let arms := "\n".intercalate (iv.ctors.map fun c => s!"    | @{c} => {repr (ident c)}")
   let src := s!"instance : DomainC.FiniteEnum @{n} where\n  all := [{all}]\n  ident\n{arms}\n  complete := by intro a; cases a <;> decide\n  nodup := by decide\n  identsNodup := by decide"

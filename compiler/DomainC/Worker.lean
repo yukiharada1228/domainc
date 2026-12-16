@@ -241,13 +241,17 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let dir : System.FilePath := outDir
     let mut files : Array (String × String) := #[]
     if let some d := mdata then
-      files := files.push (e.fileStem ++ ".fixtures.json", (TestGen.machineFixtures d).pretty ++ "\n")
+      match TestGen.machineFixtures d with
+      | .ok j => files := files.push (e.fileStem ++ ".fixtures.json", j.pretty ++ "\n")
+      | .error m => return errResp req.id .internalError "E_TESTGEN" m
     unless e.irDecls.isEmpty do
       match ← lowerEntryDefs e with
       | .error ds => return { base with status := .unsupported, diagnostics := diags ++ ds }
       | .ok defs =>
         let name := if mdata.isSome then e.fileStem ++ ".logic.fixtures.json" else e.fileStem ++ ".fixtures.json"
-        files := files.push (name, (TestGen.irFixtures defs).pretty ++ "\n")
+        match TestGen.irFixtures defs with
+        | .ok j => files := files.push (name, j.pretty ++ "\n")
+        | .error m => return errResp req.id .internalError "E_TESTGEN" m
     if files.isEmpty then
       return errResp req.id .inputError "E_NOTHING" s!"entry '{e.name}' has nothing to generate fixtures for"
     for (n, c) in files do IO.FS.writeFile (dir / n) c
@@ -265,10 +269,13 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       | _, _ => pure []
     let r := Explore.bfs d bad maxStates
     let stepJ := fun (st : Explore.Step) => Json.mkObj [("state", st.state), ("command", st.command), ("next", st.next)]
-    let unreachable := d.states.filter (!r.visited.contains ·)
+    -- "unreachable" is only claimed after a complete search; otherwise the
+    -- remaining states are merely "unvisited".
+    let notVisited := d.states.filter (!r.visited.contains ·)
+    let isComplete := match r.outcome with | .complete => true | _ => false
     let base' : Json := Json.mkObj [("visited", Json.arr (r.visited.toArray.map Json.str)),
-      ("unreachable", Json.arr (unreachable.toArray.map Json.str)), ("maxStates", maxStates),
-      ("checker", (e.invariantCheck.map toString).getD "")]
+      (if isComplete then "unreachable" else "unvisited", Json.arr (notVisited.toArray.map Json.str)),
+      ("maxStates", maxStates), ("checker", (e.invariantCheck.map toString).getD "")]
     match r.outcome with
     | .complete =>
       return { base with result := base'.mergeObj (Json.mkObj [("outcome", "complete")]) }
@@ -279,6 +286,9 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       return { base with status := .inconclusive, result := res, diagnostics := diags.push dg }
     | .counterexample path =>
       let replayed := Explore.replayPath d path
+      -- the reported path must replay on the table and end in a bad state
+      unless (replayed.map bad.contains).getD false do
+        return errResp req.id .internalError "E_INTERNAL" "counterexample did not replay to a violating state"
       let res := base'.mergeObj (Json.mkObj [("outcome", "counterexample"),
         ("counterexample", Json.arr (path.toArray.map stepJ)), ("replayedTo", (replayed.getD "" : String))])
       let chk := (e.invariantCheck.map toString).getD ""

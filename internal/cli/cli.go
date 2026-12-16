@@ -317,13 +317,22 @@ func (a *App) explore(ctx context.Context, args []string) int {
 			Outcome        string   `json:"outcome"`
 			Visited        []string `json:"visited"`
 			Unreachable    []string `json:"unreachable"`
+			Unvisited      []string `json:"unvisited"`
+			Checker        string   `json:"checker"`
 			Counterexample []struct {
 				State, Command, Next string
 			} `json:"counterexample"`
 			ReplayedTo string `json:"replayedTo"`
 		}
 		if err := json.Unmarshal(r.Result, &res); err == nil {
-			fmt.Fprintf(a.Stdout, "exploration: %s (visited %d; unreachable %v)\n", res.Outcome, len(res.Visited), res.Unreachable)
+			if res.Outcome == "complete" {
+				fmt.Fprintf(a.Stdout, "exploration: %s (visited %d; unreachable %v)\n", res.Outcome, len(res.Visited), res.Unreachable)
+			} else {
+				fmt.Fprintf(a.Stdout, "exploration: %s (visited %d; not visited %v — nothing is claimed about them)\n", res.Outcome, len(res.Visited), res.Unvisited)
+			}
+			if res.Checker == "" {
+				fmt.Fprintln(a.Stdout, "note: no invariant checker is registered for this entry; only reachability was explored")
+			}
 			for i, s := range res.Counterexample {
 				fmt.Fprintf(a.Stdout, "  %d. %s --%s--> %s\n", i+1, s.State, s.Command, s.Next)
 			}
@@ -385,14 +394,17 @@ func (a *App) doctor(ctx context.Context, args []string) int {
 		check("compiler/worker", false, err.Error())
 		return protocol.ExitToolchain
 	}
-	check("toolchain pin", tc.LeanPin != "", tc.LeanPin)
 	pinVer := tc.LeanPin[strings.LastIndex(tc.LeanPin, ":")+1:]
 	pinVer = strings.TrimPrefix(pinVer, "v")
+	check("toolchain pin", pinVer != "", tc.LeanPin)
+	if pinVer == "" {
+		return protocol.ExitToolchain
+	}
 	leanOut, lerr := runTool(ctx, tc.CompilerDir, "lean", "--version")
 	check("lean (pinned via elan)", lerr == nil && strings.Contains(leanOut, "version "+pinVer), firstLine(leanOut, lerr))
 	lakeOut, kerr := runTool(ctx, tc.CompilerDir, "lake", "--version")
 	check("lake", kerr == nil, firstLine(lakeOut, kerr))
-	check("worker binary", true, tc.WorkerPath)
+	check("worker binary", true, "present: "+tc.WorkerPath+" (freshness is checked per entry by check/generate)")
 	r, code := a.call(ctx, c, "version", map[string]any{})
 	if r == nil {
 		check("worker protocol", false, fmt.Sprintf("worker did not answer (exit %d)", code))
