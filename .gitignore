@@ -2,3 +2,4 @@
 compiler/.lake/
 tests/ts/node_modules/
 /generated/
+/demo/

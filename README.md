@@ -13,25 +13,44 @@ Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の T
 Go バイナリだけでは動作しません。ビルド済みの Lean worker が必要です。
 
 ## 必要なもの
+Go バイナリだけでは動作しません。ビルド済みの Lean worker と、固定した Lean toolchain が必要です。ドメインのエントリポイントは `compiler/Registry.lean` に登録します（ユーザープロジェクトの動的な読み込みは未対応）。
+
 - [elan](https://github.com/leanprover/elan)（`compiler/lean-toolchain` の Lean 4.24.0 を使用）
 - Go 1.26
 - テストのみ: Node.js 24 系と npm（TypeScript 5.9.3 を `tests/ts` に固定）
 
-## 使い方
+## クイックスタート
+リポジトリのルートで実行します（`scripts/readme-smoke.sh` が CI でこのブロックをそのまま実行します）。
+<!-- quickstart:begin -->
 ```sh
-(cd compiler && lake build)          # Lean worker と証明のビルド
+(cd compiler && lake build)
 go build -o bin/domainc ./cmd/domainc
-bin/domainc version
-bin/domainc check --entry Domain.Order
-bin/domainc verify --entry Domain.Account   # ソースを再エラボレートし、失敗した義務と未解決ゴールを報告
-bin/domainc generate --entry Domain.Order --target typescript --out generated
-bin/domainc explore --entry Domain.Expense --max-states 1000   # 到達可能性（反例・inconclusive）
-bin/domainc testgen --entry Domain.Account                     # fixtures/（期待値は Lean の参照意味論）
-bin/domainc generate --entry Domain.Account --target typescript --out generated-account
+rm -rf demo && mkdir demo && cd demo
+../bin/domainc init --entry Domain.Account --compiler-dir ../compiler
+../bin/domainc doctor
+../bin/domainc check
+../bin/domainc verify
+../bin/domainc generate --out generated
+../bin/domainc testgen
+../bin/domainc explore --entry Domain.Expense --max-states 1000
+../bin/domainc generate --entry Domain.Expense --out generated-expense
 ```
-`generated/` に `order.ts`・`order.mmd`・`domainc-manifest.json` が出力されます。manifest には証明義務ごとの状態と、`model=verified / ir,backend,emission=not_verified` が記録されます。
+<!-- quickstart:end -->
+`demo/generated/account.ts` は依存のない純粋関数の TypeScript、`domainc-manifest.json` は証明義務ごとの状態と検証ステータス（`model` 以外は `not_verified`）、`demo/fixtures/` は Lean の参照意味論から作った fixture です。
 
-終了コード: 0 成功, 1 入力エラー, 2 証明失敗, 3 未対応, 4 ツールチェーン/プロトコル, 5 探索不確定, 6 内部エラー。
+## コマンド
+| コマンド | 内容 |
+|---|---|
+| `init` | `domainc.toml` を作成（既存のファイルは上書きしない） |
+| `doctor` | toolchain の固定、`lean`/`lake`、worker、プロトコル、Lean のバージョンを点検 |
+| `check` | ビルド済みの成果物の公理監査と lowering の検査（古いビルドは拒否） |
+| `verify` | ソースを再エラボレートし、失敗した義務と未解決ゴールを報告 |
+| `generate` | 検証ゲートを通ったエントリから TS・Mermaid を生成 |
+| `explore` | 有限の到達可能性。最短の反例、上限に達したら inconclusive |
+| `testgen` | fixture（bigint は十進文字列、期待値は Lean の参照意味論） |
+| `version` | CLI・プロトコル・コンパイラのバージョン |
+
+終了コード: 0 成功, 1 入力エラー, 2 証明失敗・反例, 3 未対応, 4 ツールチェーン/プロトコル, 5 探索不確定, 6 内部エラー。
 
 ## 検証
 ```sh

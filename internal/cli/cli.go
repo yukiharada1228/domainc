@@ -11,7 +11,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+
+	"github.com/yukiharada1228/domainc/internal/config"
 	"sync/atomic"
 	"time"
 
@@ -38,6 +42,9 @@ const usage = `usage: domainc <command> [flags]
 
 commands:
   version                       print CLI, protocol and compiler versions
+  doctor                        check the Lean toolchain pin, lake, worker and protocol
+  init     [--entry NAME] [--compiler-dir DIR]
+                                write domainc.toml (never overwrites)
   check    --entry NAME         type/proof check a registered entry (compiled)
   verify   --entry NAME         re-elaborate the entry's source; report failed
                                 obligations with their unsolved goals
@@ -60,6 +67,10 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	switch args[0] {
 	case "version":
 		return a.version(ctx, args[1:])
+	case "doctor":
+		return a.doctor(ctx, args[1:])
+	case "init":
+		return a.initCmd(args[1:])
 	case "check":
 		return a.check(ctx, args[1:], "check")
 	case "verify":
@@ -80,15 +91,30 @@ func (a *App) Run(ctx context.Context, args []string) int {
 }
 
 type common struct {
+	cfg         config.Config
+	cfgErr      error
 	compilerDir string
 	timeout     time.Duration
 	jsonOut     bool
 }
 
+// loadConfig reads ./domainc.toml if present (flags take precedence).
+func (a *App) loadConfig() (config.Config, error) {
+	c, _, err := config.Load(config.FileName)
+	return c, err
+}
+
 func (a *App) flags(name string, c *common) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
-	fs.StringVar(&c.compilerDir, "compiler-dir", "", "Lean compiler directory (default $DOMAINC_COMPILER_DIR or ./compiler)")
+	cfg, err := a.loadConfig()
+	if err != nil {
+		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
+		cfg = config.Default()
+		c.cfgErr = err
+	}
+	c.cfg = cfg
+	fs.StringVar(&c.compilerDir, "compiler-dir", cfg.CompilerDir, "Lean compiler directory (default: domainc.toml, $DOMAINC_COMPILER_DIR or ./compiler)")
 	fs.DurationVar(&c.timeout, "timeout", 5*time.Minute, "worker timeout")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the raw worker response as JSON")
 	return fs
@@ -163,12 +189,15 @@ func (a *App) version(ctx context.Context, args []string) int {
 func (a *App) check(ctx context.Context, args []string, method string) int {
 	var c common
 	fs := a.flags(method, &c)
-	entry := fs.String("entry", "", "registered entry point (e.g. Domain.Order)")
+	entry := fs.String("entry", c.cfg.Entry, "registered entry point (e.g. Domain.Order; default from domainc.toml)")
 	if err := fs.Parse(args); err != nil {
 		return protocol.ExitInput
 	}
 	if *entry == "" || fs.NArg() != 0 {
 		fmt.Fprintf(a.Stderr, "domainc %s: --entry is required and no positional arguments are accepted\n", method)
+		return protocol.ExitInput
+	}
+	if c.cfgErr != nil {
 		return protocol.ExitInput
 	}
 	r, code := a.call(ctx, c, method, map[string]any{"entry": *entry})
@@ -183,9 +212,9 @@ func (a *App) check(ctx context.Context, args []string, method string) int {
 func (a *App) publishCmd(ctx context.Context, args []string, method string) int {
 	var c common
 	fs := a.flags(method, &c)
-	entry := fs.String("entry", "", "registered entry point (e.g. Domain.Order)")
-	target := fs.String("target", "typescript", "code generation target")
-	defOut := "generated"
+	entry := fs.String("entry", c.cfg.Entry, "registered entry point (e.g. Domain.Order; default from domainc.toml)")
+	target := fs.String("target", c.cfg.Target, "code generation target")
+	defOut := c.cfg.OutputDir
 	if method == "testgen" {
 		defOut = "fixtures"
 	}
@@ -196,6 +225,9 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	}
 	if *entry == "" || fs.NArg() != 0 {
 		fmt.Fprintf(a.Stderr, "domainc %s: --entry is required and no positional arguments are accepted\n", method)
+		return protocol.ExitInput
+	}
+	if c.cfgErr != nil {
 		return protocol.ExitInput
 	}
 	cwd, err := os.Getwd()
@@ -263,13 +295,16 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 func (a *App) explore(ctx context.Context, args []string) int {
 	var c common
 	fs := a.flags("explore", &c)
-	entry := fs.String("entry", "", "registered entry point")
+	entry := fs.String("entry", c.cfg.Entry, "registered entry point (default from domainc.toml)")
 	maxStates := fs.Int("max-states", 10000, "upper bound on visited states")
 	if err := fs.Parse(args); err != nil {
 		return protocol.ExitInput
 	}
 	if *entry == "" || fs.NArg() != 0 || *maxStates < 1 {
 		fmt.Fprintln(a.Stderr, "domainc explore: --entry is required and --max-states must be >= 1")
+		return protocol.ExitInput
+	}
+	if c.cfgErr != nil {
 		return protocol.ExitInput
 	}
 	r, code := a.call(ctx, c, "explore", map[string]any{"entry": *entry, "maxStates": *maxStates})
@@ -295,4 +330,98 @@ func (a *App) explore(ctx context.Context, args []string) int {
 		}
 	}
 	return code
+}
+
+// initCmd writes domainc.toml in the current directory (never overwrites).
+func (a *App) initCmd(args []string) int {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	entry := fs.String("entry", "Domain.Order", "registered entry point")
+	dir := fs.String("compiler-dir", "compiler", "Lean compiler directory")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return protocol.ExitInput
+	}
+	f, err := os.OpenFile(config.FileName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		fmt.Fprintf(a.Stderr, "domainc init: %v (an existing domainc.toml is never overwritten)\n", err)
+		return protocol.ExitInput
+	}
+	defer f.Close()
+	if _, err := f.WriteString(config.Template(*entry, *dir)); err != nil {
+		fmt.Fprintf(a.Stderr, "domainc init: %v\n", err)
+		return protocol.ExitInternal
+	}
+	fmt.Fprintf(a.Stdout, "wrote %s\n", config.FileName)
+	fmt.Fprintln(a.Stdout, "next: build the compiler (cd "+*dir+" && lake build), then run `domainc doctor` and `domainc check`.")
+	fmt.Fprintln(a.Stdout, "note: domain entry points must be registered in "+*dir+"/Registry.lean (no dynamic project loading yet).")
+	return protocol.ExitOK
+}
+
+// doctor checks the environment without changing it (no installs).
+func (a *App) doctor(ctx context.Context, args []string) int {
+	var c common
+	fs := a.flags("doctor", &c)
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return protocol.ExitInput
+	}
+	failed := false
+	check := func(name string, ok bool, detail string) {
+		mark := "ok  "
+		if !ok {
+			mark = "FAIL"
+			failed = true
+		}
+		fmt.Fprintf(a.Stdout, "%s %-22s %s\n", mark, name, detail)
+	}
+	if c.cfgErr != nil {
+		check("domainc.toml", false, c.cfgErr.Error())
+	} else if _, found, _ := config.Load(config.FileName); found {
+		check("domainc.toml", true, "parsed")
+	} else {
+		check("domainc.toml", true, "absent (defaults)")
+	}
+	tc, err := a.Locate(c.compilerDir)
+	if err != nil {
+		check("compiler/worker", false, err.Error())
+		return protocol.ExitToolchain
+	}
+	check("toolchain pin", tc.LeanPin != "", tc.LeanPin)
+	pinVer := tc.LeanPin[strings.LastIndex(tc.LeanPin, ":")+1:]
+	pinVer = strings.TrimPrefix(pinVer, "v")
+	leanOut, lerr := runTool(ctx, tc.CompilerDir, "lean", "--version")
+	check("lean (pinned via elan)", lerr == nil && strings.Contains(leanOut, "version "+pinVer), firstLine(leanOut, lerr))
+	lakeOut, kerr := runTool(ctx, tc.CompilerDir, "lake", "--version")
+	check("lake", kerr == nil, firstLine(lakeOut, kerr))
+	check("worker binary", true, tc.WorkerPath)
+	r, code := a.call(ctx, c, "version", map[string]any{})
+	if r == nil {
+		check("worker protocol", false, fmt.Sprintf("worker did not answer (exit %d)", code))
+	} else {
+		var info struct {
+			Protocol int    `json:"protocol"`
+			Compiler string `json:"compiler"`
+			Lean     string `json:"lean"`
+		}
+		_ = json.Unmarshal(r.Result, &info)
+		check("worker protocol", info.Protocol == protocol.Version, fmt.Sprintf("v%d (CLI v%d), compiler %s", info.Protocol, protocol.Version, info.Compiler))
+		check("worker lean version", strings.HasPrefix(info.Lean, pinVer), info.Lean+" (pin "+pinVer+")")
+	}
+	if failed {
+		return protocol.ExitToolchain
+	}
+	return protocol.ExitOK
+}
+
+func runTool(ctx context.Context, dir string, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...) // no shell
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func firstLine(s string, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return strings.TrimSpace(strings.SplitN(s, "\n", 2)[0])
 }
