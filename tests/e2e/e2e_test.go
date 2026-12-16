@@ -499,3 +499,43 @@ func TestIRBackendCoverage(t *testing.T) {
 		t.Errorf("expected 4 rejected malformed inputs, got %d", rejected)
 	}
 }
+
+// #46: machine data is extracted by kernel reduction in the audited
+// environment. For a step overridden with @[implemented_by] (compiled code
+// returns "shipped" everywhere) the extracted table must still follow the
+// kernel definition. (Generation for that entry is refused by the audit.)
+func TestExtractionFollowsKernelNotCompiledCode(t *testing.T) {
+	tc, err := toolchain.Locate(filepath.Join(repoRoot(t), "compiler"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOMAINC_WORKER_NAME", "domainc-worker-test")
+	tc, err = toolchain.Locate(filepath.Join(repoRoot(t), "compiler"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runner.Run(context.Background(), runner.Config{WorkerPath: tc.WorkerPath, Dir: tc.CompilerDir},
+		protocol.Request{Version: 1, ID: "x", Method: "table", Params: map[string]any{"entry": "Test.OverrideOrder"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Response.Status != "proof_failed" {
+		t.Errorf("status %s, want proof_failed (implemented_by is rejected)", res.Response.Status)
+	}
+	var rows []row
+	if err := json.Unmarshal(res.Response.Result, &rows); err != nil || len(rows) != 20 {
+		t.Fatalf("rows: %v %d", err, len(rows))
+	}
+	okN := 0
+	for _, r := range rows {
+		if _, ok := r.Result["ok"]; ok {
+			okN++
+		}
+		if r.State == "shipped" && r.Command == "cancel" && r.Result["error"] != "invalidTransition" {
+			t.Error("table follows compiled override instead of the kernel definition")
+		}
+	}
+	if okN != 6 {
+		t.Errorf("ok rows = %d, want 6 (kernel step)", okN)
+	}
+}

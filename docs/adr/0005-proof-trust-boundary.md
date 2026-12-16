@@ -17,7 +17,7 @@
 - 安全性 theorem が言及する `step` と `machine.step` が同一であることは `machine` の定義（`step := step`）による。機械的な照合は P3 の Rule DSL で行う。
 - core ライブラリ内の `extern`/`implemented_by` は信頼する。
 - P1 の遷移関係 `Transition` は `step` から定義されるため、soundness/completeness は定義上自明（`Iff.rfl`）。規則 DSL から関係と関数を独立に導出し非自明にするのは P3。
-- 監査は worker と同じ `lake build` で生成された `.olean` を前提とする。生成に使われる値は worker バイナリに組み込まれたもので、両者が同一ビルド由来であることはハッシュ照合していない（指摘 #3、P3/D10 の残課題）。ビルド成果物の改ざんは対象外。
+- （解消済み、ADR-0016）監査と生成は同じ `.olean` 環境を使う。状態機械はカーネル簡約で抽出し、IR はカーネル定義から lowering する。ビルド成果物の改ざんは対象外。
 
 ## 検証
 `compiler/Tests/AuditMain.lean`（`audit-selftest`）と、テスト専用 worker `domainc-worker-test`（負例 `Test.SorryOrder` / `Test.MissingProof` / `Test.OverrideOrder` を登録。本番 worker には含めない）を使う E2E が sorry・native_decide・独自 axiom・未存在定数の拒否と、正当な証明の受理を検査する。

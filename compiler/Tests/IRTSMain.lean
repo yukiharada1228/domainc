@@ -1,11 +1,19 @@
 import DomainC.IR.Value
 import DomainC.Backend.IRTypeScript
+import DomainC.Verification.Gate
 /-! Coverage self-test for the IR → TypeScript backend (all IR constructs).
 Usage: irts-selftest <outDir>
 Writes `cover.ts` and `cases.json` (fn, arg, expected result from the Lean IR
 evaluator). The e2e test compiles the TS, runs it under node and compares.
 Also checks that colliding names are rejected; exit 1 on any failure. -/
-open Lean DomainC.IR DomainC.Backend
+open Lean DomainC.IR DomainC.Backend DomainC.Verification
+
+/-- Test-only certification with a fabricated proved obligation. -/
+def certT (entry : String) (ds : List Def) : Except String VerifiedIR :=
+  certifyIR entry ds #[{ id := "t", status := "proved", decl := "t" }] #[]
+
+def emitT (entry : String) (ds : List Def) : Except String String := do
+  IRTS.emitModule (← certT entry ds)
 
 def E : Ty := .enum "E" ["a", "b", "c"]
 def n (k : Nat) : UExpr := .litNat k
@@ -59,7 +67,7 @@ def main (argv : List String) : IO UInt32 := do
     match checkDef d with
     | .ok c => checked := checked ++ [c]
     | .error e => IO.eprintln s!"FAIL check {d.id}: {e}"; ok := false
-  let ts ← match IRTS.emitModule "cover" checked with
+  let ts ← match emitT "cover" checked with
     | .ok t => pure t
     | .error e => IO.eprintln s!"FAIL emit: {e}"; return 1
   IO.FS.createDirAll out
@@ -80,7 +88,7 @@ def main (argv : List String) : IO UInt32 := do
   for (label, ds) in [("entry collision", collide), ("call collision", callCollide),
                       ("prelude name", [mk "natSub" (.var 0)]), ("generated name", [mk "v0" (.var 0)]),
                       ("generated codec", [mk "dec3" (.var 0)]), ("param name", [mk "arg" (.var 0)])] do
-    match IRTS.emitModule "neg" ds with
+    match emitT "neg" ds with
     | .ok _ => IO.eprintln s!"FAIL {label}: accepted"; ok := false
     | .error e => IO.println s!"PASS {label}: {e}"
   -- Malformed IR is rejected by the checker.
