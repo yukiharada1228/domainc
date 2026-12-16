@@ -41,6 +41,10 @@ commands:
   check    --entry NAME         type/proof check a registered entry (compiled)
   verify   --entry NAME         re-elaborate the entry's source; report failed
                                 obligations with their unsolved goals
+  explore  --entry NAME [--max-states N]
+                                bounded reachability from the initial state; shortest
+                                counterexample for the entry's invariant checker
+                                (exit 5 when the bound is reached: inconclusive)
   generate --entry NAME --target typescript --out DIR
                                 generate code after the verification gate
 `
@@ -59,6 +63,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.check(ctx, args[1:], "verify")
 	case "generate":
 		return a.generate(ctx, args[1:])
+	case "explore":
+		return a.explore(ctx, args[1:])
 	case "-h", "--help", "help":
 		fmt.Fprint(a.Stdout, usage)
 		return protocol.ExitOK
@@ -237,4 +243,41 @@ func (a *App) generate(ctx context.Context, args []string) int {
 		fmt.Fprintf(a.Stdout, "wrote %s sha256=%s\n", filepath.Join(*out, x.Path), x.SHA256)
 	}
 	return protocol.ExitOK
+}
+
+func (a *App) explore(ctx context.Context, args []string) int {
+	var c common
+	fs := a.flags("explore", &c)
+	entry := fs.String("entry", "", "registered entry point")
+	maxStates := fs.Int("max-states", 10000, "upper bound on visited states")
+	if err := fs.Parse(args); err != nil {
+		return protocol.ExitInput
+	}
+	if *entry == "" || fs.NArg() != 0 || *maxStates < 1 {
+		fmt.Fprintln(a.Stderr, "domainc explore: --entry is required and --max-states must be >= 1")
+		return protocol.ExitInput
+	}
+	r, code := a.call(ctx, c, "explore", map[string]any{"entry": *entry, "maxStates": *maxStates})
+	if r == nil {
+		return code
+	}
+	a.report(r, c)
+	if !c.jsonOut && len(r.Result) > 0 && string(r.Result) != "null" {
+		var res struct {
+			Outcome        string   `json:"outcome"`
+			Visited        []string `json:"visited"`
+			Unreachable    []string `json:"unreachable"`
+			Counterexample []struct {
+				State, Command, Next string
+			} `json:"counterexample"`
+			ReplayedTo string `json:"replayedTo"`
+		}
+		if err := json.Unmarshal(r.Result, &res); err == nil {
+			fmt.Fprintf(a.Stdout, "exploration: %s (visited %d; unreachable %v)\n", res.Outcome, len(res.Visited), res.Unreachable)
+			for i, s := range res.Counterexample {
+				fmt.Fprintf(a.Stdout, "  %d. %s --%s--> %s\n", i+1, s.State, s.Command, s.Next)
+			}
+		}
+	}
+	return code
 }

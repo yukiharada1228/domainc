@@ -45,6 +45,11 @@ def Machine.toData (M : Machine) : MachineData where
   rowEvents := M.table.map fun r => M.emitIdents r.src r.cmd
   evolveRows := M.evolveIdents
 
+/-- Identifiers of the states rejected by a Boolean invariant checker
+(evaluated by kernel reduction in the worker for exploration, D12). -/
+def Machine.badStates (M : Machine) (ok : M.State → Bool) : List String :=
+  ((FiniteEnum.all (α := M.State)).filter fun s => !ok s).map FiniteEnum.ident
+
 /-- `rows` has exactly one entry per (state, command) pair, in order. -/
 theorem Machine.toData_rows_length (M : Machine) :
     M.toData.rows.length = (FiniteEnum.all (α := M.State)).length * (FiniteEnum.all (α := M.Command)).length := by

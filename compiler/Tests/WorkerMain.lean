@@ -3,6 +3,7 @@ import Tests.Fixtures.SorryOrder
 import Tests.Fixtures.OverrideOrder
 import Tests.Fixtures.RecursiveOrder
 import Tests.Fixtures.WeakClaims
+import Tests.Fixtures.Explore
 /-! Test-only worker: production entries plus negative fixtures. Never shipped. -/
 open DomainC
 
@@ -35,7 +36,11 @@ def testEntries : List Worker.Entry := Registry.entries ++ [
   { name := "Test.UnrelatedClaim", module := `Tests.Fixtures.WeakClaims, machine := some ``Domain.Order.spec,
     safety := [``Test.WeakClaims.trueClaim], fileStem := "unrelated" },
   { name := "Test.FieldSorry", module := `Tests.Fixtures.WeakClaims, machine := some ``Test.WeakClaims.badSpec,
-    safety := [], fileStem := "fieldsorry" } ]
+    safety := [], fileStem := "fieldsorry" },
+  { name := "Test.ExploreBad", module := `Tests.Fixtures.Explore, machine := some ``Domain.Order.spec,
+    invariantCheck := some ``Test.Explore.neverShipped, safety := [], fileStem := "explorebad" },
+  { name := "Test.ExploreOk", module := `Tests.Fixtures.Explore, machine := some ``Domain.Order.spec,
+    invariantCheck := some ``Test.Explore.anything, safety := [], fileStem := "exploreok" } ]
 
 
 def main : IO UInt32 := Worker.main testEntries

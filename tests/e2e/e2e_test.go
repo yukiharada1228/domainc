@@ -763,3 +763,43 @@ func TestOrderDeciderEndToEnd(t *testing.T) {
 		t.Errorf("replay = %s, want shipped", facts.Replay)
 	}
 }
+
+// D12: bounded BFS with shortest counterexamples and inconclusive results.
+func TestExplore(t *testing.T) {
+	code, log := runCLI(t, "domainc-worker-test", "explore", "--entry", "Test.ExploreBad")
+	if code != protocol.ExitProof || !strings.Contains(log, "exploration: counterexample") {
+		t.Fatalf("exit %d\n%s", code, log)
+	}
+	want := "1. draft --submit--> submitted\n  2. submitted --approve--> approved\n  3. approved --ship--> shipped"
+	if !strings.Contains(log, want) {
+		t.Errorf("not the shortest counterexample:\n%s", log)
+	}
+	// The counterexample replays on the generated TypeScript.
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if code, log := generate(t, ws, "Domain.Order", "gen"); code != 0 {
+		t.Fatalf("generate: %d\n%s", code, log)
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "gen"}, "include": ["gen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	script := `import("./js/order.js").then(m => { let s = m.initialOrderState; for (const c of ["submit","approve","ship"]) { const r = m.step(s, c); if (r._tag !== "Ok") throw new Error(c); s = r.value; } console.log(s); })`
+	if out := strings.TrimSpace(string(run(t, ws, "node", "-e", script))); out != "shipped" {
+		t.Errorf("counterexample replay on JS ended in %q", out)
+	}
+	if code, log := runCLI(t, "domainc-worker-test", "explore", "--entry", "Test.ExploreOk"); code != 0 ||
+		!strings.Contains(log, "exploration: complete (visited 5; unreachable [])") {
+		t.Errorf("complete: exit %d\n%s", code, log)
+	}
+	if code, log := runCLI(t, "domainc-worker-test", "explore", "--entry", "Test.ExploreOk", "--max-states", "2"); code != protocol.ExitInconclusive ||
+		!strings.Contains(log, "inconclusive") {
+		t.Errorf("bound: exit %d\n%s", code, log)
+	}
+	// Expense: no checker, plain reachability; every state is reachable.
+	if code, log := runCLI(t, "", "explore", "--entry", "Domain.Expense"); code != 0 ||
+		!strings.Contains(log, "exploration: complete (visited 6; unreachable [])") {
+		t.Errorf("expense: exit %d\n%s", code, log)
+	}
+}

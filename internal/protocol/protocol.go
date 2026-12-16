@@ -147,7 +147,17 @@ func DecodeResponse(stdout []byte, wantID string) (*Response, error) {
 	}
 	// A verified model may still use unsupported syntax in its pure logic
 	// (lowering rejected); any other non-ok status contradicts "verified".
-	if r.Verification.Model == "verified" && r.Status != StatusOK && r.Status != StatusUnsupported {
+	// Exploration (bounded model checking) is independent of the proofs: a
+	// verified model may still have an inconclusive search or a
+	// counterexample to its invariant checker (E_COUNTEREXAMPLE).
+	hasCounterexample := false
+	for _, d := range r.Diagnostics {
+		if d.Code == "E_COUNTEREXAMPLE" {
+			hasCounterexample = true
+		}
+	}
+	if r.Verification.Model == "verified" && r.Status != StatusOK && r.Status != StatusUnsupported &&
+		r.Status != StatusInconclusive && !(r.Status == StatusProofFailed && hasCounterexample) {
 		return nil, protoErr("model reported verified with status %q", r.Status)
 	}
 	if r.Status != StatusOK && len(r.Artifacts) != 0 {

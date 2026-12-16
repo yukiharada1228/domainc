@@ -48,6 +48,23 @@ func TestVerifiedButUnsupportedIsValid(t *testing.T) {
 	}
 }
 
+func TestVerifiedWithExplorationOutcomes(t *testing.T) {
+	base := `"verification":{"model":"verified","ir":"not_verified","backend":"not_verified","emission":"not_verified"},"obligations":[{"id":"o","status":"proved","decl":"d","statement":"s","axioms":[]}],"artifacts":[],"result":null}`
+	ok := []string{
+		`{"version":1,"id":"r","status":"inconclusive","diagnostics":[{"code":"W_INCONCLUSIVE","severity":"error","message":"m"}],` + base,
+		`{"version":1,"id":"r","status":"proof_failed","diagnostics":[{"code":"E_COUNTEREXAMPLE","severity":"error","message":"m"}],` + base,
+	}
+	for _, in := range ok {
+		if _, err := DecodeResponse([]byte(in), "r"); err != nil {
+			t.Errorf("%v", err)
+		}
+	}
+	bad := `{"version":1,"id":"r","status":"proof_failed","diagnostics":[{"code":"E_PROOF_AXIOM","severity":"error","message":"m"}],` + base
+	if _, err := DecodeResponse([]byte(bad), "r"); err == nil {
+		t.Error("verified + proof failure without counterexample must be a protocol error")
+	}
+}
+
 func TestExitCodes(t *testing.T) {
 	want := map[string]int{StatusOK: 0, StatusInputError: 1, StatusProofFailed: 2, StatusUnsupported: 3,
 		StatusProtocolError: 4, StatusInconclusive: 5, StatusInternalError: 6, "???": 6}

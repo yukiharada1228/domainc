@@ -4,6 +4,7 @@ import DomainC.Verification.Elab
 import DomainC.Verification.Extract
 import DomainC.Verification.Gate
 import DomainC.Model.Decider
+import DomainC.Explore.BFS
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -35,6 +36,9 @@ structure Entry where
   fileStem : String
   /-- Source file (relative to the compiler directory) for `verify`. -/
   source : Option String := none
+  /-- Optional Boolean invariant checker for exploration (`State → Bool`).
+  Exploration is bounded model checking, not a proof. -/
+  invariantCheck : Option Name := none
   /-- Event-sourced entries: the `DeciderSystem` constant (ES Epic). Adds
   the generic Decider theorems as required obligations. -/
   decider : Option Name := none
@@ -229,6 +233,40 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       else if d.rowEvents.isEmpty then pure (d.rows.map fun _ => [])
       else return errResp req.id .internalError "E_TABLE" "event table length does not match the transition table"
     return { base with result := Json.arr ((d.rows.zip evs).map rowJson).toArray }
+  | "explore" =>
+    let some d := mdata
+      | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no (extractable) state machine"
+    let maxStates := (req.params.getObjValAs? Nat "maxStates").toOption.getD 10000
+    let bad ← match e.invariantCheck, e.machine with
+      | some chk, some c => do
+        let env ← Verification.loadEnv #[e.module, `DomainC.Model.MachineData]
+        match ← Verification.extractBadStates env c chk with
+        | .ok b => pure b
+        | .error m => return errResp req.id .unsupported "E_EXTRACT" m
+      | _, _ => pure []
+    let r := Explore.bfs d bad maxStates
+    let stepJ := fun (st : Explore.Step) => Json.mkObj [("state", st.state), ("command", st.command), ("next", st.next)]
+    let unreachable := d.states.filter (!r.visited.contains ·)
+    let base' : Json := Json.mkObj [("visited", Json.arr (r.visited.toArray.map Json.str)),
+      ("unreachable", Json.arr (unreachable.toArray.map Json.str)), ("maxStates", maxStates),
+      ("checker", (e.invariantCheck.map toString).getD "")]
+    match r.outcome with
+    | .complete =>
+      return { base with result := base'.mergeObj (Json.mkObj [("outcome", "complete")]) }
+    | .inconclusive =>
+      let msg := s!"state bound {maxStates} reached before exhausting the reachable states; nothing is claimed about unexplored states"
+      let dg : Diagnostic := { code := "W_INCONCLUSIVE", message := msg }
+      let res := base'.mergeObj (Json.mkObj [("outcome", "inconclusive")])
+      return { base with status := .inconclusive, result := res, diagnostics := diags.push dg }
+    | .counterexample path =>
+      let replayed := Explore.replayPath d path
+      let res := base'.mergeObj (Json.mkObj [("outcome", "counterexample"),
+        ("counterexample", Json.arr (path.toArray.map stepJ)), ("replayedTo", (replayed.getD "" : String))])
+      let chk := (e.invariantCheck.map toString).getD ""
+      let at_ := replayed.getD "?"
+      let msg := s!"invariant checker {chk} fails at {at_} after {path.length} step(s): {path.map (·.command)}"
+      let dg : Diagnostic := { code := "E_COUNTEREXAMPLE", message := msg }
+      return { base with status := .proofFailed, result := res, diagnostics := diags.push dg }
   | "eval" =>
     let some declName := (req.params.getObjValAs? String "decl").toOption
       | return errResp req.id .inputError "E_BAD_PARAMS" "params.decl (string) is required"

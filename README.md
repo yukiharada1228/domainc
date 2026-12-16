@@ -25,6 +25,7 @@ bin/domainc version
 bin/domainc check --entry Domain.Order
 bin/domainc verify --entry Domain.Account   # ソースを再エラボレートし、失敗した義務と未解決ゴールを報告
 bin/domainc generate --entry Domain.Order --target typescript --out generated
+bin/domainc explore --entry Domain.Expense --max-states 1000   # 到達可能性（反例・inconclusive）
 bin/domainc generate --entry Domain.Account --target typescript --out generated-account
 ```
 `generated/` に `order.ts`・`order.mmd`・`domainc-manifest.json` が出力されます。manifest には証明義務ごとの状態と、`model=verified / ir,backend,emission=not_verified` が記録されます。
