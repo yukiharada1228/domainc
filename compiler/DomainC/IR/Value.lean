@@ -20,7 +20,8 @@ The same shapes are produced and accepted by the generated TypeScript.
 namespace DomainC.IR
 open Lean
 
-def Ty.encode : (τ : Ty) → τ.denote → Json
+mutual
+partial def Ty.encode : (τ : Ty) → τ.denote → Json
   | .bool, b => Json.bool b
   | .unit, _ => Json.null
   | .nat, n => Json.mkObj [("$nat", toString n)]
@@ -33,6 +34,14 @@ def Ty.encode : (τ : Ty) → τ.denote → Json
   | .option a, .some x => Json.mkObj [("_tag", "Some"), ("value", a.encode x)]
   | .result _ a, .ok x => Json.mkObj [("_tag", "Ok"), ("value", a.encode x)]
   | .result e _, .error x => Json.mkObj [("_tag", "Error"), ("error", e.encode x)]
+  | .named _ fs t, v => Json.mkObj (fs.zip (encodeComps fs.length t v))
+
+/-- Encodings of the `n` components of a right-nested product value. -/
+partial def encodeComps : Nat → (t : Ty) → t.denote → List Json
+  | 1, t, v => [t.encode v]
+  | n + 2, .prod a b, (x, y) => a.encode x :: encodeComps (n + 1) b y
+  | _, _, _ => []
+end
 
 /-- The object's keys are exactly `keys` (no extra fields). -/
 def exactKeys (j : Json) (keys : List String) : Except String Unit := do
@@ -41,7 +50,8 @@ def exactKeys (j : Json) (keys : List String) : Except String Unit := do
   unless ks.size == keys.length && keys.all (ks.contains ·) do
     throw s!"expected exactly the keys {keys}"
 
-def Ty.decode : (τ : Ty) → Json → Except String τ.denote
+mutual
+partial def Ty.decode : (τ : Ty) → Json → Except String τ.denote
   | .bool, j => j.getBool?
   | .unit, j => if j == Json.null then pure () else throw "expected null"
   | .nat, j => do exactKeys j ["$nat"]; parseNatStr (← j.getObjValAs? String "$nat")
@@ -70,6 +80,18 @@ def Ty.decode : (τ : Ty) → Json → Except String τ.denote
     | "Ok" => exactKeys j ["_tag", "value"]; return .ok (← a.decode (← j.getObjVal? "value"))
     | "Error" => exactKeys j ["_tag", "error"]; return .error (← e.decode (← j.getObjVal? "error"))
     | t => throw s!"bad result tag {t}"
+  | .named n fs t, j => do
+    exactKeys j fs
+    let vs ← fs.mapM fun f => j.getObjVal? f
+    decodeComps n fs.length t vs
+
+/-- Decode the `n` components of a right-nested product from field values. -/
+partial def decodeComps (rec : String) : Nat → (t : Ty) → List Json → Except String t.denote
+  | 0, .unit, [] => pure ()
+  | 1, t, [v] => t.decode v
+  | n + 2, .prod a b, v :: vs => do return (← a.decode v, ← decodeComps rec (n + 1) b vs)
+  | _, _, _ => throw s!"record {rec}: fields do not match its type"
+end
 
 /-- Evaluate a checked definition on a JSON-encoded argument. -/
 def Def.evalJson (d : Def) (arg : Json) : Except String Json := do

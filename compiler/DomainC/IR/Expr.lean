@@ -87,6 +87,9 @@ inductive Expr : Ctx → Ty → Type where
   | ok {Γ a} (e : Ty) : Expr Γ a → Expr Γ (.result e a)
   | err {Γ e} (a : Ty) : Expr Γ e → Expr Γ (.result e a)
   | caseResult {Γ e a τ} : Expr Γ (.result e a) → Expr (e :: Γ) τ → Expr (a :: Γ) τ → Expr Γ τ
+  /-- Enter / leave a nominal record type (no runtime effect, #49). -/
+  | wrap {Γ n fs t} : Expr Γ t → Expr Γ (.named n fs t)
+  | unwrap {Γ n fs t} : Expr Γ (.named n fs t) → Expr Γ t
   /-- Static call of a named closed unary function body. -/
   | call {Γ σ ρ} (name : String) : Expr [σ] ρ → Expr Γ σ → Expr Γ ρ
 
@@ -131,6 +134,8 @@ def Expr.eval {Γ : Ctx} {τ : Ty} : Expr Γ τ → Env Γ → τ.denote
   | .caseResult r e a, ρ => match r.eval ρ with
     | .error v => e.eval (.cons v ρ)
     | .ok v => a.eval (.cons v ρ)
+  | .wrap x, ρ => x.eval ρ
+  | .unwrap x, ρ => x.eval ρ
   | .call _ body arg, ρ => body.eval (.cons (arg.eval ρ) .nil)
 
 end DomainC.IR

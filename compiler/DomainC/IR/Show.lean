@@ -2,7 +2,7 @@ import DomainC.IR.Expr
 /-! Canonical textual rendering of IR values (used by tests and tools). -/
 namespace DomainC.IR
 
-def Ty.show : (τ : Ty) → τ.denote → String
+partial def Ty.show : (τ : Ty) → τ.denote → String
   | .bool, b => toString b
   | .unit, _ => "()"
   | .nat, n => toString n
@@ -15,5 +15,6 @@ def Ty.show : (τ : Ty) → τ.denote → String
   | .option a, .some x => s!"some {a.show x}"
   | .result _ a, .ok x => s!"ok {a.show x}"
   | .result e _, .error x => s!"error {e.show x}"
+  | .named n _ t, v => s!"{n} {t.show v}"
 
 end DomainC.IR

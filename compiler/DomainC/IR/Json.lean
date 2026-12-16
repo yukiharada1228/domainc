@@ -23,6 +23,7 @@ partial def Ty.toJson : Ty → Json
   | .sum a b => Json.mkObj [("t", "sum"), ("a", a.toJson), ("b", b.toJson)]
   | .option a => Json.mkObj [("t", "option"), ("a", a.toJson)]
   | .result e a => Json.mkObj [("t", "result"), ("e", e.toJson), ("a", a.toJson)]
+  | .named n fs t => Json.mkObj [("t", "named"), ("name", n), ("fields", Json.arr (fs.toArray.map Json.str)), ("a", t.toJson)]
 
 partial def Ty.fromJson (j : Json) : Except String Ty := do
   let t ← j.getObjValAs? String "t"
@@ -34,6 +35,7 @@ partial def Ty.fromJson (j : Json) : Except String Ty := do
   | "sum" => pure (.sum (← sub "a") (← sub "b"))
   | "option" => pure (.option (← sub "a"))
   | "result" => pure (.result (← sub "e") (← sub "a"))
+  | "named" => pure (.named (← j.getObjValAs? String "name") (← j.getObjValAs? (List String) "fields") (← sub "a"))
   | other => throw s!"unknown IR type tag '{other}'"
 
 def parseNatStr (s : String) : Except String Nat :=
@@ -70,6 +72,8 @@ partial def UExpr.toJson : UExpr → Json
   | .ok e x => Json.mkObj [("k", "ok"), ("other", e.toJson), ("x", x.toJson)]
   | .err a x => Json.mkObj [("k", "err"), ("other", a.toJson), ("x", x.toJson)]
   | .caseResult r e a => Json.mkObj [("k", "caseResult"), ("r", r.toJson), ("error", e.toJson), ("ok", a.toJson)]
+  | .wrap t x => Json.mkObj [("k", "wrap"), ("type", t.toJson), ("x", x.toJson)]
+  | .unwrap x => Json.mkObj [("k", "unwrap"), ("x", x.toJson)]
   | .callRef n a => Json.mkObj [("k", "call"), ("name", n), ("arg", a.toJson)]
 
 partial def UExpr.fromJson (j : Json) : Except String UExpr := do
@@ -100,6 +104,8 @@ partial def UExpr.fromJson (j : Json) : Except String UExpr := do
   | "ok" => pure (.ok (← t "other") (← e "x"))
   | "err" => pure (.err (← t "other") (← e "x"))
   | "caseResult" => pure (.caseResult (← e "r") (← e "error") (← e "ok"))
+  | "wrap" => pure (.wrap (← t "type") (← e "x"))
+  | "unwrap" => pure (.unwrap (← e "x"))
   | "call" => pure (.callRef (← j.getObjValAs? String "name") (← e "arg"))
   | other => throw s!"unknown IR node kind '{other}'"
 
@@ -111,12 +117,18 @@ partial def Ty.wf : Ty → Except String Unit
   | .enum n cs => if cs.eraseDups.length == cs.length then pure () else throw s!"enum {n} has duplicate constructors"
   | .prod a b | .sum a b | .result a b => do a.wf; b.wf
   | .option a => a.wf
+  | .named n fs t => do
+    if fs.eraseDups.length != fs.length then throw s!"record {n} has duplicate fields"
+    let some cs := t.components fs.length | throw s!"record {n}: {fs.length} fields do not match {repr t}"
+    for c in cs do c.wf
   | _ => pure ()
 
 /-- Every type mentioned anywhere in an untyped expression. -/
 partial def UExpr.types : UExpr → List Ty
   | .enumLit t _ | .none t => [t]
   | .inl t x | .inr t x | .ok t x | .err t x => t :: x.types
+  | .wrap t x => t :: x.types
+  | .unwrap x => x.types
   | .callRef _ a => a.types
   | .enumEq a b | .let_ a b | .bin _ a b | .pair a b => a.types ++ b.types
   | .ite a b c | .caseSum a b c | .caseOption a b c | .caseResult a b c => a.types ++ b.types ++ c.types

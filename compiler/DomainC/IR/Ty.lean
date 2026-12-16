@@ -14,6 +14,9 @@ inductive Ty where
   | sum (a b : Ty)
   | option (a : Ty)
   | result (e a : Ty)
+  /-- Nominal record: field names over a right-nested product `t` (#49).
+  Purely a naming annotation: it denotes exactly `t`. -/
+  | named (name : String) (fields : List String) (t : Ty)
   deriving DecidableEq, Repr, Inhabited
 
 /-- Denotation of IR types as Lean types. -/
@@ -27,6 +30,7 @@ inductive Ty where
   | .sum a b => a.denote ⊕ b.denote
   | .option a => Option a.denote
   | .result e a => Except e.denote a.denote
+  | .named _ _ t => t.denote
 
 instance Ty.decEq : (τ : Ty) → DecidableEq τ.denote
   | .bool => inferInstanceAs (DecidableEq Bool)
@@ -50,8 +54,19 @@ instance Ty.decEq : (τ : Ty) → DecidableEq τ.denote
       | .error u, .error v => if h : u = v then isTrue (h ▸ rfl) else isFalse (by intro hh; cases hh; exact h rfl)
       | .ok _, .error _ => isFalse (by intro hh; cases hh)
       | .error _, .ok _ => isFalse (by intro hh; cases hh)
+  | .named _ _ t => Ty.decEq t
 
 /-- Typing contexts: de Bruijn, innermost variable first. -/
 abbrev Ctx := List Ty
+
+namespace Ty
+/-- Split a right-nested product into exactly `n` components (`n ≥ 1`). -/
+def components : Nat → Ty → Option (List Ty)
+  | 0, .unit => some []
+  | 0, _ => none
+  | 1, t => some [t]
+  | n + 2, .prod a b => (components (n + 1) b).map (a :: ·)
+  | _, _ => none
+end Ty
 
 end DomainC.IR

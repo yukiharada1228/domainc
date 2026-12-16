@@ -24,7 +24,7 @@ open DomainC.IR
 
 def q (s : String) : String := "\"" ++ s ++ "\""
 
-def tyTS : Ty → String
+partial def tyTS : Ty → String
   | .bool => "boolean"
   | .unit => "null"
   | .nat => "Nat"
@@ -34,13 +34,21 @@ def tyTS : Ty → String
   | .sum a b => s!"Sum<{tyTS a}, {tyTS b}>"
   | .option a => s!"Option<{tyTS a}>"
   | .result e a => s!"Result<{tyTS a}, {tyTS e}>"
+  | .named _ fs t => match t.components fs.length with
+    | some cs => "{ " ++ "; ".intercalate ((fs.zip cs).map fun (f, c) => s!"readonly {f}: {tyTS c}") ++ " }"
+    | none => "never"
 
-def checkTy : Ty → Except String Unit
+partial def checkTy : Ty → Except String Unit
   | .enum n cs => do
     for c in cs do checkIdent s!"constructor of {n}" c
     checkDistinct s!"constructor of {n}" cs
   | .prod a b | .sum a b | .result a b => do checkTy a; checkTy b
   | .option a => checkTy a
+  | .named n fs t => do
+    for f in fs do checkIdent s!"field of {n}" f
+    checkDistinct s!"field of {n}" fs
+    let some cs := t.components fs.length | throw s!"record {n} does not match its fields"
+    for c in cs do checkTy c
   | _ => pure ()
 
 structure St where
@@ -112,6 +120,18 @@ def tsName (id : String) : Except String String := do
   if tsReserved.contains n || generatedNames.contains n || isGeneratedPattern n then
     throw s!"IR id '{id}' maps to reserved or generated name '{n}'"
   return n
+
+/-- Index expression for component `i` of an `n`-component right-nested tuple. -/
+def compAccess (base : String) : Nat → Nat → String
+  | _, 0 | _, 1 => base
+  | 0, _ => s!"{base}[0]"
+  | i + 1, n + 1 => compAccess s!"{base}[1]" i n
+
+/-- Nested tuple literal from field reads of a record value. -/
+def tupleOf (base : String) : List String → String
+  | [] => "null"
+  | [f] => s!"{base}.{f}"
+  | f :: fs => s!"[{base}.{f}, {tupleOf base fs}]"
 
 def binTS {a b c : Ty} : BinOp a b c → String → String → String
   | .natAdd, x, y => s!"natAdd({x}, {y})"
@@ -190,6 +210,13 @@ partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M Str
     let bErr ← block (do let x ← bindConst e s!"{rv}.error"; go (x :: names) be)
     emitBranch res s!"if ({rv}._tag === \"Ok\")" bo bErr
     return res
+  | @Expr.wrap _ n fs t x => do
+    let xv ← bindConst t (← go names x)
+    let fields := (List.range fs.length).zip fs |>.map fun (i, f) => s!"{f}: {compAccess xv i fs.length}"
+    bindConst (.named n fs t) ("{ " ++ ", ".intercalate fields ++ " }")
+  | @Expr.unwrap _ _ fs t x => do
+    let ov ← go names x
+    bindConst t (tupleOf ov fs)
   | @Expr.call _ σ ρ name body arg => do
     let fn ← StateT.lift (tsName name)
     let av ← go names arg
@@ -245,11 +272,23 @@ partial def codecIdx (τ : Ty) : M Nat := do
       let ia ← codecIdx a
       pure (s!"const t = tagOf(j);\n  if (t === \"None\" && exactKeys(j, [\"_tag\"])) return ok(\{ _tag: \"None\" });\n  if (t === \"Some\" && exactKeys(j, [\"_tag\", \"value\"])) \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Some\", value: x.value }) : x; }\n  return err(\"bad option\");",
             s!"return v._tag === \"None\" ? \{ _tag: \"None\" } : \{ _tag: \"Some\", value: enc{ia}(v.value) };")
+    | .named _ _ _ => pure ("", "")
     | .result e a => do
       let ie ← codecIdx e
       let ia ← codecIdx a
       pure (s!"const t = tagOf(j);\n  if (t === \"Ok\" && exactKeys(j, [\"_tag\", \"value\"])) \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Ok\", value: x.value }) : x; }\n  if (t === \"Error\" && exactKeys(j, [\"_tag\", \"error\"])) \{ const x = dec{ie}(field(j, \"error\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Error\", error: x.value }) : x; }\n  return err(\"bad result\");",
             s!"return v._tag === \"Ok\" ? \{ _tag: \"Ok\", value: enc{ia}(v.value) } : \{ _tag: \"Error\", error: enc{ie}(v.error) };")
+  let (dec, enc) ← match τ with
+    | .named _ fs t => do
+      let some cs := t.components fs.length | throw "record does not match its fields"
+      let idxs ← cs.mapM codecIdx
+      let keys := ", ".intercalate (fs.map q)
+      let decs := (fs.zip idxs).map fun (f, k) => s!"  const f_{f} = dec{k}(field(j, {q f})); if (f_{f}._tag === \"Error\") return f_{f};"
+      let obj := ", ".intercalate (fs.map fun f => s!"{f}: f_{f}.value")
+      let encs := ", ".intercalate ((fs.zip idxs).map fun (f, k) => s!"{f}: enc{k}(v.{f})")
+      pure (s!"if (!exactKeys(j, [{keys}])) return err(\"bad record\");\n" ++ "\n".intercalate decs ++ s!"\n  return ok(\{ {obj} });",
+            s!"return \{ {encs} };")
+    | _ => pure (dec, enc)
   let src := s!"export function dec{i}(j: unknown): Result<{T}, string> \{\n  {dec}\n}\nexport function enc{i}({if τ == .unit then "_v" else "v"}: {T}): unknown \{\n  {enc}\n}"
   modify fun st => { st with codecSrc := st.codecSrc.push src }
   return i

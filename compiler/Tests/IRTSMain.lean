@@ -18,7 +18,15 @@ def emitT (entry : String) (ds : List Def) : Except String String := do
 def E : Ty := .enum "E" ["a", "b", "c"]
 def n (k : Nat) : UExpr := .litNat k
 
+def Inner : Ty := .named "Inner" ["only"] .int
+def Rec3 : Ty := .named "Rec3" ["a", "b", "c"] (.prod .nat (.prod .bool Inner))
+
 def defs : List UDef := [
+  { id := "cover.rec", param := Rec3, result := Rec3,
+    -- swap-ish update: a := a + 1, b := !b, c := { only := -only }
+    body := .wrap Rec3 (.pair (.bin "nat.add" (.fst (.unwrap (.var 0))) (n 1))
+      (.pair (.un "bool.not" (.fst (.snd (.unwrap (.var 0)))))
+        (.wrap Inner (.un "int.neg" (.unwrap (.snd (.snd (.unwrap (.var 0))))))))) },
   { id := "cover.optCase", param := .option .nat, result := .nat,
     body := .caseOption (.var 0) (n 0) (.bin "nat.add" (.var 0) (n 1)) },
   { id := "cover.sumCase", param := .sum .nat .int, result := .int,
@@ -45,7 +53,10 @@ def args : List (String × Json) :=
   let nat (k : Nat) := Json.mkObj [("$nat", toString k)]
   let int (k : Int) := Json.mkObj [("$int", toString k)]
   let tag (t : String) (v : Option (String × Json)) := Json.mkObj ([("_tag", Json.str t)] ++ v.toList)
-  [ ("cover.optCase", tag "None" none), ("cover.optCase", tag "Some" (some ("value", nat 41))),
+  let rec3 (a : Nat) (b : Bool) (c : Int) := Json.mkObj [("a", nat a), ("b", b), ("c", Json.mkObj [("only", int c)])]
+  [ ("cover.rec", rec3 1 true 5), ("cover.rec", rec3 9007199254740993 false (-9007199254740993)),
+    ("cover.rec", Json.mkObj [("a", nat 1), ("b", true)]),
+    ("cover.optCase", tag "None" none), ("cover.optCase", tag "Some" (some ("value", nat 41))),
     ("cover.sumCase", tag "Inl" (some ("value", nat 5))), ("cover.sumCase", tag "Inr" (some ("value", int (-9)))),
     ("cover.resCase", tag "Ok" (some ("value", nat 12))), ("cover.resCase", tag "Error" (some ("error", true))),
     ("cover.resCase", tag "Error" (some ("error", false))),
