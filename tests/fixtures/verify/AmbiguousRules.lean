@@ -47,4 +47,7 @@ def system : RuleSystem where
 
 theorem exclusive : system.Exclusive := system.exclusive_of_B (by decide)
 
+/-- Building the machine needs the (unprovable) exclusivity proof. -/
+def machine : Machine := system.toMachine exclusive
+
 end Test.AmbiguousRules

@@ -11,24 +11,6 @@
   },
   "obligations": [
     {
-      "id": "model.initial_invariant",
-      "status": "proved",
-      "decl": "Domain.Order.spec",
-      "statement": "proof field of Domain.Order.spec : DomainC.Spec",
-      "axioms": [
-        "propext"
-      ]
-    },
-    {
-      "id": "model.preserves_invariant",
-      "status": "proved",
-      "decl": "Domain.Order.spec",
-      "statement": "proof field of Domain.Order.spec : DomainC.Spec",
-      "axioms": [
-        "propext"
-      ]
-    },
-    {
       "id": "safety.Domain.Order.shipped_cannot_cancel",
       "status": "proved",
       "decl": "Domain.Order.shipped_cannot_cancel",
@@ -68,21 +50,14 @@
       ]
     },
     {
-      "id": "model.step_relation_sound_complete",
-      "status": "proved",
-      "decl": "DomainC.Machine.step_iff_transition",
-      "statement": "∀ (M : DomainC.Machine) (s : M.State) (c : M.Command) (s' : M.State), Iff (Eq (M.step s c) (Except.ok s')) (M.Transition s c s')",
-      "axioms": []
-    },
-    {
-      "id": "model.determinism",
+      "id": "generic.determinism",
       "status": "proved",
       "decl": "DomainC.Machine.transition_deterministic",
       "statement": "∀ (M : DomainC.Machine) {s : M.State} {c : M.Command} {s₁ s₂ : M.State}, M.Transition s c s₁ → M.Transition s c s₂ → Eq s₁ s₂",
       "axioms": []
     },
     {
-      "id": "model.table_sound",
+      "id": "generic.table_sound",
       "status": "proved",
       "decl": "DomainC.Machine.table_sound",
       "statement": "∀ (M : DomainC.Machine) (r : M.Row), List.instMembership.mem M.table r → Eq r.result (M.step r.src r.cmd)",
@@ -92,7 +67,7 @@
       ]
     },
     {
-      "id": "model.table_complete",
+      "id": "generic.table_complete",
       "status": "proved",
       "decl": "DomainC.Machine.table_complete",
       "statement": "∀ (M : DomainC.Machine) (s : M.State) (c : M.Command), List.instMembership.mem M.table { src := s, cmd := c, result := M.step s c }",

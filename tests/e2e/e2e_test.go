@@ -659,3 +659,42 @@ func TestAmbiguousRulesRejected(t *testing.T) {
 		t.Errorf("exit %d\n%s", code, log)
 	}
 }
+
+// P3 review: unrelated claims, field-level reporting, stale builds.
+func TestAuditRejectsWeakClaims(t *testing.T) {
+	code, log := runCLI(t, "domainc-worker-test", "check", "--entry", "Test.UnrelatedClaim")
+	if code != protocol.ExitProof || !strings.Contains(log, "E_UNRELATED_STATEMENT") {
+		t.Errorf("unrelated claim: exit %d\n%s", code, log)
+	}
+	code, log = runCLI(t, "domainc-worker-test", "check", "--entry", "Test.FieldSorry")
+	if code != protocol.ExitProof || !strings.Contains(log, "E_PROOF_AXIOM [model.preserves_invariant]") ||
+		!strings.Contains(log, "obligation model.initial_invariant") {
+		t.Errorf("field-level: exit %d\n%s", code, log)
+	}
+	if strings.Contains(log, "E_PROOF_AXIOM [model.initial_invariant]") {
+		t.Error("initial invariant wrongly reported as failing")
+	}
+	// trivial invariants are reported as info, not as proved obligations
+	code, log = runCLI(t, "", "check", "--entry", "Domain.Order")
+	if code != 0 || !strings.Contains(log, "I_TRIVIAL_INVARIANT") || strings.Contains(log, "model.initial_invariant") {
+		t.Errorf("trivial invariant: exit %d\n%s", code, log)
+	}
+}
+
+func TestStaleBuildRefused(t *testing.T) {
+	src := filepath.Join(repoRoot(t), "examples", "order", "Order.lean")
+	orig, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.WriteFile(src, orig, 0o644) })
+	os.WriteFile(src, append(append([]byte{}, orig...), []byte("\n-- edited after build\n")...), 0o644)
+	ws := t.TempDir()
+	code, log := generate(t, ws, "Domain.Order", "gen")
+	if code != protocol.ExitInput || !strings.Contains(log, "E_STALE_BUILD") {
+		t.Errorf("exit %d\n%s", code, log)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "gen", "order.ts")); err == nil {
+		t.Error("generated from a stale build")
+	}
+}

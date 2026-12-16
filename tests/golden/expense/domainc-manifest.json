@@ -11,24 +11,6 @@
   },
   "obligations": [
     {
-      "id": "model.initial_invariant",
-      "status": "proved",
-      "decl": "Domain.Expense.spec",
-      "statement": "proof field of Domain.Expense.spec : DomainC.Spec",
-      "axioms": [
-        "propext"
-      ]
-    },
-    {
-      "id": "model.preserves_invariant",
-      "status": "proved",
-      "decl": "Domain.Expense.spec",
-      "statement": "proof field of Domain.Expense.spec : DomainC.Spec",
-      "axioms": [
-        "propext"
-      ]
-    },
-    {
       "id": "safety.Domain.Expense.rules_exclusive",
       "status": "proved",
       "decl": "Domain.Expense.rules_exclusive",
@@ -99,25 +81,39 @@
       "decl": "Domain.Expense.table_size",
       "statement": "Eq Domain.Expense.machine.table.length 84",
       "axioms": [
-        "propext"
+        "propext",
+        "Quot.sound"
       ]
     },
     {
-      "id": "model.step_relation_sound_complete",
+      "id": "safety.Domain.Expense.decide_iff_rules",
       "status": "proved",
-      "decl": "DomainC.Machine.step_iff_transition",
-      "statement": "∀ (M : DomainC.Machine) (s : M.State) (c : M.Command) (s' : M.State), Iff (Eq (M.step s c) (Except.ok s')) (M.Transition s c s')",
-      "axioms": []
+      "decl": "Domain.Expense.decide_iff_rules",
+      "statement": "∀ (s : Domain.Expense.State) (c : Domain.Expense.Command) (t : Domain.Expense.State) (evs : List Domain.Expense.Event), Iff (Eq (Domain.Expense.system.decide s c) (Except.ok { fst := t, snd := evs })) (Domain.Expense.system.RelE s c t evs)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
     },
     {
-      "id": "model.determinism",
+      "id": "safety.Domain.Expense.machine_step_eq",
+      "status": "proved",
+      "decl": "Domain.Expense.machine_step_eq",
+      "statement": "∀ (s : Domain.Expense.State) (c : Domain.Expense.Command), Eq (Domain.Expense.machine.step s c) (Domain.Expense.system.step s c)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.determinism",
       "status": "proved",
       "decl": "DomainC.Machine.transition_deterministic",
       "statement": "∀ (M : DomainC.Machine) {s : M.State} {c : M.Command} {s₁ s₂ : M.State}, M.Transition s c s₁ → M.Transition s c s₂ → Eq s₁ s₂",
       "axioms": []
     },
     {
-      "id": "model.table_sound",
+      "id": "generic.table_sound",
       "status": "proved",
       "decl": "DomainC.Machine.table_sound",
       "statement": "∀ (M : DomainC.Machine) (r : M.Row), List.instMembership.mem M.table r → Eq r.result (M.step r.src r.cmd)",
@@ -127,7 +123,7 @@
       ]
     },
     {
-      "id": "model.table_complete",
+      "id": "generic.table_complete",
       "status": "proved",
       "decl": "DomainC.Machine.table_complete",
       "statement": "∀ (M : DomainC.Machine) (s : M.State) (c : M.Command), List.instMembership.mem M.table { src := s, cmd := c, result := M.step s c }",
