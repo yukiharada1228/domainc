@@ -21,6 +21,7 @@
             "outDir": { "type": "string", "description": "Absolute staging directory created by the CLI (generate only)" },
             "graphErrors": { "type": "boolean" },
             "maxStates": { "type": "integer", "minimum": 1 },
+            "backend": { "enum": ["default", "verified"] },
             "decl": { "type": "string" },
             "arg": {}
           }

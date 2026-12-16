@@ -479,32 +479,34 @@ func TestIRBackendCoverage(t *testing.T) {
 	if err := json.Unmarshal(b, &cases); err != nil {
 		t.Fatal(err)
 	}
-	out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "ir_harness.mjs"), filepath.Join(ws, "js", "cover.js"), filepath.Join(ws, "gen", "cases.json"))
-	var js []map[string]any
-	if err := json.Unmarshal(out, &js); err != nil {
-		t.Fatal(err)
-	}
-	if len(js) != len(cases) || len(cases) < 20 {
-		t.Fatalf("cases: %d js: %d", len(cases), len(js))
-	}
-	rejected := 0
-	for i, c := range cases {
-		_, wantRej := c.Expected["rejected"]
-		_, gotRej := js[i]["rejected"]
-		if wantRej != gotRej {
-			t.Errorf("case %d %s %s: lean rejected=%v js rejected=%v (%v)", i, c.Fn, c.Arg, wantRej, gotRej, js[i])
-			continue
+	for _, mod := range []string{"cover.js", "cover_verified.js"} {
+		out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "ir_harness.mjs"), filepath.Join(ws, "js", mod), filepath.Join(ws, "gen", "cases.json"))
+		var js []map[string]any
+		if err := json.Unmarshal(out, &js); err != nil {
+			t.Fatal(err)
 		}
-		if wantRej {
-			rejected++
-			continue
+		if len(js) != len(cases) || len(cases) < 20 {
+			t.Fatalf("cases: %d js: %d", len(cases), len(js))
 		}
-		if !reflect.DeepEqual(c.Expected["result"], js[i]["result"]) {
-			t.Errorf("case %d %s %s: lean=%v js=%v", i, c.Fn, c.Arg, c.Expected["result"], js[i]["result"])
+		rejected := 0
+		for i, c := range cases {
+			_, wantRej := c.Expected["rejected"]
+			_, gotRej := js[i]["rejected"]
+			if wantRej != gotRej {
+				t.Errorf("case %d %s %s: lean rejected=%v js rejected=%v (%v)", i, c.Fn, c.Arg, wantRej, gotRej, js[i])
+				continue
+			}
+			if wantRej {
+				rejected++
+				continue
+			}
+			if !reflect.DeepEqual(c.Expected["result"], js[i]["result"]) {
+				t.Errorf("case %d %s %s: lean=%v js=%v", i, c.Fn, c.Arg, c.Expected["result"], js[i]["result"])
+			}
 		}
-	}
-	if rejected != 5 {
-		t.Errorf("expected 5 rejected malformed inputs, got %d", rejected)
+		if rejected != 5 {
+			t.Errorf("%s: expected 5 rejected malformed inputs, got %d", mod, rejected)
+		}
 	}
 }
 
@@ -883,5 +885,46 @@ func TestTestgenMachineWithLogic(t *testing.T) {
 		if res.Total == 0 || len(res.Failures) != 0 {
 			t.Errorf("%s: %s", pair[1], out)
 		}
+	}
+}
+
+// D16: the verified backend (compile_correct) on Account: strict TS, Lean
+// fixtures, manifest backend=verified (emission not verified).
+func TestVerifiedBackendAccount(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Account", "--backend", "verified", "--out", "gen"}); code != 0 {
+		t.Fatalf("generate: %d\n%s%s", code, o.String(), e.String())
+	}
+	var m struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	b, _ := os.ReadFile(filepath.Join(ws, "gen", "domainc-manifest.json"))
+	json.Unmarshal(b, &m)
+	if m.Verification.Backend != "verified" || m.Verification.Emission != "not_verified" || m.Verification.IR != "not_verified" {
+		t.Errorf("manifest verification = %+v", m.Verification)
+	}
+	if code := a.Run(context.Background(), []string{"testgen", "--entry", "Domain.Account"}); code != 0 {
+		t.Fatal("testgen")
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "gen"}, "include": ["gen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "fixture_runner.mjs"),
+		filepath.Join(ws, "js", "account.js"), filepath.Join(ws, "fixtures", "account.fixtures.json"))
+	if !strings.Contains(string(out), `"failures":[]`) {
+		t.Errorf("fixtures: %s", out)
+	}
+	// machines are outside the proof: the verified backend refuses them
+	o.Reset()
+	e.Reset()
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Order", "--backend", "verified", "--out", "g2"}); code != protocol.ExitUnsupported {
+		t.Errorf("Order with verified backend: exit %d", code)
 	}
 }

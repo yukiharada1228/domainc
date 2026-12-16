@@ -4,8 +4,8 @@
 |---|---|---|
 | `model` | `verified` | 登録 Spec の必須義務がカーネルで検査され、公理監査（ADR-0005）を通過した |
 | `ir` | `not_verified` | IR は未導入（P2） |
-| `backend` | `not_verified` | TS エミッタの意味保存は未証明（P6） |
-| `emission` | `not_verified` | 出力テキストとの対応は未証明（P6） |
+| `backend` | `not_verified`（既定）/ `verified`（`--backend verified`、IR のみ） | 検証済みバックエンドは `DomainC.Verified.compile_correct` で IR→JExpr の意味保存を証明済み（ADR-0023） |
+| `emission` | `not_verified` | JExpr→TS テキストの印字器と、実際の JS エンジンとの対応は未証明（P6 #27） |
 
 > 注: Order と Expense の不変条件は `True` で自明なため、`model.initial_invariant`/`model.preserves_invariant` は義務に数えず、情報診断 `I_TRIVIAL_INVARIANT` を出す（P3 独立レビュー）。`generic.*` は全機械について証明したライブラリ定理。
 
