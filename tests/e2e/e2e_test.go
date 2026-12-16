@@ -1057,9 +1057,12 @@ fn main() {
 		run(t, rs, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
 		check("rust", run(t, rs, "./h"))
 	}
-	// pure IR logic is refused for these targets (explicit, tracked)
-	if code, log := runCLI(t, "", "generate", "--entry", "Domain.Account", "--target", "rust", "--out", "x"); code != protocol.ExitUnsupported {
-		t.Errorf("Account rust: %d\n%s", code, log)
+	// pure IR logic is supported for Go/Rust since #67; an entry with both a
+	// machine and IR logic is refused for these targets (types would clash)
+	for _, tgt := range []string{"go", "rust"} {
+		if code, log := runCLI(t, "domainc-worker-test", "generate", "--entry", "Test.MachineWithLogic", "--target", tgt, "--out", "x"); code != protocol.ExitUnsupported {
+			t.Errorf("machine+IR %s: %d\n%s", tgt, code, log)
+		}
 	}
 }
 
@@ -1350,4 +1353,59 @@ func TestGoIRBackend(t *testing.T) {
 	if !strings.Contains(out, `"failures":0`) || !strings.Contains(out, `"rejected":6`) {
 		t.Errorf("go coverage: %s", out)
 	}
+}
+
+const rustFixtureHarness = `#[path = "%s"]
+mod m;
+fn main() {
+    let path = std::env::args().nth(1).unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    let fx = m::Json::parse(&text).unwrap();
+    let cases = match &fx { m::Json::Arr(xs) => xs.clone(), _ => match fx.get("cases") { Some(m::Json::Arr(xs)) => xs.clone(), _ => panic!("bad fixtures") } };
+    let (mut fails, mut rejected) = (0, 0);
+    for c in &cases {
+        let fname = match c.get("fn") { Some(m::Json::Str(s)) => s.clone(), _ => panic!("fn") };
+        let arg = c.get("arg").unwrap();
+        let exp = c.get("expected").unwrap();
+        let got = m::call_entry(&fname, arg).expect("unknown entry");
+        let want = match exp.get("result") { Some(r) if exp.exact(&["result"]) => Some(r.clone()), _ => if exp.get("rejected").is_some() { None } else { Some(exp.clone()) } };
+        match (got, want) {
+            (Err(_), None) => rejected += 1,
+            (Ok(g), Some(w)) if g.same(&w) => {}
+            (g, w) => { fails += 1; eprintln!("mismatch {} {} got {:?} want {:?}", fname, arg.dump(), g.map(|x| x.dump()), w.map(|x| x.dump())); }
+        }
+    }
+    println!("{{\"total\":{},\"failures\":{},\"rejected\":{}}}", cases.len(), fails, rejected);
+}
+`
+
+// #67: Rust backend for pure IR logic (bundled BigInt/JSON, std only).
+func TestRustIRBackend(t *testing.T) {
+	root := repoRoot(t)
+	check := func(dir, mod, fixtures string, wantRejected int) {
+		os.WriteFile(filepath.Join(dir, "main.rs"), []byte(strings.Replace(rustFixtureHarness, "%s", mod, 1)), 0o644)
+		run(t, dir, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
+		out := string(run(t, dir, "./h", fixtures))
+		if !strings.Contains(out, `"failures":0`) || strings.Contains(out, `"total":0,`) ||
+			(wantRejected >= 0 && !strings.Contains(out, fmt.Sprintf(`"rejected":%d`, wantRejected))) {
+			t.Errorf("%s: %s", mod, out)
+		}
+	}
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}} {
+		ws := t.TempDir()
+		t.Chdir(ws)
+		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+		var o, e bytes.Buffer
+		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+		if code := a.Run(context.Background(), []string{"generate", "--entry", en.entry, "--target", "rust", "--out", "gen"}); code != 0 {
+			t.Fatalf("%s: %d\n%s%s", en.entry, code, o.String(), e.String())
+		}
+		if code := a.Run(context.Background(), []string{"testgen", "--entry", en.entry}); code != 0 {
+			t.Fatalf("testgen %s", en.entry)
+		}
+		check(ws, "gen/"+en.stem+".rs", filepath.Join(ws, "fixtures", en.stem+".fixtures.json"), 0)
+	}
+	ws := t.TempDir()
+	run(t, ws, filepath.Join(root, "compiler", ".lake", "build", "bin", "irts-selftest"), filepath.Join(ws, "gen"))
+	check(filepath.Join(ws, "gen"), "cover.rs", filepath.Join(ws, "gen", "cases.json"), 6)
 }
