@@ -1,0 +1,8 @@
+{
+  "name": "domainc-ts-tests",
+  "private": true,
+  "description": "Test-only toolchain for checking generated TypeScript. Generated code itself has no dependencies.",
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

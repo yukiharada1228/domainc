@@ -1,0 +1,35 @@
+name = "domainc"
+version = "0.1.0"
+defaultTargets = ["domainc-worker"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "DomainC"
+
+[[lean_lib]]
+name = "Order"
+srcDir = "../examples/order"
+
+[[lean_lib]]
+name = "Registry"
+
+[[lean_lib]]
+name = "Tests"
+globs = ["Tests.+"]
+
+[[lean_exe]]
+name = "domainc-worker"
+root = "Main"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "audit-selftest"
+root = "Tests.AuditMain"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "domainc-worker-test"
+root = "Tests.WorkerMain"
+supportInterpreter = true

@@ -1,0 +1,267 @@
+// Package project validates worker artifacts and publishes them into the
+// output directory without escaping it, following symlinks, or overwriting
+// hand-written files.
+package project
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/yukiharada1228/domainc/internal/protocol"
+)
+
+// ManifestName is the file recording what domainc generated in an output dir.
+const ManifestName = "domainc-manifest.json"
+
+var ErrPath = errors.New("unsafe path")
+
+// ValidateArtifactName accepts only a flat file name (no directories), so a
+// symlinked subdirectory inside the output dir can never be traversed.
+func ValidateArtifactName(p string) error {
+	if err := ValidateRelPath(p); err != nil {
+		return err
+	}
+	if strings.Contains(p, "/") || strings.HasPrefix(p, ".") {
+		return fmt.Errorf("%w: artifact %q must be a flat, non-hidden file name", ErrPath, p)
+	}
+	return nil
+}
+
+// ValidateRelPath accepts only clean, relative, slash-separated paths that
+// stay inside the base directory.
+func ValidateRelPath(p string) error {
+	if p == "" || filepath.IsAbs(p) || strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
+		return fmt.Errorf("%w: %q must be a relative path", ErrPath, p)
+	}
+	if filepath.ToSlash(filepath.Clean(p)) != p {
+		return fmt.Errorf("%w: %q is not clean", ErrPath, p)
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." || seg == "." || seg == "" {
+			return fmt.Errorf("%w: %q contains a forbidden segment", ErrPath, p)
+		}
+	}
+	if p == ManifestName {
+		return fmt.Errorf("%w: %q is reserved", ErrPath, p)
+	}
+	return nil
+}
+
+// ValidateOutDir checks a user-supplied output directory: relative, no `..`,
+// and no symlink in any existing component (relative to base).
+func ValidateOutDir(base, out string) (string, error) {
+	if err := ValidateRelPath(filepath.ToSlash(out)); err != nil {
+		return "", err
+	}
+	cur := base
+	for _, seg := range strings.Split(filepath.ToSlash(out), "/") {
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return "", fmt.Errorf("%w: %q is a symlink", ErrPath, cur)
+		}
+		if !fi.IsDir() {
+			return "", fmt.Errorf("%w: %q is not a directory", ErrPath, cur)
+		}
+	}
+	return filepath.Join(base, out), nil
+}
+
+func sha256File(p string) (string, error) {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:]), nil
+}
+
+// InspectStaging verifies that staging contains exactly the listed artifacts as
+// regular files (no symlinks, no extras) and returns them with sha256 filled.
+func InspectStaging(staging string, arts []protocol.Artifact) ([]protocol.Artifact, error) {
+	want := map[string]bool{}
+	for _, a := range arts {
+		if err := ValidateArtifactName(a.Path); err != nil {
+			return nil, err
+		}
+		if want[a.Path] {
+			return nil, fmt.Errorf("%w: duplicate artifact %q", ErrPath, a.Path)
+		}
+		want[a.Path] = true
+	}
+	seen := map[string]bool{}
+	err := filepath.WalkDir(staging, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == staging {
+			return nil
+		}
+		rel, _ := filepath.Rel(staging, p)
+		rel = filepath.ToSlash(rel)
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: worker produced symlink %q", ErrPath, rel)
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%w: %q is not a regular file", ErrPath, rel)
+		}
+		if !want[rel] {
+			return fmt.Errorf("%w: unexpected file %q in worker output", ErrPath, rel)
+		}
+		seen[rel] = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]protocol.Artifact, 0, len(arts))
+	for _, a := range arts {
+		if !seen[a.Path] {
+			return nil, fmt.Errorf("%w: artifact %q missing from worker output", ErrPath, a.Path)
+		}
+		sum, err := sha256File(filepath.Join(staging, a.Path))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, protocol.Artifact{Path: a.Path, SHA256: sum})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
+}
+
+// Manifest is written next to generated files. It contains no time stamps or
+// absolute paths, so identical inputs give identical bytes.
+type Manifest struct {
+	SchemaVersion   int                   `json:"schemaVersion"`
+	Entry           string                `json:"entry"`
+	Target          string                `json:"target"`
+	ProtocolVersion int                   `json:"protocolVersion"`
+	Verification    protocol.Verification `json:"verification"`
+	Obligations     []protocol.Obligation `json:"obligations"`
+	Artifacts       []protocol.Artifact   `json:"artifacts"`
+}
+
+func readManifest(outDir string) (*Manifest, error) {
+	b, err := os.ReadFile(filepath.Join(outDir, ManifestName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m Manifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("existing %s is invalid: %w", ManifestName, err)
+	}
+	return &m, nil
+}
+
+// ErrWouldOverwrite is returned when publishing would replace a file that
+// domainc did not generate (not listed in the existing manifest).
+var ErrWouldOverwrite = errors.New("refusing to overwrite a file not generated by domainc")
+
+// Publish moves verified artifacts from staging into outDir. All checks are
+// done before anything in outDir is touched.
+func Publish(staging, outDir string, m Manifest) error {
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	prev, err := readManifest(outDir)
+	if err != nil {
+		return err
+	}
+	owned := map[string]bool{}
+	if prev != nil {
+		for _, a := range prev.Artifacts {
+			owned[a.Path] = true
+		}
+	}
+	for _, a := range m.Artifacts {
+		dst := filepath.Join(outDir, a.Path)
+		fi, err := os.Lstat(dst)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return fmt.Errorf("%w: %s is not a regular file", ErrPath, dst)
+		}
+		if !owned[a.Path] {
+			return fmt.Errorf("%w: %s", ErrWouldOverwrite, dst)
+		}
+	}
+	mb, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	mb = append(mb, '\n')
+	if err := os.WriteFile(filepath.Join(staging, ManifestName), mb, 0o644); err != nil {
+		return err
+	}
+	// Swap files in with rollback: existing owned files are moved into the
+	// staging backup dir first; on any failure everything is restored, so a
+	// failed publish leaves the previous outputs and manifest intact.
+	backup := filepath.Join(staging, ".backup")
+	if err := os.Mkdir(backup, 0o755); err != nil {
+		return err
+	}
+	names := []string{}
+	for _, a := range m.Artifacts {
+		names = append(names, a.Path)
+	}
+	names = append(names, ManifestName)
+	type moved struct {
+		name   string
+		hadOld bool
+	}
+	var done []moved
+	rollback := func() {
+		for i := len(done) - 1; i >= 0; i-- {
+			d := done[i]
+			dst := filepath.Join(outDir, d.name)
+			_ = os.Remove(dst)
+			if d.hadOld {
+				_ = os.Rename(filepath.Join(backup, d.name), dst)
+			}
+		}
+	}
+	for _, n := range names {
+		dst := filepath.Join(outDir, n)
+		hadOld := false
+		if _, err := os.Lstat(dst); err == nil {
+			if err := os.Rename(dst, filepath.Join(backup, n)); err != nil {
+				rollback()
+				return err
+			}
+			hadOld = true
+		}
+		done = append(done, moved{n, hadOld})
+		if err := publishRename(filepath.Join(staging, n), dst); err != nil {
+			rollback()
+			return err
+		}
+	}
+	return nil
+}
+
+// publishRename is a variable so tests can inject failures.
+var publishRename = os.Rename
