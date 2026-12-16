@@ -41,4 +41,11 @@ go test -tags e2e -count=1 ./tests/e2e
 echo "== README quickstart (clean demo dir)"
 scripts/readme-smoke.sh | tail -1
 
+echo "== licenses"
+scripts/license-check.sh
+
+echo "== package + install smoke (relocated install, no repo paths)"
+archive="$(scripts/package.sh | tail -1)"
+scripts/install-smoke.sh "$archive" | tail -1
+
 echo "ALL CHECKS PASSED"

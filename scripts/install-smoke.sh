@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Installs a package archive into a fresh directory and runs the CLI from
+# there (no repository paths), from doctor to generation and fixtures.
+set -euo pipefail
+archive="$1"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+(cd "$(dirname "$archive")" && shasum -a 256 -c "$(basename "$archive").sha256")
+tar -xzf "$archive" -C "$tmp"
+inst="$(echo "$tmp"/domainc-*)"
+unset DOMAINC_COMPILER_DIR DOMAINC_WORKER_NAME
+mkdir "$tmp/project" && cd "$tmp/project"
+"$inst/bin/domainc" init --entry Domain.Account --compiler-dir "$inst/compiler"
+"$inst/bin/domainc" doctor
+"$inst/bin/domainc" check
+"$inst/bin/domainc" verify
+"$inst/bin/domainc" generate --out generated
+"$inst/bin/domainc" testgen
+for e in Domain.Order Domain.Expense Domain.OrderES; do
+  "$inst/bin/domainc" check --entry "$e" >/dev/null
+  "$inst/bin/domainc" generate --entry "$e" --out "gen-${e#Domain.}" >/dev/null
+done
+"$inst/bin/domainc" explore --entry Domain.Expense >/dev/null
+printf '{"extends": "%s/tests/ts/tsconfig.json", "compilerOptions": {"outDir": "js", "rootDir": "generated"}, "include": ["generated/*.ts"]}' "$root" > tsconfig.json
+"$root/tests/ts/node_modules/.bin/tsc" -p tsconfig.json
+out="$(node "$root/tests/differential/fixture_runner.mjs" js/account.js fixtures/account.fixtures.json)"
+echo "$out" | grep -q '"failures":\[\]' || { echo "fixtures failed: $out"; exit 1; }
+grep -q '"model": "verified"' generated/domainc-manifest.json
+echo "INSTALL SMOKE OK ($(basename "$archive"))"
