@@ -8,7 +8,7 @@
 | [0004](0004-ir-staging.md) | 型付きIRの段階導入（P1は有限列挙） | Accepted |
 | [0005](0005-proof-trust-boundary.md) | 証明の信頼境界と公理許可リスト | Accepted |
 | [0006](0006-numeric-representation.md) | 数値表現 | Accepted（P2で実装） |
-| [0007](0007-distribution.md) | 配布方式（暫定） | Proposed |
+| [0007](0007-distribution.md) | 配布方式 | 一部Accepted（署名・チャネルはProposed） |
 | [0008](0008-protocol-v1.md) | Worker protocol v1 と終了コード | Accepted |
 | [0009](0009-order-approved-cancel.md) | Order仕様の矛盾解消（approved→cancel） | Accepted（所有者確認待ち） |
 | [0010](0010-toolchain-pins.md) | ツールチェーンの固定 | Accepted |
