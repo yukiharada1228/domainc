@@ -37,3 +37,8 @@ supportInterpreter = true
 [[lean_lib]]
 name = "Account"
 srcDir = "../examples/account"
+
+[[lean_exe]]
+name = "irts-selftest"
+root = "Tests.IRTSMain"
+supportInterpreter = true

@@ -1,0 +1,93 @@
+import DomainC.IR.Value
+import DomainC.Backend.IRTypeScript
+/-! Coverage self-test for the IR → TypeScript backend (all IR constructs).
+Usage: irts-selftest <outDir>
+Writes `cover.ts` and `cases.json` (fn, arg, expected result from the Lean IR
+evaluator). The e2e test compiles the TS, runs it under node and compares.
+Also checks that colliding names are rejected; exit 1 on any failure. -/
+open Lean DomainC.IR DomainC.Backend
+
+def E : Ty := .enum "E" ["a", "b", "c"]
+def n (k : Nat) : UExpr := .litNat k
+
+def defs : List UDef := [
+  { id := "cover.optCase", param := .option .nat, result := .nat,
+    body := .caseOption (.var 0) (n 0) (.bin "nat.add" (.var 0) (n 1)) },
+  { id := "cover.sumCase", param := .sum .nat .int, result := .int,
+    body := .caseSum (.var 0) (.un "nat.toInt" (.var 0)) (.un "int.neg" (.var 0)) },
+  { id := "cover.resCase", param := .result .bool .nat, result := .nat,
+    body := .caseResult (.var 0) (.ite (.var 0) (n 1) (n 2)) (.bin "nat.mul" (.var 0) (.var 0)) },
+  { id := "cover.build", param := .nat, result := .prod (.option .nat) (.prod (.sum .nat .int) (.result .unit .bool)),
+    body := .pair (.ite (.bin "nat.lt" (.var 0) (n 3)) (.none .nat) (.some (.bin "nat.sub" (.var 0) (n 3))))
+      (.pair (.ite (.bin "nat.eq" (.var 0) (n 0)) (.inr .nat (.litInt (-1))) (.inl .int (.var 0)))
+        (.ite (.bin "nat.le" (.var 0) (n 5)) (.ok .unit (.litBool true)) (.err .bool .unit))) },
+  { id := "cover.enumOps", param := .prod E .bool, result := .prod .bool .bool,
+    body := .pair (.enumEq (.fst (.var 0)) (.enumLit E 1))
+      (.bin "bool.eq" (.snd (.var 0)) (.un "bool.not" (.bin "bool.or" (.litBool false) (.bin "bool.and" (.snd (.var 0)) (.litBool true))))) },
+  { id := "cover.intOps", param := .prod .int .int, result := .prod .int (.prod .bool .bool),
+    body := .let_ (.bin "int.mul" (.fst (.var 0)) (.snd (.var 0)))
+      (.pair (.bin "int.sub" (.bin "int.add" (.var 0) (.litInt 7)) (.fst (.var 1)))
+        (.pair (.bin "int.lt" (.var 0) (.litInt 0)) (.bin "int.le" (.snd (.var 1)) (.var 0)))) },
+  { id := "cover.calls", param := .nat, result := .nat,
+    body := .call "cover.helper" .nat (.bin "nat.mul" (.var 0) (n 2))
+      (.call "cover.helper" .nat (.bin "nat.mul" (.var 0) (n 2)) (.var 0)) },
+  { id := "cover.unitId", param := .unit, result := .unit, body := .var 0 } ]
+
+def args : List (String × Json) :=
+  let nat (k : Nat) := Json.mkObj [("$nat", toString k)]
+  let int (k : Int) := Json.mkObj [("$int", toString k)]
+  let tag (t : String) (v : Option (String × Json)) := Json.mkObj ([("_tag", Json.str t)] ++ v.toList)
+  [ ("cover.optCase", tag "None" none), ("cover.optCase", tag "Some" (some ("value", nat 41))),
+    ("cover.sumCase", tag "Inl" (some ("value", nat 5))), ("cover.sumCase", tag "Inr" (some ("value", int (-9)))),
+    ("cover.resCase", tag "Ok" (some ("value", nat 12))), ("cover.resCase", tag "Error" (some ("error", true))),
+    ("cover.resCase", tag "Error" (some ("error", false))),
+    ("cover.build", nat 0), ("cover.build", nat 4), ("cover.build", nat 9),
+    ("cover.enumOps", Json.arr #["b", true]), ("cover.enumOps", Json.arr #["c", false]),
+    ("cover.intOps", Json.arr #[int (-3), int 4]), ("cover.intOps", Json.arr #[int 9007199254740993, int (-2)]),
+    ("cover.calls", nat 3), ("cover.unitId", Json.null),
+    -- malformed: must be rejected identically on both sides
+    ("cover.optCase", Json.mkObj [("_tag", "None"), ("value", nat 1)]),
+    ("cover.sumCase", tag "Inl" (some ("value", int 5))),
+    ("cover.enumOps", Json.arr #["d", true]),
+    ("cover.build", Json.mkObj [("$nat", "7"), ("extra", 1)]) ]
+
+def main (argv : List String) : IO UInt32 := do
+  let some out := argv.head? | IO.eprintln "usage: irts-selftest <outDir>"; return 2
+  let mut ok := true
+  let mut checked : List Def := []
+  for d in defs do
+    match checkDef d with
+    | .ok c => checked := checked ++ [c]
+    | .error e => IO.eprintln s!"FAIL check {d.id}: {e}"; ok := false
+  let ts ← match IRTS.emitModule "cover" checked with
+    | .ok t => pure t
+    | .error e => IO.eprintln s!"FAIL emit: {e}"; return 1
+  IO.FS.createDirAll out
+  IO.FS.writeFile (System.FilePath.mk out / "cover.ts") ts
+  let mut cases := #[]
+  for (fn, a) in args do
+    let some d := checked.find? (·.id == fn) | IO.eprintln s!"FAIL no def {fn}"; return 1
+    let expected : Json := match d.evalJson a with
+      | .ok v => Json.mkObj [("result", v)]
+      | .error _ => Json.mkObj [("rejected", true)]
+    cases := cases.push (Json.mkObj [("fn", fn.map fun c => if c == '.' then '_' else c), ("arg", a), ("expected", expected)])
+  IO.FS.writeFile (System.FilePath.mk out / "cases.json") (Json.arr cases).compress
+  -- Negative: colliding / reserved names are rejected by the backend.
+  let mk (id : String) (b : UExpr) : Def := match checkDef { id, param := .nat, result := .nat, body := b } with
+    | .ok d => d | .error _ => { id, param := .nat, result := .nat, body := .var .here }
+  let collide := [mk "X.f_g" (.var 0), mk "X_f.g" (.bin "nat.add" (.var 0) (n 1))]
+  let callCollide := [mk "Y.main" (.bin "nat.add" (.call "f" .nat (.var 0) (.var 0)) (.call "f" .nat (.bin "nat.add" (.var 0) (n 1)) (.var 0)))]
+  for (label, ds) in [("entry collision", collide), ("call collision", callCollide),
+                      ("prelude name", [mk "natSub" (.var 0)]), ("generated name", [mk "v0" (.var 0)]),
+                      ("generated codec", [mk "dec3" (.var 0)]), ("param name", [mk "arg" (.var 0)])] do
+    match IRTS.emitModule "neg" ds with
+    | .ok _ => IO.eprintln s!"FAIL {label}: accepted"; ok := false
+    | .error e => IO.println s!"PASS {label}: {e}"
+  -- Malformed IR is rejected by the checker.
+  for (label, d) in [("duplicate ctors", ({ id := "z.dup", param := .enum "D" ["a", "a"], result := .unit, body := .unit } : UDef)),
+                     ("empty id segment", { id := "A..b", param := .unit, result := .unit, body := .unit }),
+                     ("trailing dot", { id := "A.", param := .unit, result := .unit, body := .unit })] do
+    match checkDef d with
+    | .ok _ => IO.eprintln s!"FAIL {label}: accepted"; ok := false
+    | .error e => IO.println s!"PASS {label}: {e}"
+  return if ok then 0 else 1

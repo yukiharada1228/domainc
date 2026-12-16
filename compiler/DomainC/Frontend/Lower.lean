@@ -78,6 +78,7 @@ def enumCtors? (n : Name) : MetaM (Option (List Name)) := do
 def structFields? (n : Name) : MetaM (Option (Name × List (Name × Expr))) := do
   let env ← getEnv
   unless isStructure env n do return none
+  if isClass env n then return none
   let some (.inductInfo iv) := env.find? n | return none
   if iv.numParams != 0 || !iv.levelParams.isEmpty || iv.isRec then return none
   let ctor := getStructureCtor env n

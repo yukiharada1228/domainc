@@ -31,17 +31,28 @@ export function natMul(a: Nat, b: Nat): Nat {
 }
 const DECIMAL = /^(0|-?[1-9][0-9]*)$/;
 export function decodeInt(j: unknown): Result<bigint, string> {
+  if (!exactKeys(j, ["$int"])) return err("expected {\"$int\": decimal string}");
   const s = field(j, "$int");
   return typeof s === "string" && DECIMAL.test(s) ? ok(BigInt(s)) : err("expected {\"$int\": decimal string}");
 }
 export function decodeNat(j: unknown): Result<Nat, string> {
+  if (!exactKeys(j, ["$nat"])) return err("expected {\"$nat\": decimal string}");
   const s = field(j, "$nat");
   if (typeof s !== "string" || !DECIMAL.test(s)) return err("expected {\"$nat\": decimal string}");
   const n = toNat(BigInt(s));
   return n._tag === "Ok" ? n : err("negative Nat");
 }
+export function hasOwn(j: unknown, k: string): boolean {
+  return typeof j === "object" && j !== null && !Array.isArray(j) && Object.prototype.hasOwnProperty.call(j, k);
+}
 export function field(j: unknown, k: string): unknown {
-  return typeof j === "object" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>)[k] : undefined;
+  return hasOwn(j, k) ? (j as Record<string, unknown>)[k] : undefined;
+}
+/** True iff `j` is a plain object whose own keys are exactly `keys`. */
+export function exactKeys(j: unknown, keys: ReadonlyArray<string>): boolean {
+  if (typeof j !== "object" || j === null || Array.isArray(j)) return false;
+  const own = Object.keys(j);
+  return own.length === keys.length && keys.every((k) => hasOwn(j, k));
 }
 export function tagOf(j: unknown): unknown {
   return field(j, "_tag");
@@ -127,8 +138,8 @@ export function enc5(v: "insufficientFunds" | "frozen"): unknown {
 
 export function dec4(j: unknown): Result<Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">, string> {
   const t = tagOf(j);
-  if (t === "Ok") { const x = dec2(field(j, "value")); return x._tag === "Ok" ? ok({ _tag: "Ok", value: x.value }) : x; }
-  if (t === "Error") { const x = dec5(field(j, "error")); return x._tag === "Ok" ? ok({ _tag: "Error", error: x.value }) : x; }
+  if (t === "Ok" && exactKeys(j, ["_tag", "value"])) { const x = dec2(field(j, "value")); return x._tag === "Ok" ? ok({ _tag: "Ok", value: x.value }) : x; }
+  if (t === "Error" && exactKeys(j, ["_tag", "error"])) { const x = dec5(field(j, "error")); return x._tag === "Ok" ? ok({ _tag: "Error", error: x.value }) : x; }
   return err("bad result");
 }
 export function enc4(v: Result<readonly [Nat, boolean], "insufficientFunds" | "frozen">): unknown {
