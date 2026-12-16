@@ -1,0 +1,19 @@
+# ADR-0024: lowering の翻訳検証と合成（P6 / D17）
+
+- 状態: Accepted / 日付: 2026-12-17
+
+## 文脈
+Lean の定義から IR への lowering（ADR-0013）は MetaM のプログラムで、一般的な正しさの証明は、Lean の式の意味論をモデル化する必要があり現実的でない。
+
+## 決定（翻訳検証）
+- `generate --backend verified` は、lowering した**各定義について**次の定理を Lean のソースとして生成し、worker 内でエラボレートしてカーネルに検査させる（`DomainC/Verified/Validate.lean`）。
+  - `tv_i : ∀ x₁…xₙ, irᵢ.eval (.cons (ToIR.conv (x₁,…,xₙ)) .nil) = ToIR.conv (f x₁ … xₙ)`
+    - `irᵢ` は lowering 結果の**型付き** IR 項。`ToIR` は Lean の値から IR の値への表現で、基本型・直積・和・Option・Except は `DomainC/Verified/ToIR.lean`、エントリの Enum と構造体のインスタンスと simp 補題は生成する。
+  - `e2e_i : ∀ x…, evalJ (encEnv (.cons (ToIR.conv x) .nil)) (compile irᵢ) = some (encode _ (ToIR.conv (f x)))`（`tv_i` と `compile_correct` の**合成**）
+- 証明はすべての定義に共通の 1 つのタクティック（simp・split・simp_all・omega）。**1 つでも失敗すれば `ir=not_verified`** のまま（警告 `W_IR_NOT_VALIDATED`）とし、何も仮定しない。成功時は義務 `ir.translation_validation` を記録し、全定理を公理監査する。
+- `tv-selftest`: 本物の lowering は検証に通り、意図的に誤った lowering（withdraw の本体を同じ型の deposit の本体に差し替え）は拒否されることを、check.sh・CI で検査する。
+
+## 範囲と限界
+- これは**定義ごとの検証**で、lowering アルゴリズムの一般的な正しさの証明ではない。新しいエントリでは、タクティックが証明できない場合に `not_verified` になる（偽の verified にはならない）。
+- **emission**（JExpr→TS テキストの印字器、プレリュード、コーデック）と、実際の JS エンジンとの対応は未検証。印字器とパーサの往復の検証は #65 で追跡する。
+- Account の実績: `model=verified ir=verified backend=verified emission=not_verified`。

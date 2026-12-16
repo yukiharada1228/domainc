@@ -25,3 +25,5 @@ import DomainC.TestGen
 import DomainC.Model.Derive
 import DomainC.Verified.Compile
 import DomainC.Verified.Print
+import DomainC.Verified.ToIR
+import DomainC.Verified.Validate

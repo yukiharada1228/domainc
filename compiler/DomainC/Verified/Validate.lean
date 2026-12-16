@@ -1,0 +1,138 @@
+import DomainC.IR.Json
+import DomainC.Frontend.Lower
+import DomainC.Verification.Elab
+import DomainC.Verification.Audit
+/-!
+# Translation validation of lowering (D17, `ir_verified`)
+
+The frontend's lowering is not proved correct in general. Instead, for every
+lowered definition we generate — and have the Lean kernel check — the theorem
+
+  `∀ x₁ … xₙ, irᵢ.eval (.cons (ToIR.conv (x₁, …, xₙ)) .nil) = ToIR.conv (f x₁ … xₙ)`
+
+where `irᵢ` is the lowered IR as a typed term and `ToIR.conv` the
+representation of Lean values as IR values (instances for the entry's enums
+and structures are generated alongside). The proof is one generic tactic; if
+it fails for any definition, `ir` stays `not_verified` (nothing is assumed).
+-/
+namespace DomainC.Verified
+open Lean DomainC.IR
+
+def lq (s : String) : String := "\"" ++ s ++ "\""
+
+partial def tySrc : Ty → String
+  | .bool => ".bool" | .unit => ".unit" | .nat => ".nat" | .int => ".int"
+  | .enum n cs => s!"(.enum {lq n} [{", ".intercalate (cs.map lq)}])"
+  | .prod a b => s!"(.prod {tySrc a} {tySrc b})"
+  | .sum a b => s!"(.sum {tySrc a} {tySrc b})"
+  | .option a => s!"(.option {tySrc a})"
+  | .result e a => s!"(.result {tySrc e} {tySrc a})"
+  | .named n fs t => s!"(.named {lq n} [{", ".intercalate (fs.map lq)}] {tySrc t})"
+
+def varSrc {Γ : Ctx} {τ : Ty} : Var Γ τ → String
+  | .here => ".here"
+  | .there x => s!"(.there {varSrc x})"
+
+def binSrc {a b c : Ty} (o : BinOp a b c) : String := "." ++ (reprStr o).drop ("DomainC.IR.BinOp.".length)
+def unSrc {a b : Ty} (o : UnOp a b) : String := "." ++ (reprStr o).drop ("DomainC.IR.UnOp.".length)
+
+/-- Typed IR expression as Lean source (elaborated against its type). -/
+partial def exprSrc {Γ : Ctx} {τ : Ty} : Expr Γ τ → String
+  | .var x => s!"(.var {varSrc x})"
+  | .litBool b => s!"(.litBool {b})"
+  | .litNat n => s!"(.litNat {n})"
+  | .litInt i => s!"(.litInt ({i}))"
+  | .unit => ".unit"
+  | .enumLit i => s!"(.enumLit ⟨{i.val}, by decide⟩)"
+  | .enumEq a b => s!"(.enumEq {exprSrc a} {exprSrc b})"
+  | .let_ e b => s!"(.let_ {exprSrc e} {exprSrc b})"
+  | .ite c t f => s!"(.ite {exprSrc c} {exprSrc t} {exprSrc f})"
+  | .bin o a b => s!"(.bin {binSrc o} {exprSrc a} {exprSrc b})"
+  | .un o a => s!"(.un {unSrc o} {exprSrc a})"
+  | .pair a b => s!"(.pair {exprSrc a} {exprSrc b})"
+  | .fst p => s!"(.fst {exprSrc p})"
+  | .snd p => s!"(.snd {exprSrc p})"
+  | .inl b x => s!"(.inl {tySrc b} {exprSrc x})"
+  | .inr a x => s!"(.inr {tySrc a} {exprSrc x})"
+  | .caseSum s l r => s!"(.caseSum {exprSrc s} {exprSrc l} {exprSrc r})"
+  | .none a => s!"(.none {tySrc a})"
+  | .some x => s!"(.some {exprSrc x})"
+  | .caseOption o n s => s!"(.caseOption {exprSrc o} {exprSrc n} {exprSrc s})"
+  | .ok e x => s!"(.ok {tySrc e} {exprSrc x})"
+  | .err a x => s!"(.err {tySrc a} {exprSrc x})"
+  | .caseResult r e a => s!"(.caseResult {exprSrc r} {exprSrc e} {exprSrc a})"
+  | @Expr.wrap _ n fs t x => s!"(.wrap (n := {lq n}) (fs := [{", ".intercalate (fs.map lq)}]) {exprSrc x})"
+  | .unwrap x => s!"(.unwrap {exprSrc x})"
+  | @Expr.call _ σ ρ name body arg =>
+    s!"(.call {lq name} ({exprSrc body} : DomainC.IR.Expr [{tySrc σ}] {tySrc ρ}) {exprSrc arg})"
+
+/-- User enums and records mentioned by a type (for generated instances). -/
+partial def userTypes : Ty → List Ty
+  | t@(.enum _ _) => [t]
+  | t@(.named _ _ inner) => t :: userTypes inner
+  | .prod a b | .sum a b | .result a b => userTypes a ++ userTypes b
+  | .option a => userTypes a
+  | _ => []
+
+def nestConv (xs : List String) : String :=
+  match xs with
+  | [] => "()"
+  | [x] => x
+  | _ => "(" ++ ", ".intercalate xs ++ ")"  -- Lean tuples are right-nested
+
+def instanceSrc (k : Nat) : Ty → String
+  | t@(.enum n cs) =>
+    let arms := (List.range cs.length).zip cs |>.map fun (i, c) => s!"    | @{n}.{c} => ⟨{i}, by decide⟩"
+    let lemmas := (List.range cs.length).zip cs |>.map fun (i, c) =>
+      s!"@[simp] theorem inst_{k}_c{i} : (DomainC.Verified.ToIR.conv @{n}.{c} : DomainC.IR.Ty.denote {tySrc t}) = ⟨{i}, by decide⟩ := rfl"
+    s!"instance inst_{k} : DomainC.Verified.ToIR @{n} {tySrc t} where\n  conv\n" ++ "\n".intercalate arms ++ "\n" ++ "\n".intercalate lemmas
+  | t@(.named n fs _) =>
+    let body := nestConv (fs.map fun f => s!"DomainC.Verified.ToIR.conv a.{f}")
+    s!"instance inst_{k} : DomainC.Verified.ToIR @{n} {tySrc t} where\n  conv a := {body}\n" ++
+    s!"@[simp] theorem inst_{k}_s (a : @{n}) : (DomainC.Verified.ToIR.conv a : DomainC.IR.Ty.denote {tySrc t}) = {body} := rfl"
+  | _ => ""
+
+/-- Generate the validation file for an entry. -/
+def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
+  let tys := (defs.flatMap fun d => userTypes d.param ++ userTypes d.result).eraseDups
+  let insts := (List.range tys.length).zip tys |>.map fun (k, t) => instanceSrc k t
+  let unfold := ", ".intercalate (sigs.map fun s => s.decl.toString)
+  let thms := (List.range defs.length).zip defs |>.filterMap fun (i, d) => do
+    let sig ← sigs.find? (·.id == d.id)
+    let xs := (List.range sig.params.length).map (s!"x{·}")
+    let binders := " ".intercalate ((xs.zip sig.params).map fun (x, t) => s!"({x} : {t})")
+    let arg := if xs.isEmpty then "()" else nestConv xs
+    let conv := if xs.isEmpty then "()" else s!"(DomainC.Verified.ToIR.conv {arg})"
+    let app := if xs.isEmpty then s!"@{sig.decl}" else s!"(@{sig.decl} {" ".intercalate xs})"
+    let quant := if xs.isEmpty then "" else s!"∀ {binders}, "
+    let part1 := s!"def ir_{i} : DomainC.IR.Expr [{tySrc d.param}] {tySrc d.result} :=\n  {exprSrc d.body}\n\n"
+    let part2 := s!"theorem tv_{i} : {quant}(ir_{i}).eval (.cons {conv} .nil) = DomainC.Verified.ToIR.conv {app} := by\n"
+    let part3 := s!"  intros\n  simp only [DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}, DomainC.Verified.conv_ite]\n"
+    let part4 := "  simp\n  try ((repeat' split) <;> simp_all <;> try omega)\n\n"
+    -- composition with the verified backend: Lean definition ↦ JExpr semantics
+    let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv (.cons {conv} .nil)) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"
+    let part6 := s!"  intros\n  rw [← tv_{i}]\n  exact DomainC.Verified.compile_correct _ _ (by decide)\n"
+    pure (part1 ++ part2 ++ part3 ++ part4 ++ part5 ++ part6)
+  s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option linter.unusedSimpArgs false\n\n" ++
+    "\n\n".intercalate insts ++ "\n\n" ++ "\n".intercalate thms
+
+/-- Elaborate the validation file; every `tv_i` must exist, be error-free and
+pass the axiom audit. Returns (all validated?, messages). -/
+def validateLowering (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) :
+    IO (Bool × List String) := do
+  let src := validationSource module defs sigs
+  let r ← Verification.elabString src "<ir-validation>" `DomainC.IRValidation
+  let mut msgs : List String := []
+  for m in r.messages do
+    if m.severity == .error then msgs := msgs ++ [(← m.toString).trimRight]
+  let mut ok := msgs.isEmpty
+  for i in List.range defs.length do
+    for pre in ["tv_", "e2e_"] do
+      let n := Name.mkSimple s!"{pre}{i}"
+      match Verification.auditConst r.env n with
+      | .ok _ => pure ()
+      | .missing => ok := false; msgs := msgs ++ [s!"{pre}{i} missing"]
+      | .rejected _ bad => ok := false; msgs := msgs ++ [s!"{pre}{i} uses {bad.toList}"]
+  return (ok, msgs)
+
+end DomainC.Verified

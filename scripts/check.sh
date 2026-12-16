@@ -11,7 +11,7 @@ go vet -tags e2e ./tests/e2e
 go test ./...
 
 echo "== lean build (worker, audit self-test, compile-time tests)"
-(cd compiler && lake build domainc-worker domainc-worker-test audit-selftest irts-selftest Tests.Backend Tests.IR Tests.Lower Tests.AccountSpec Tests.Explore Tests.Derive)
+(cd compiler && lake build domainc-worker domainc-worker-test audit-selftest irts-selftest tv-selftest Tests.Backend Tests.IR Tests.Lower Tests.AccountSpec Tests.Explore Tests.Derive)
 
 echo "== module boundaries (IR must not depend on frontend/backend/CLI protocol)"
 if grep -hE '^import ' compiler/DomainC/IR/*.lean | grep -vE '^import (DomainC\.IR\.|Lean\.Data\.Json$)'; then
@@ -20,6 +20,9 @@ fi
 
 echo "== proof audit self-test"
 compiler/.lake/build/bin/audit-selftest
+
+echo "== translation validation self-test (genuine lowering accepted, wrong lowering rejected)"
+compiler/.lake/build/bin/tv-selftest
 
 echo "== no sorry/admit/native_decide in trusted sources"
 if grep -rnE '\b(sorry|admit|native_decide)\b' --include='*.lean' compiler/DomainC compiler/Main.lean compiler/Registry.lean examples \

@@ -7,6 +7,7 @@ import DomainC.Model.Decider
 import DomainC.Explore.BFS
 import DomainC.TestGen
 import DomainC.Verified.Print
+import DomainC.Verified.Validate
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -139,6 +140,13 @@ def lowerEntryDefs (e : Entry) : IO (Except (Array Diagnostic) (List IR.Def)) :=
   | .error d =>
     let dg : Diagnostic := { code := "E_UNSUPPORTED_SYNTAX", message := d.render, file := d.module.map toString, line := d.line, column := d.column }
     return .error #[dg]
+
+/-- Lowering with the Lean signatures (for translation validation). -/
+def lowerEntryWithSigs (e : Entry) : IO (Except String (List IR.Def × List Frontend.LeanSig)) := do
+  let env ← Verification.loadEnv #[e.module]
+  let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
+  let (res, _, _) ← (Frontend.lowerDeclsWithSigs e.irDecls).toIO ctx { env }
+  return res.mapError (·.render)
 
 def lowerEntry (e : Entry) : IO (Except (Array Diagnostic) Json) := do
   return (← lowerEntryDefs e).map fun ds => IR.moduleToJson e.name (ds.map (·.erase))
@@ -361,8 +369,26 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     for (n, c) in files do IO.FS.writeFile (dir / n) c
     -- backend=verified only when every artifact came from the proved compile
     -- (DomainC.Verified.compile_correct); emission stays not_verified.
-    let ver := if backend == "verified" then { base.verification with backend := "verified" } else base.verification
-    return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV }
+    let mut ver := if backend == "verified" then { base.verification with backend := "verified" } else base.verification
+    let mut diagsV := diags
+    -- D17: translation validation of the lowering (kernel-checked per definition)
+    if backend == "verified" then
+      match ← lowerEntryWithSigs e with
+      | .error m =>
+        let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := m }
+        diagsV := diagsV.push dg
+      | .ok (defs, sigs) =>
+        let (ok, msgs) ← Verified.validateLowering e.module defs sigs
+        if ok then
+          ver := { ver with ir := "verified" }
+          let stmt := s!"for each of {defs.length} definitions: ∀ inputs, (lowered IR).eval (ToIR.conv inputs) = ToIR.conv (Lean definition inputs) [tv_i]; composed with compile_correct: evalJ (compile IR) = some (encode (ToIR.conv (Lean definition inputs))) [e2e_i]"
+          let o : Obligation := { id := "ir.translation_validation", status := "proved", decl := "DomainC.IRValidation.tv_*", statement := stmt, axioms := #[] }
+          obsV := obsV.push o
+        else
+          let msg := s!"translation validation of the lowering failed; ir stays not_verified: {msgs.take 3}"
+          let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := msg }
+          diagsV := diagsV.push dg
+    return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV, diagnostics := diagsV }
   | m => return errResp req.id .inputError "E_UNKNOWN_METHOD" s!"unknown method '{m}'"
 
 def main (entries : List Entry) : IO UInt32 := do
