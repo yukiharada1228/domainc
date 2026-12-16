@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/yukiharada1228/domainc/protocol/v1.schema.json",
+  "title": "domainc worker protocol v1",
+  "description": "Normative schema. One request per worker process on stdin; exactly one response JSON line on stdout; logs on stderr. Any other stdout content is a protocol error.",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "id", "method", "params"],
+      "properties": {
+        "version": { "const": 1 },
+        "id": { "type": "string", "minLength": 1 },
+        "method": { "enum": ["version", "check", "generate", "table"] },
+        "params": {
+          "type": "object",
+          "properties": {
+            "entry": { "type": "string", "description": "Registered entry point, e.g. Domain.Order" },
+            "target": { "enum": ["typescript"] },
+            "strict": { "type": "boolean", "description": "Only true is implemented in P1" },
+            "outDir": { "type": "string", "description": "Absolute staging directory created by the CLI (generate only)" },
+            "graphErrors": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "verificationValue": { "enum": ["verified", "not_verified"] },
+    "diagnostic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "severity", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "severity": { "enum": ["error", "warning", "info"] },
+        "message": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 0 },
+        "obligationId": { "type": "string" }
+      }
+    },
+    "obligation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "decl", "statement", "axioms"],
+      "properties": {
+        "id": { "type": "string" },
+        "status": { "enum": ["proved", "rejected", "missing"] },
+        "decl": { "type": "string", "description": "Lean constant whose axioms were audited" },
+        "statement": { "type": "string", "description": "Kernel-checked type of decl, pretty-printed by the worker (not free text)" },
+        "axioms": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$", "description": "Flat file name only (no directories, not hidden)" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Computed by the CLI; a worker response containing sha256 is a protocol error" }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "id", "status", "diagnostics", "verification", "obligations", "artifacts", "result"],
+      "properties": {
+        "version": { "const": 1 },
+        "id": { "type": "string" },
+        "status": { "enum": ["ok", "input_error", "proof_failed", "unsupported", "protocol_error", "inconclusive", "internal_error"] },
+        "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } },
+        "verification": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["model", "ir", "backend", "emission"],
+          "properties": {
+            "model": { "$ref": "#/$defs/verificationValue" },
+            "ir": { "$ref": "#/$defs/verificationValue" },
+            "backend": { "$ref": "#/$defs/verificationValue" },
+            "emission": { "$ref": "#/$defs/verificationValue" }
+          }
+        },
+        "obligations": { "type": "array", "items": { "$ref": "#/$defs/obligation" } },
+        "artifacts": { "type": "array", "items": { "$ref": "#/$defs/artifact" } },
+        "result": {}
+      },
+      "allOf": [
+        { "if": { "properties": { "status": { "not": { "const": "ok" } } } },
+          "then": { "properties": { "artifacts": { "maxItems": 0 }, "diagnostics": { "minItems": 1 } } } }
+      ]
+    }
+  },
+  "oneOf": [ { "$ref": "#/$defs/request" }, { "$ref": "#/$defs/response" } ]
+}
