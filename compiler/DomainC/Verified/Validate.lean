@@ -104,6 +104,23 @@ def instanceSrc (k : Nat) : Ty → String
     s!"@[simp] theorem inst_{k}_s (a : @{n}) : (DomainC.Verified.ToIR.conv a : DomainC.IR.Ty.denote {tySrc t}) = {body} := rfl"
   | _ => ""
 
+/-- Tactic text that splits a variable of record type into its fields and
+case-splits enum fields (so IR enum indices meet Lean constructors). -/
+def destructure (v : String) (t : Ty) (k : Nat) : String :=
+  match t with
+  | .named _ fs inner =>
+    match inner.components fs.length with
+    | some cs =>
+      let ys := (List.range cs.length).map fun j => s!"{v}_{k}_{j}"
+      let cases := (ys.zip cs).filterMap fun (y, c) => match c with
+        | .enum _ _ => some s!"cases {y}"
+        | _ => none
+      let obt := if ys.length == 1 then "" else s!"obtain ⟨{", ".intercalate ys}⟩ := {v}"
+      "; ".intercalate ((if obt == "" then [] else [obt]) ++ cases)
+    | none => ""
+  | .enum _ _ => s!"cases {v}"
+  | _ => ""
+
 /-- Generate the validation file for an entry. -/
 def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
   let found := (defs.flatMap fun d => userTypes d.param ++ userTypes d.result).eraseDups
@@ -123,8 +140,23 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     let quant := if xs.isEmpty then "" else s!"∀ {binders}, "
     let part1 := s!"def ir_{i} : DomainC.IR.Expr [{tySrc d.param}] {tySrc d.result} :=\n  {exprSrc d.body}\n\n"
     let part2 := s!"theorem tv_{i} : {quant}(ir_{i}).eval {envS} = DomainC.Verified.ToIR.conv {app} := by\n"
-    let part3 := s!"  intros\n  simp only [DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}, DomainC.Verified.conv_ite]\n  try simp only [List.foldl_map, List.map_id_fun, id_eq]\n"
-    let part4 := "  simp\n  try ((repeat' split) <;> simp_all <;> try omega)\n  try (apply DomainC.Verified.foldl_conv' <;> intros <;> simp [DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, {unfold}] <;> try ((repeat' split) <;> simp_all <;> try omega))\n\n"
+    let argTys : List Ty := match d.param.components xs.length with
+      | some cs => if xs.isEmpty then [] else cs
+      | none => []
+    let introS := if xs.isEmpty then "" else s!"  intro {" ".intercalate xs}\n"
+    let destr := ((xs.zip argTys).zip (List.range xs.length)).map (fun ((x, t), k) => destructure x t k) |>.filter (· ≠ "")
+    let destrS := if destr.isEmpty then "" else s!"  {"; ".intercalate destr}\n"
+    let simpS := s!"DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}"
+    let part3 := introS ++ destrS ++ s!"  all_goals (simp only [{simpS}, DomainC.Verified.conv_ite]; try simp only [List.foldl_map, List.map_id_fun, id_eq])\n"
+    -- folds over lists: element and accumulator split like the parameters
+    let elemTy := argTys.findSome? fun t => match t with | .list e => some e | _ => none
+    let foldStep := match elemTy with
+      | some et =>
+        let dd := "; ".intercalate ([destructure "fa" d.result 90, destructure "fe" et 91].filter (· ≠ ""))
+        let dd := if dd == "" then "skip" else dd
+        s!"  all_goals try (apply DomainC.Verified.foldl_conv' <;> first | (intro fa fe; {dd}; all_goals (simp [{simpS}] <;> try ((repeat' split) <;> simp_all <;> try omega))) | simp [{simpS}])\n"
+      | none => ""
+    let part4 := foldStep ++ "  all_goals try simp\n  all_goals try ((repeat' split) <;> simp_all <;> try omega)\n\n"
     -- composition with the verified backend: Lean definition ↦ JExpr semantics
     let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv {envS}) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"
     let part6 := s!"  intros\n  rw [← tv_{i}]\n  exact DomainC.Verified.compile_correct _ _ (by decide)\n"

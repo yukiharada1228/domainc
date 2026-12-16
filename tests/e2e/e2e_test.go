@@ -1184,6 +1184,15 @@ func TestBankEventSourcing(t *testing.T) {
 	if m.Verification.Model != "verified" {
 		t.Errorf("model: %+v", m.Verification)
 	}
+	var vm struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	vb, _ := os.ReadFile(filepath.Join(ws, "vgen", "domainc-manifest.json"))
+	json.Unmarshal(vb, &vm)
+	// #71: records with enum fields and folds over records are validated
+	if vm.Verification.IR != "verified" || vm.Verification.Backend != "verified" {
+		t.Errorf("Bank verified backend: %+v", vm.Verification)
+	}
 	tsDir := filepath.Join(root, "tests", "ts")
 	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
 		`, "compilerOptions": {"outDir": "js", "rootDir": "."}, "include": ["gen/*.ts", "vgen/*.ts"]}`
