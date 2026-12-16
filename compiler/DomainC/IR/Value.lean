@@ -34,11 +34,18 @@ def Ty.encode : (τ : Ty) → τ.denote → Json
   | .result _ a, .ok x => Json.mkObj [("_tag", "Ok"), ("value", a.encode x)]
   | .result e _, .error x => Json.mkObj [("_tag", "Error"), ("error", e.encode x)]
 
+/-- The object's keys are exactly `keys` (no extra fields). -/
+def exactKeys (j : Json) (keys : List String) : Except String Unit := do
+  let obj ← j.getObj?
+  let ks := obj.toArray.map (·.1)
+  unless ks.size == keys.length && keys.all (ks.contains ·) do
+    throw s!"expected exactly the keys {keys}"
+
 def Ty.decode : (τ : Ty) → Json → Except String τ.denote
   | .bool, j => j.getBool?
   | .unit, j => if j == Json.null then pure () else throw "expected null"
-  | .nat, j => do parseNatStr (← j.getObjValAs? String "$nat")
-  | .int, j => do parseIntStr (← j.getObjValAs? String "$int")
+  | .nat, j => do exactKeys j ["$nat"]; parseNatStr (← j.getObjValAs? String "$nat")
+  | .int, j => do exactKeys j ["$int"]; parseIntStr (← j.getObjValAs? String "$int")
   | .enum n cs, j => do
     let s ← j.getStr?
     match cs.idxOf? s with
@@ -50,18 +57,18 @@ def Ty.decode : (τ : Ty) → Json → Except String τ.denote
     return (← a.decode arr[0]!, ← b.decode arr[1]!)
   | .sum a b, j => do
     match ← j.getObjValAs? String "_tag" with
-    | "Inl" => return .inl (← a.decode (← j.getObjVal? "value"))
-    | "Inr" => return .inr (← b.decode (← j.getObjVal? "value"))
+    | "Inl" => exactKeys j ["_tag", "value"]; return .inl (← a.decode (← j.getObjVal? "value"))
+    | "Inr" => exactKeys j ["_tag", "value"]; return .inr (← b.decode (← j.getObjVal? "value"))
     | t => throw s!"bad sum tag {t}"
   | .option a, j => do
     match ← j.getObjValAs? String "_tag" with
-    | "None" => return .none
-    | "Some" => return .some (← a.decode (← j.getObjVal? "value"))
+    | "None" => exactKeys j ["_tag"]; return .none
+    | "Some" => exactKeys j ["_tag", "value"]; return .some (← a.decode (← j.getObjVal? "value"))
     | t => throw s!"bad option tag {t}"
   | .result e a, j => do
     match ← j.getObjValAs? String "_tag" with
-    | "Ok" => return .ok (← a.decode (← j.getObjVal? "value"))
-    | "Error" => return .error (← e.decode (← j.getObjVal? "error"))
+    | "Ok" => exactKeys j ["_tag", "value"]; return .ok (← a.decode (← j.getObjVal? "value"))
+    | "Error" => exactKeys j ["_tag", "error"]; return .error (← e.decode (← j.getObjVal? "error"))
     | t => throw s!"bad result tag {t}"
 
 /-- Evaluate a checked definition on a JSON-encoded argument. -/

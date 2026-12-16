@@ -119,14 +119,34 @@ structure Def where
 
 def Def.erase (d : Def) : UDef := { id := d.id, param := d.param, result := d.result, body := d.body.erase }
 
+/-- Enums must have pairwise distinct constructor names. -/
+partial def Ty.wf : Ty → Except String Unit
+  | .enum n cs => if cs.eraseDups.length == cs.length then pure () else throw s!"enum {n} has duplicate constructors"
+  | .prod a b | .sum a b | .result a b => do a.wf; b.wf
+  | .option a => a.wf
+  | _ => pure ()
+
+/-- Every type mentioned anywhere in an untyped expression. -/
+partial def UExpr.types : UExpr → List Ty
+  | .enumLit t _ | .none t => [t]
+  | .inl t x | .inr t x | .ok t x | .err t x => t :: x.types
+  | .call _ p b a => p :: b.types ++ a.types
+  | .enumEq a b | .let_ a b | .bin _ a b | .pair a b => a.types ++ b.types
+  | .ite a b c | .caseSum a b c | .caseOption a b c | .caseResult a b c => a.types ++ b.types ++ c.types
+  | .un _ a | .fst a | .snd a | .some a => a.types
+  | _ => []
+
+/-- Dot-separated, non-empty segments of ASCII letters, digits and `_`,
+each starting with a letter. -/
 def isStableId (s : String) : Bool :=
-  match s.toList with
-  | c :: cs => c.isAlpha && c.toNat < 128 &&
-      cs.all fun d => (d.isAlphanum || d == '_' || d == '.') && d.toNat < 128
-  | [] => false
+  let segs := s.splitOn "."
+  !segs.isEmpty && segs.all fun seg => match seg.toList with
+    | c :: cs => c.isAlpha && c.toNat < 128 && cs.all fun d => (d.isAlphanum || d == '_') && d.toNat < 128
+    | [] => false
 
 def checkDef (d : UDef) : Except String Def := do
   unless isStableId d.id do throw s!"invalid stable id '{d.id}'"
+  for t in d.param :: d.result :: d.body.types do t.wf
   let ⟨ρ, b⟩ ← check [d.param] d.body |>.mapError (s!"{d.id}: " ++ ·)
   if h : ρ = d.result then pure { id := d.id, param := d.param, result := d.result, body := h ▸ b }
   else throw s!"{d.id}: declared result {repr d.result} but body has type {repr ρ}"

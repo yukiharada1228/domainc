@@ -48,6 +48,8 @@ structure St where
   indent : Nat := 1
   /-- Emitted helper functions: (ts name, source). -/
   fns : Array (String × String) := #[]
+  /-- Which IR function (name, signature, body) owns each TS name. -/
+  owners : Array (String × UExpr) := #[]
   /-- Decoder/encoder functions keyed by type. -/
   codecs : Array (Ty × Nat) := #[]
   codecSrc : Array String := #[]
@@ -86,6 +88,18 @@ def emitBranch (resVar : String) (head : String) (b₁ : Array String × String)
   emitLine s!"  {resVar} = {b₂.2};"
   emitLine "}"
 
+/-- Names defined by the prelude or generated per module; user functions
+must not take them. -/
+def generatedNames : List String :=
+  ["ok", "err", "toNat", "natAdd", "natSub", "natMul", "decodeNat", "decodeInt", "field",
+   "tagOf", "Nat", "Option", "Sum", "Result", "DECIMAL", "arg", "hasOwn", "exactKeys"]
+
+/-- `v<n>`, `dec<n>`, `enc<n>` and `decode_…`/`encode_…` are generated names. -/
+def isGeneratedPattern (n : String) : Bool :=
+  let digitsAfter (p : String) := n.startsWith p && n.length > p.length && (n.drop p.length).all Char.isDigit
+  digitsAfter "v" || digitsAfter "dec" || digitsAfter "enc" ||
+    n.startsWith "decode_" || n.startsWith "encode_"
+
 /-- Mangle a stable IR id (`A.b.c`) to a TS function name (`A_b_c`).
 Only ASCII letters, digits and `_` survive; anything else is rejected. -/
 def tsName (id : String) : Except String String := do
@@ -94,7 +108,8 @@ def tsName (id : String) : Except String String := do
     | c :: cs => c.isAlpha && c.toNat < 128 && cs.all fun d => (d.isAlphanum || d == '_') && d.toNat < 128
     | [] => false
   unless ok do throw s!"IR id '{id}' cannot be mapped to a TypeScript identifier"
-  if tsReserved.contains n then throw s!"IR id '{id}' maps to reserved word '{n}'"
+  if tsReserved.contains n || generatedNames.contains n || isGeneratedPattern n then
+    throw s!"IR id '{id}' maps to reserved or generated name '{n}'"
   return n
 
 def binTS {a b c : Ty} : BinOp a b c → String → String → String
@@ -177,7 +192,14 @@ partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M Str
   | @Expr.call _ σ ρ name body arg => do
     let fn ← StateT.lift (tsName name)
     let av ← go names arg
-    unless (← get).fns.any (·.1 == fn) do
+    -- Distinct IR names / bodies must never share one TS function.
+    let key : UExpr := .call name σ body.erase .unit
+    match (← get).owners.find? (·.1 == fn) with
+    | some (_, k) =>
+      unless k == key do
+        throw s!"name collision: IR function '{name}' maps to TS '{fn}', which is already used by a different definition"
+    | none =>
+      modify fun st => { st with owners := st.owners.push (fn, key) }
       let src ← fnSource false fn σ ρ body
       modify fun st => { st with fns := st.fns.push (fn, src) }
     return s!"{fn}({av})"
@@ -215,18 +237,18 @@ partial def codecIdx (τ : Ty) : M Nat := do
     | .sum a b => do
       let ia ← codecIdx a
       let ib ← codecIdx b
-      pure (s!"const t = tagOf(j);\n  if (t === \"Inl\") \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Inl\", value: x.value }) : x; }\n  if (t === \"Inr\") \{ const x = dec{ib}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Inr\", value: x.value }) : x; }\n  return err(\"bad sum\");",
+      pure (s!"const t = tagOf(j);\n  if (t === \"Inl\" && exactKeys(j, [\"_tag\", \"value\"])) \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Inl\", value: x.value }) : x; }\n  if (t === \"Inr\" && exactKeys(j, [\"_tag\", \"value\"])) \{ const x = dec{ib}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Inr\", value: x.value }) : x; }\n  return err(\"bad sum\");",
             s!"return v._tag === \"Inl\" ? \{ _tag: \"Inl\", value: enc{ia}(v.value) } : \{ _tag: \"Inr\", value: enc{ib}(v.value) };")
     | .option a => do
       let ia ← codecIdx a
-      pure (s!"const t = tagOf(j);\n  if (t === \"None\") return ok(\{ _tag: \"None\" });\n  if (t === \"Some\") \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Some\", value: x.value }) : x; }\n  return err(\"bad option\");",
+      pure (s!"const t = tagOf(j);\n  if (t === \"None\" && exactKeys(j, [\"_tag\"])) return ok(\{ _tag: \"None\" });\n  if (t === \"Some\" && exactKeys(j, [\"_tag\", \"value\"])) \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Some\", value: x.value }) : x; }\n  return err(\"bad option\");",
             s!"return v._tag === \"None\" ? \{ _tag: \"None\" } : \{ _tag: \"Some\", value: enc{ia}(v.value) };")
     | .result e a => do
       let ie ← codecIdx e
       let ia ← codecIdx a
-      pure (s!"const t = tagOf(j);\n  if (t === \"Ok\") \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Ok\", value: x.value }) : x; }\n  if (t === \"Error\") \{ const x = dec{ie}(field(j, \"error\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Error\", error: x.value }) : x; }\n  return err(\"bad result\");",
+      pure (s!"const t = tagOf(j);\n  if (t === \"Ok\" && exactKeys(j, [\"_tag\", \"value\"])) \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Ok\", value: x.value }) : x; }\n  if (t === \"Error\" && exactKeys(j, [\"_tag\", \"error\"])) \{ const x = dec{ie}(field(j, \"error\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Error\", error: x.value }) : x; }\n  return err(\"bad result\");",
             s!"return v._tag === \"Ok\" ? \{ _tag: \"Ok\", value: enc{ia}(v.value) } : \{ _tag: \"Error\", error: enc{ie}(v.error) };")
-  let src := s!"export function dec{i}(j: unknown): Result<{T}, string> \{\n  {dec}\n}\nexport function enc{i}(v: {T}): unknown \{\n  {enc}\n}"
+  let src := s!"export function dec{i}(j: unknown): Result<{T}, string> \{\n  {dec}\n}\nexport function enc{i}({if τ == .unit then "_v" else "v"}: {T}): unknown \{\n  {enc}\n}"
   modify fun st => { st with codecSrc := st.codecSrc.push src }
   return i
 
@@ -259,17 +281,28 @@ export function natMul(a: Nat, b: Nat): Nat {
 }
 const DECIMAL = /^(0|-?[1-9][0-9]*)$/;
 export function decodeInt(j: unknown): Result<bigint, string> {
+  if (!exactKeys(j, [\"$int\"])) return err(\"expected {\\\"$int\\\": decimal string}\");
   const s = field(j, \"$int\");
   return typeof s === \"string\" && DECIMAL.test(s) ? ok(BigInt(s)) : err(\"expected {\\\"$int\\\": decimal string}\");
 }
 export function decodeNat(j: unknown): Result<Nat, string> {
+  if (!exactKeys(j, [\"$nat\"])) return err(\"expected {\\\"$nat\\\": decimal string}\");
   const s = field(j, \"$nat\");
   if (typeof s !== \"string\" || !DECIMAL.test(s)) return err(\"expected {\\\"$nat\\\": decimal string}\");
   const n = toNat(BigInt(s));
   return n._tag === \"Ok\" ? n : err(\"negative Nat\");
 }
+export function hasOwn(j: unknown, k: string): boolean {
+  return typeof j === \"object\" && j !== null && !Array.isArray(j) && Object.prototype.hasOwnProperty.call(j, k);
+}
 export function field(j: unknown, k: string): unknown {
-  return typeof j === \"object\" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>)[k] : undefined;
+  return hasOwn(j, k) ? (j as Record<string, unknown>)[k] : undefined;
+}
+/** True iff `j` is a plain object whose own keys are exactly `keys`. */
+export function exactKeys(j: unknown, keys: ReadonlyArray<string>): boolean {
+  if (typeof j !== \"object\" || j === null || Array.isArray(j)) return false;
+  const own = Object.keys(j);
+  return own.length === keys.length && keys.every((k) => hasOwn(j, k));
 }
 export function tagOf(j: unknown): unknown {
   return field(j, \"_tag\");
@@ -282,6 +315,11 @@ def emitModule (moduleName : String) (defs : List Def) : Except String String :=
     let mut entries := []
     for d in defs do
       let fn ← StateT.lift (tsName d.id)
+      let key : UExpr := .call d.id d.param d.body.erase .unit
+      if let some (_, k) := (← get).owners.find? (·.1 == fn) then
+        unless k == key do
+          throw s!"name collision: entry '{d.id}' maps to TS '{fn}', already used by a different definition"
+      modify fun st => { st with owners := (st.owners.filter (·.1 != fn)).push (fn, key) }
       let src ← fnSource true fn d.param d.result d.body
       modify fun st => { st with fns := st.fns.filter (·.1 != fn) |>.push (fn, src) }
       let ip ← codecIdx d.param
