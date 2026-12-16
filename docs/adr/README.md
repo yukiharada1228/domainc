@@ -15,3 +15,4 @@
 | [0011](0011-ts-enum-encoding.md) | 列挙のTypeScript表現 | Accepted |
 | [0012](0012-typed-ir.md) | 型付きIR | Accepted |
 | [0013](0013-frontend-lowering.md) | 許可リスト方式のlowering | Accepted |
+| [0014](0014-ir-typescript-backend.md) | IR TypeScriptバックエンドと値JSON | Accepted |

@@ -4,6 +4,8 @@ import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
 import DomainC.Frontend.Lower
+import DomainC.Backend.IRTypeScript
+import DomainC.IR.Value
 /-!
 # domainc worker logic (parameterised by the registry)
 
@@ -21,8 +23,8 @@ structure Entry where
   name : String
   /-- Module whose `.olean` holds the constants below. -/
   module : Name
-  specConst : Name
-  spec : DomainC.Spec
+  /-- Optional finite state machine: (registered constant, value). -/
+  machine : Option (Name × DomainC.Spec) := none
   /-- Required business-safety theorems (all must exist and pass the audit). -/
   safety : List Name
   fileStem : String
@@ -44,14 +46,19 @@ def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   let env ← Verification.loadEnv #[e.module, `DomainC.Model.Machine]
   let mut obs := #[]
   let mut diags := #[]
+  let specConst := (e.machine.map (·.1)).getD Name.anonymous
   let checks : List (String × Name) :=
-    [("model.initial_invariant", e.specConst), ("model.preserves_invariant", e.specConst)] ++
-    e.safety.map (fun n => ("safety." ++ n.toString, n)) ++ genericObligations
+    (if e.machine.isSome then
+      [("model.initial_invariant", specConst), ("model.preserves_invariant", specConst)] else []) ++
+    e.safety.map (fun n => ("safety." ++ n.toString, n)) ++
+    (if e.machine.isSome then genericObligations else [])
+  if checks.isEmpty then
+    diags := diags.push { code := "E_NO_OBLIGATIONS", message := "entry declares no proof obligations; nothing can be verified" }
   let ids := checks.map (·.1)
   if ids.eraseDups.length != ids.length then
     diags := diags.push { code := "E_DUPLICATE_OBLIGATION", message := s!"duplicate obligation ids in {ids}" }
   for (oid, decl) in checks do
-    let stmt ← if decl == e.specConst then
+    let stmt ← if decl == specConst then
         pure s!"proof field of {decl} : {Verification.ppTypeOrMissing env decl}"
       else Verification.ppType env decl
     match Verification.auditConst env decl with
@@ -68,14 +75,15 @@ def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
       diags := diags.push { code := "E_PROOF_AXIOM", obligationId := some oid,
                             message := s!"{decl} depends on non-allowlisted axioms: {bad.toList}" }
   -- Emitted code is computed by compiled code; forbid compiled overrides.
-  let ov := Verification.compiledOverrides env e.specConst
+  -- (IR is lowered from kernel definitions, so this applies to the machine path.)
+  let ov := if e.machine.isSome then Verification.compiledOverrides env specConst else #[]
   unless ov.isEmpty do
     let msg := s!"spec depends on implemented_by/extern constants outside core: {ov.toList}"
     diags := diags.push { code := "E_COMPILED_OVERRIDE", message := msg }
   return (obs, diags)
 /-- Lower the entry's registered IR declarations. Returns the IR module JSON
 or position-carrying diagnostics. -/
-def lowerEntry (e : Entry) : IO (Except (Array Diagnostic) Json) := do
+def lowerEntryDefs (e : Entry) : IO (Except (Array Diagnostic) (List IR.Def)) := do
   let env ← Verification.loadEnv #[e.module]
   let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
   let (res, _, _) ← (e.irDecls.mapM Frontend.lowerDecl).toIO ctx { env }
@@ -83,12 +91,14 @@ def lowerEntry (e : Entry) : IO (Except (Array Diagnostic) Json) := do
   let mut diags := #[]
   for r in res do
     match r with
-    | .ok d => defs := defs.push d.erase
+    | .ok d => defs := defs.push d
     | .error d =>
       let dg : Diagnostic := { code := "E_UNSUPPORTED_SYNTAX", message := d.render, file := d.module.map toString, line := d.line, column := d.column }
       diags := diags.push dg
-  if diags.isEmpty then return .ok (IR.moduleToJson e.name defs.toList)
-  else return .error diags
+  if diags.isEmpty then return .ok defs.toList else return .error diags
+
+def lowerEntry (e : Entry) : IO (Except (Array Diagnostic) Json) := do
+  return (← lowerEntryDefs e).map fun ds => IR.moduleToJson e.name (ds.map (·.erase))
 
 def rowJson (M : Machine) (r : M.Row) : Json :=
   let res : Json := match r.result with
@@ -105,10 +115,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     | return errResp req.id .inputError "E_BAD_PARAMS" "params.entry (string) is required"
   let some e := entries.find? (·.name == entryName)
     | return errResp req.id .inputError "E_UNKNOWN_ENTRY" s!"entry '{entryName}' is not registered"
-  let M := e.spec.machine
-  match Backend.TypeScript.validate M with
-  | .error msg => return errResp req.id .unsupported "E_IDENT" msg
-  | .ok () => pure ()
+  if let some (_, sp) := e.machine then
+    match Backend.TypeScript.validate sp.machine with
+    | .error msg => return errResp req.id .unsupported "E_IDENT" msg
+    | .ok () => pure ()
   let (obs, diags) ← audit e
   let verified := diags.isEmpty
   let ver : Verification := { model := if verified then "verified" else "not_verified" }
@@ -126,7 +136,21 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       return { base with status := st, diagnostics := diags ++ ds }
     | .ok ir => return { base with result := if req.method == "lower" then ir else Json.null }
   | "table" =>
-    return { base with result := Json.arr (M.table.map (rowJson M)).toArray }
+    let some (_, sp) := e.machine
+      | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no state machine"
+    return { base with result := Json.arr (sp.machine.table.map (rowJson sp.machine)).toArray }
+  | "eval" =>
+    let some declName := (req.params.getObjValAs? String "decl").toOption
+      | return errResp req.id .inputError "E_BAD_PARAMS" "params.decl (string) is required"
+    let arg := (req.params.getObjVal? "arg").toOption.getD Json.null
+    match ← lowerEntryDefs e with
+    | .error ds => return { base with status := .unsupported, diagnostics := diags ++ ds }
+    | .ok defs =>
+      let some d := defs.find? (·.id == declName)
+        | return errResp req.id .inputError "E_UNKNOWN_DECL" s!"'{declName}' is not an IR declaration of {e.name}"
+      match d.evalJson arg with
+      | .ok v => return { base with result := v }
+      | .error m => return errResp req.id .inputError "E_BAD_VALUE" m
   | "generate" =>
     let target := (req.params.getObjValAs? String "target").toOption.getD ""
     unless target == "typescript" do
@@ -138,15 +162,24 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       | return errResp req.id .inputError "E_BAD_PARAMS" "params.outDir (string) is required"
     unless verified do return base  -- verification gate: emit nothing
     let showErrors := (req.params.getObjValAs? Bool "graphErrors").toOption.getD false
-    match Backend.TypeScript.emit M e.name, Graph.Mermaid.emit M showErrors with
-    | .ok ts, .ok mmd =>
-      let dir : System.FilePath := outDir
-      let tsName := e.fileStem ++ ".ts"
-      let mmdName := e.fileStem ++ ".mmd"
-      IO.FS.writeFile (dir / tsName) ts
-      IO.FS.writeFile (dir / mmdName) mmd
-      return { base with artifacts := #[tsName, mmdName] }
-    | .error m, _ | _, .error m => return errResp req.id .unsupported "E_EMIT" m
+    let dir : System.FilePath := outDir
+    let mut files : Array (String × String) := #[]
+    if let some (_, sp) := e.machine then
+      match Backend.TypeScript.emit sp.machine e.name, Graph.Mermaid.emit sp.machine showErrors with
+      | .ok ts, .ok mmd => files := files ++ #[(e.fileStem ++ ".ts", ts), (e.fileStem ++ ".mmd", mmd)]
+      | .error m, _ | _, .error m => return errResp req.id .unsupported "E_EMIT" m
+    unless e.irDecls.isEmpty do
+      match ← lowerEntryDefs e with
+      | .error ds => return { base with status := .unsupported, diagnostics := diags ++ ds }
+      | .ok defs =>
+        match Backend.IRTS.emitModule e.name defs with
+        | .ok ts =>
+          let name := if e.machine.isSome then e.fileStem ++ ".logic.ts" else e.fileStem ++ ".ts"
+          files := files.push (name, ts)
+        | .error m => return errResp req.id .unsupported "E_EMIT" m
+    -- Write only after every artifact was produced successfully.
+    for (n, c) in files do IO.FS.writeFile (dir / n) c
+    return { base with artifacts := files.map (·.1) }
   | m => return errResp req.id .inputError "E_UNKNOWN_METHOD" s!"unknown method '{m}'"
 
 def main (entries : List Entry) : IO UInt32 := do

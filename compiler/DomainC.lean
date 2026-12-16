@@ -12,3 +12,5 @@ import DomainC.IR.Untyped
 import DomainC.IR.Json
 import DomainC.Frontend.Lower
 import DomainC.IR.Show
+import DomainC.IR.Value
+import DomainC.Backend.IRTypeScript

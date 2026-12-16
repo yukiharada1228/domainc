@@ -33,3 +33,7 @@ supportInterpreter = true
 name = "domainc-worker-test"
 root = "Tests.WorkerMain"
 supportInterpreter = true
+
+[[lean_lib]]
+name = "Account"
+srcDir = "../examples/account"

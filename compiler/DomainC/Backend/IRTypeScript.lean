@@ -1,0 +1,296 @@
+import DomainC.IR.Json
+import DomainC.Backend.Ident
+/-!
+# TypeScript backend for the typed IR (D09, ADR-0014)
+
+Input: type-checked `IR.Def`s (never untyped IR). Output: one strict,
+dependency-free TypeScript module of pure functions.
+
+* `nat` ↦ branded `Nat` (a `bigint` known to be ≥ 0), `int` ↦ `bigint`;
+  Nat subtraction is the saturating `natSub` helper (Lean semantics).
+* `prod` ↦ `readonly [A, B]`, `sum`/`option`/`result` ↦ tagged unions,
+  `enum` ↦ union of string literals, `unit` ↦ `null`.
+* `let` and case analyses become `const` declarations and `if` blocks;
+  generated functions never mutate their inputs.
+* Each entry gets `decode…Arg` / `encode…Result` for the JSON shapes in
+  `DomainC.IR.Value` (bigints as decimal strings), so external input is
+  validated (negative or malformed Nat rejected) before reaching logic.
+
+Not formally verified: `backend`/`emission` stay `not_verified`.
+-/
+namespace DomainC.Backend.IRTS
+open DomainC.IR
+
+def q (s : String) : String := "\"" ++ s ++ "\""
+
+def tyTS : Ty → String
+  | .bool => "boolean"
+  | .unit => "null"
+  | .nat => "Nat"
+  | .int => "bigint"
+  | .enum _ cs => if cs.isEmpty then "never" else " | ".intercalate (cs.map q)
+  | .prod a b => s!"readonly [{tyTS a}, {tyTS b}]"
+  | .sum a b => s!"Sum<{tyTS a}, {tyTS b}>"
+  | .option a => s!"Option<{tyTS a}>"
+  | .result e a => s!"Result<{tyTS a}, {tyTS e}>"
+
+def checkTy : Ty → Except String Unit
+  | .enum n cs => do
+    for c in cs do checkIdent s!"constructor of {n}" c
+    checkDistinct s!"constructor of {n}" cs
+  | .prod a b | .sum a b | .result a b => do checkTy a; checkTy b
+  | .option a => checkTy a
+  | _ => pure ()
+
+structure St where
+  fresh : Nat := 0
+  lines : Array String := #[]
+  indent : Nat := 1
+  /-- Emitted helper functions: (ts name, source). -/
+  fns : Array (String × String) := #[]
+  /-- Decoder/encoder functions keyed by type. -/
+  codecs : Array (Ty × Nat) := #[]
+  codecSrc : Array String := #[]
+
+abbrev M := StateT St (Except String)
+
+def emitLine (s : String) : M Unit :=
+  modify fun st => { st with lines := st.lines.push ("".pushn ' ' (2 * st.indent) ++ s) }
+
+def freshVar : M String := do
+  let st ← get
+  set { st with fresh := st.fresh + 1 }
+  return s!"v{st.fresh}"
+
+def bindConst (ty : Ty) (rhs : String) : M String := do
+  let x ← freshVar
+  emitLine s!"const {x}: {tyTS ty} = {rhs};"
+  return x
+
+/-- Run `k` as a nested block; returns its lines and result expression. -/
+def block (k : M String) : M (Array String × String) := do
+  let saved := (← get).lines
+  modify fun st => { st with lines := #[], indent := st.indent + 1 }
+  let r ← k
+  let inner := (← get).lines
+  modify fun st => { st with lines := saved, indent := st.indent - 1 }
+  return (inner, r)
+
+def emitBranch (resVar : String) (head : String) (b₁ : Array String × String)
+    (b₂ : Array String × String) : M Unit := do
+  emitLine s!"{head} \{"
+  modify fun st => { st with lines := st.lines ++ b₁.1 }
+  emitLine s!"  {resVar} = {b₁.2};"
+  emitLine "} else {"
+  modify fun st => { st with lines := st.lines ++ b₂.1 }
+  emitLine s!"  {resVar} = {b₂.2};"
+  emitLine "}"
+
+/-- Mangle a stable IR id (`A.b.c`) to a TS function name (`A_b_c`).
+Only ASCII letters, digits and `_` survive; anything else is rejected. -/
+def tsName (id : String) : Except String String := do
+  let n := id.map fun c => if c == '.' then '_' else c
+  let ok := match n.toList with
+    | c :: cs => c.isAlpha && c.toNat < 128 && cs.all fun d => (d.isAlphanum || d == '_') && d.toNat < 128
+    | [] => false
+  unless ok do throw s!"IR id '{id}' cannot be mapped to a TypeScript identifier"
+  if tsReserved.contains n then throw s!"IR id '{id}' maps to reserved word '{n}'"
+  return n
+
+def binTS {a b c : Ty} : BinOp a b c → String → String → String
+  | .natAdd, x, y => s!"natAdd({x}, {y})"
+  | .natSub, x, y => s!"natSub({x}, {y})"
+  | .natMul, x, y => s!"natMul({x}, {y})"
+  | .natEq, x, y | .intEq, x, y | .boolEq, x, y => s!"({x} === {y})"
+  | .natLt, x, y | .intLt, x, y => s!"({x} < {y})"
+  | .natLe, x, y | .intLe, x, y => s!"({x} <= {y})"
+  | .intAdd, x, y => s!"({x} + {y})"
+  | .intSub, x, y => s!"({x} - {y})"
+  | .intMul, x, y => s!"({x} * {y})"
+  | .and, x, y => s!"({x} && {y})"
+  | .or, x, y => s!"({x} || {y})"
+
+def unTS {a b : Ty} : UnOp a b → String → String
+  | .not, x => s!"(!{x})"
+  | .intNeg, x => s!"(-{x})"
+  | .natToInt, x => s!"({x} as bigint)"
+
+mutual
+partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M String
+  | .var x => pure ((names[x.toNat]?).getD "undefined")
+  | .litBool b => pure (if b then "true" else "false")
+  | .litNat n => pure s!"({n}n as Nat)"
+  | .litInt i => pure (if i < 0 then s!"(-{i.natAbs}n)" else s!"{i.natAbs}n")
+  | .unit => pure "null"
+  | @Expr.enumLit _ _ cs i => pure (q ((cs[i.val]?).getD ""))
+  | .enumEq a b => do return s!"({← go names a} === {← go names b})"
+  | @Expr.let_ _ σ _ e b => do
+    let v ← go names e
+    let x ← bindConst σ v
+    go (x :: names) b
+  | .ite c t f => do
+    let cv ← go names c
+    let r ← freshVar
+    emitLine s!"let {r}: {tyTS τ};"
+    let bt ← block (go names t)
+    let bf ← block (go names f)
+    emitBranch r s!"if ({cv})" bt bf
+    return r
+  | .bin op a b => do return binTS op (← go names a) (← go names b)
+  | .un op a => do return unTS op (← go names a)
+  | @Expr.pair _ a b x y => do
+    let xv ← go names x
+    let yv ← go names y
+    bindConst (.prod a b) s!"[{xv}, {yv}]"
+  | .fst p => do return s!"{← go names p}[0]"
+  | .snd p => do return s!"{← go names p}[1]"
+  | @Expr.inl _ a b x => do bindConst (.sum a b) s!"\{ _tag: \"Inl\", value: {← go names x} }"
+  | @Expr.inr _ b a x => do bindConst (.sum a b) s!"\{ _tag: \"Inr\", value: {← go names x} }"
+  | .none a => bindConst (.option a) "{ _tag: \"None\" }"
+  | @Expr.some _ a x => do bindConst (.option a) s!"\{ _tag: \"Some\", value: {← go names x} }"
+  | @Expr.ok _ a e x => do bindConst (.result e a) s!"\{ _tag: \"Ok\", value: {← go names x} }"
+  | @Expr.err _ e a x => do bindConst (.result e a) s!"\{ _tag: \"Error\", error: {← go names x} }"
+  | @Expr.caseSum _ a b _ s l r => do
+    let sv ← bindConst (.sum a b) (← go names s)
+    let res ← freshVar
+    emitLine s!"let {res}: {tyTS τ};"
+    let bl ← block (do let x ← bindConst a s!"{sv}.value"; go (x :: names) l)
+    let br ← block (do let x ← bindConst b s!"{sv}.value"; go (x :: names) r)
+    emitBranch res s!"if ({sv}._tag === \"Inl\")" bl br
+    return res
+  | @Expr.caseOption _ a _ o n s => do
+    let ov ← bindConst (.option a) (← go names o)
+    let res ← freshVar
+    emitLine s!"let {res}: {tyTS τ};"
+    let bs ← block (do let x ← bindConst a s!"{ov}.value"; go (x :: names) s)
+    let bn ← block (go names n)
+    emitBranch res s!"if ({ov}._tag === \"Some\")" bs bn
+    return res
+  | @Expr.caseResult _ e a _ r be ba => do
+    let rv ← bindConst (.result e a) (← go names r)
+    let res ← freshVar
+    emitLine s!"let {res}: {tyTS τ};"
+    let bo ← block (do let x ← bindConst a s!"{rv}.value"; go (x :: names) ba)
+    let bErr ← block (do let x ← bindConst e s!"{rv}.error"; go (x :: names) be)
+    emitBranch res s!"if ({rv}._tag === \"Ok\")" bo bErr
+    return res
+  | @Expr.call _ σ ρ name body arg => do
+    let fn ← StateT.lift (tsName name)
+    let av ← go names arg
+    unless (← get).fns.any (·.1 == fn) do
+      let src ← fnSource false fn σ ρ body
+      modify fun st => { st with fns := st.fns.push (fn, src) }
+    return s!"{fn}({av})"
+
+partial def fnSource (exported : Bool) (fn : String) (σ ρ : Ty) (body : Expr [σ] ρ) : M String := do
+  let st ← get
+  set { st with lines := #[], indent := 1, fresh := 0 }
+  let r ← go ["arg"] body
+  let ls := (← get).lines
+  modify fun s => { s with lines := st.lines, indent := st.indent, fresh := st.fresh }
+  let head := s!"{if exported then "export " else ""}function {fn}(arg: {tyTS σ}): {tyTS ρ} \{"
+  return "\n".intercalate ([head] ++ ls.toList ++ [s!"  return {r};", "}"])
+end
+
+/-! ## JSON codecs (generated per type) -/
+
+partial def codecIdx (τ : Ty) : M Nat := do
+  if let some (_, i) := (← get).codecs.find? (·.1 == τ) then return i
+  let i := (← get).codecs.size
+  modify fun st => { st with codecs := st.codecs.push (τ, i) }
+  let T := tyTS τ
+  let (dec, enc) ← match τ with
+    | .bool => pure ("return typeof j === \"boolean\" ? ok(j) : err(\"expected boolean\");", "return v;")
+    | .unit => pure ("return j === null ? ok(null) : err(\"expected null\");", "return null;")
+    | .nat => pure ("return decodeNat(j);", "return { $nat: v.toString() };")
+    | .int => pure ("return decodeInt(j);", "return { $int: v.toString() };")
+    | .enum _ cs =>
+      let tests := " || ".intercalate (cs.map fun c => s!"j === {q c}")
+      pure (s!"return typeof j === \"string\" && ({if cs.isEmpty then "false" else tests}) ? ok(j as {T}) : err(\"bad enum value\");", "return v;")
+    | .prod a b => do
+      let ia ← codecIdx a
+      let ib ← codecIdx b
+      pure (s!"if (!Array.isArray(j) || j.length !== 2) return err(\"expected pair\");\n  const a = dec{ia}(j[0] as unknown); if (a._tag === \"Error\") return a;\n  const b = dec{ib}(j[1] as unknown); if (b._tag === \"Error\") return b;\n  return ok([a.value, b.value] as const);",
+            s!"return [enc{ia}(v[0]), enc{ib}(v[1])];")
+    | .sum a b => do
+      let ia ← codecIdx a
+      let ib ← codecIdx b
+      pure (s!"const t = tagOf(j);\n  if (t === \"Inl\") \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Inl\", value: x.value }) : x; }\n  if (t === \"Inr\") \{ const x = dec{ib}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Inr\", value: x.value }) : x; }\n  return err(\"bad sum\");",
+            s!"return v._tag === \"Inl\" ? \{ _tag: \"Inl\", value: enc{ia}(v.value) } : \{ _tag: \"Inr\", value: enc{ib}(v.value) };")
+    | .option a => do
+      let ia ← codecIdx a
+      pure (s!"const t = tagOf(j);\n  if (t === \"None\") return ok(\{ _tag: \"None\" });\n  if (t === \"Some\") \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Some\", value: x.value }) : x; }\n  return err(\"bad option\");",
+            s!"return v._tag === \"None\" ? \{ _tag: \"None\" } : \{ _tag: \"Some\", value: enc{ia}(v.value) };")
+    | .result e a => do
+      let ie ← codecIdx e
+      let ia ← codecIdx a
+      pure (s!"const t = tagOf(j);\n  if (t === \"Ok\") \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Ok\", value: x.value }) : x; }\n  if (t === \"Error\") \{ const x = dec{ie}(field(j, \"error\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Error\", error: x.value }) : x; }\n  return err(\"bad result\");",
+            s!"return v._tag === \"Ok\" ? \{ _tag: \"Ok\", value: enc{ia}(v.value) } : \{ _tag: \"Error\", error: enc{ie}(v.error) };")
+  let src := s!"export function dec{i}(j: unknown): Result<{T}, string> \{\n  {dec}\n}\nexport function enc{i}(v: {T}): unknown \{\n  {enc}\n}"
+  modify fun st => { st with codecSrc := st.codecSrc.push src }
+  return i
+
+def prelude : String := "export type Result<T, E> =
+  | { readonly _tag: \"Ok\"; readonly value: T }
+  | { readonly _tag: \"Error\"; readonly error: E };
+export type Option<T> = { readonly _tag: \"None\" } | { readonly _tag: \"Some\"; readonly value: T };
+export type Sum<A, B> = { readonly _tag: \"Inl\"; readonly value: A } | { readonly _tag: \"Inr\"; readonly value: B };
+/** A bigint statically known to be non-negative (Lean Nat). Construct with `toNat`. */
+export type Nat = bigint & { readonly __brand: \"Nat\" };
+
+export function ok<T>(value: T): Result<T, never> {
+  return { _tag: \"Ok\", value };
+}
+export function err<E>(error: E): Result<never, E> {
+  return { _tag: \"Error\", error };
+}
+export function toNat(x: bigint): Result<Nat, \"negative\"> {
+  return x >= 0n ? ok(x as Nat) : err(\"negative\");
+}
+export function natAdd(a: Nat, b: Nat): Nat {
+  return (a + b) as Nat;
+}
+/** Lean Nat subtraction: saturates at zero. */
+export function natSub(a: Nat, b: Nat): Nat {
+  return (a >= b ? a - b : 0n) as Nat;
+}
+export function natMul(a: Nat, b: Nat): Nat {
+  return (a * b) as Nat;
+}
+const DECIMAL = /^(0|-?[1-9][0-9]*)$/;
+export function decodeInt(j: unknown): Result<bigint, string> {
+  const s = field(j, \"$int\");
+  return typeof s === \"string\" && DECIMAL.test(s) ? ok(BigInt(s)) : err(\"expected {\\\"$int\\\": decimal string}\");
+}
+export function decodeNat(j: unknown): Result<Nat, string> {
+  const s = field(j, \"$nat\");
+  if (typeof s !== \"string\" || !DECIMAL.test(s)) return err(\"expected {\\\"$nat\\\": decimal string}\");
+  const n = toNat(BigInt(s));
+  return n._tag === \"Ok\" ? n : err(\"negative Nat\");
+}
+export function field(j: unknown, k: string): unknown {
+  return typeof j === \"object\" && j !== null && !Array.isArray(j) ? (j as Record<string, unknown>)[k] : undefined;
+}
+export function tagOf(j: unknown): unknown {
+  return field(j, \"_tag\");
+}"
+
+/-- Emit a module for the given entry definitions. -/
+def emitModule (moduleName : String) (defs : List Def) : Except String String := do
+  for d in defs do checkTy d.param; checkTy d.result
+  let act : M (List String) := do
+    let mut entries := []
+    for d in defs do
+      let fn ← StateT.lift (tsName d.id)
+      let src ← fnSource true fn d.param d.result d.body
+      modify fun st => { st with fns := st.fns.filter (·.1 != fn) |>.push (fn, src) }
+      let ip ← codecIdx d.param
+      let ir ← codecIdx d.result
+      entries := entries ++ [s!"/** Decode a JSON argument for {fn}; rejects malformed or negative Nat input. */\nexport function decode_{fn}_arg(j: unknown): Result<{tyTS d.param}, string> \{\n  return dec{ip}(j);\n}\nexport function encode_{fn}_result(v: {tyTS d.result}): unknown \{\n  return enc{ir}(v);\n}"]
+    return entries
+  let (entries, st) ← act.run {}
+  let header := s!"// Generated by domainc from IR module {moduleName}. Do not edit.\n// Verification status: ir, backend and emission are NOT formally verified.\n// Semantics reference: DomainC.IR.Expr.eval (Lean)."
+  let parts := [header, prelude] ++ (st.fns.toList.map (·.2)) ++ st.codecSrc.toList ++ entries
+  return "\n\n".intercalate parts ++ "\n"
+
+end DomainC.Backend.IRTS

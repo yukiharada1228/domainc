@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "entry": "Domain.Account",
+  "target": "typescript",
+  "protocolVersion": 1,
+  "verification": {
+    "model": "verified",
+    "ir": "not_verified",
+    "backend": "not_verified",
+    "emission": "not_verified"
+  },
+  "obligations": [
+    {
+      "id": "safety.Domain.Account.withdraw_conserves",
+      "status": "proved",
+      "decl": "Domain.Account.withdraw_conserves",
+      "statement": "∀ {amt : Nat} {a a' : Domain.Account.Account}, Eq (Domain.Account.withdraw amt a) (Except.ok a') → And (Eq (instHAdd.hAdd a'.balance amt) a.balance) (Eq a'.frozen a.frozen)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Domain.Account.withdraw_insufficient",
+      "status": "proved",
+      "decl": "Domain.Account.withdraw_insufficient",
+      "statement": "∀ (amt : Nat) (a : Domain.Account.Account), Eq a.frozen Bool.false → instLTNat.lt a.balance amt → Eq (Domain.Account.withdraw amt a) (Except.error Domain.Account.AccountError.insufficientFunds)",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Account.withdraw_exact",
+      "status": "proved",
+      "decl": "Domain.Account.withdraw_exact",
+      "statement": "∀ (a : Domain.Account.Account), Eq a.frozen Bool.false → Eq (Domain.Account.withdraw a.balance a) (Except.ok { balance := 0, frozen := a.frozen })",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Account.frozen_blocks_withdraw",
+      "status": "proved",
+      "decl": "Domain.Account.frozen_blocks_withdraw",
+      "statement": "∀ (amt : Nat) (a : Domain.Account.Account), Eq a.frozen Bool.true → Eq (Domain.Account.withdraw amt a) (Except.error Domain.Account.AccountError.frozen)",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Account.frozen_blocks_deposit",
+      "status": "proved",
+      "decl": "Domain.Account.frozen_blocks_deposit",
+      "statement": "∀ (amt : Nat) (a : Domain.Account.Account), Eq a.frozen Bool.true → Eq (Domain.Account.deposit amt a) (Except.error Domain.Account.AccountError.frozen)",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Account.deposit_then_withdraw",
+      "status": "proved",
+      "decl": "Domain.Account.deposit_then_withdraw",
+      "statement": "∀ (amt : Nat) (a : Domain.Account.Account), Eq a.frozen Bool.false → Eq (Except.instMonad.bind (Domain.Account.deposit amt a) (Domain.Account.withdraw amt)) (Except.ok a)",
+      "axioms": [
+        "propext"
+      ]
+    },
+    {
+      "id": "safety.Domain.Account.netChange_spec",
+      "status": "proved",
+      "decl": "Domain.Account.netChange_spec",
+      "statement": "∀ (d w : Nat), Eq (instHAdd.hAdd (Domain.Account.netChange d w) w.cast) d.cast",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "account.ts",
+      "sha256": "7692f843cc8157b615e9eb622cce8c07a2a8f980716f8e7399ee0ebf8d3d80a2"
+    }
+  ]
+}

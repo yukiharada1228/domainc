@@ -31,3 +31,15 @@
 - 監査した `.olean` と生成に使った worker 内の値が同一ビルド由来であること（ハッシュ未照合）。
 
 manifest の各義務の `statement` は worker がカーネル上の型を pretty-print したもので、自由記述ではない。
+
+## Account（P2、`Domain.Account`）で証明済みの命題（Lean kernel、公理監査済み）
+| 義務 ID | 内容 |
+|---|---|
+| safety.Domain.Account.withdraw_conserves | `withdraw amt a = ok a'` → `a'.balance + amt = a.balance` かつ凍結フラグ不変 |
+| safety.Domain.Account.withdraw_insufficient | 凍結なし・残高 < 金額 → `error insufficientFunds` |
+| safety.Domain.Account.withdraw_exact | 全額出金で残高 0 |
+| safety.Domain.Account.frozen_blocks_withdraw / frozen_blocks_deposit | 凍結中は `error frozen` |
+| safety.Domain.Account.deposit_then_withdraw | 入金のあと同額を出金すると元の口座に戻る |
+| safety.Domain.Account.netChange_spec | `netChange d w + w = d`（Int） |
+
+`deposit`・`withdraw`・`netChange` は IR に lowering され（ADR-0013）、TypeScript を生成する（ADR-0014）。**lowering とバックエンドの意味保存は未証明**で、ir/backend/emission は not_verified のまま。Lean の IR 評価と生成 JS の一致は、境界ケース 15 件の差分テストで補助的に確認している。
