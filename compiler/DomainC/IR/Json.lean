@@ -121,7 +121,7 @@ def Def.erase (d : Def) : UDef := { id := d.id, param := d.param, result := d.re
 
 def isStableId (s : String) : Bool :=
   match s.toList with
-  | c :: cs => c.isLower && c.toNat < 128 &&
+  | c :: cs => c.isAlpha && c.toNat < 128 &&
       cs.all fun d => (d.isAlphanum || d == '_' || d == '.') && d.toNat < 128
   | [] => false
 

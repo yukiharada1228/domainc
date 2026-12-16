@@ -3,6 +3,7 @@ import DomainC.Verification.Audit
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
+import DomainC.Frontend.Lower
 /-!
 # domainc worker logic (parameterised by the registry)
 
@@ -25,6 +26,8 @@ structure Entry where
   /-- Required business-safety theorems (all must exist and pass the audit). -/
   safety : List Name
   fileStem : String
+  /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
+  irDecls : List Name := []
 
 /-- Generic theorems every finite machine relies on, audited by name. -/
 def genericObligations : List (String × Name) := [
@@ -70,6 +73,23 @@ def audit (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
     let msg := s!"spec depends on implemented_by/extern constants outside core: {ov.toList}"
     diags := diags.push { code := "E_COMPILED_OVERRIDE", message := msg }
   return (obs, diags)
+/-- Lower the entry's registered IR declarations. Returns the IR module JSON
+or position-carrying diagnostics. -/
+def lowerEntry (e : Entry) : IO (Except (Array Diagnostic) Json) := do
+  let env ← Verification.loadEnv #[e.module]
+  let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
+  let (res, _, _) ← (e.irDecls.mapM Frontend.lowerDecl).toIO ctx { env }
+  let mut defs := #[]
+  let mut diags := #[]
+  for r in res do
+    match r with
+    | .ok d => defs := defs.push d.erase
+    | .error d =>
+      let dg : Diagnostic := { code := "E_UNSUPPORTED_SYNTAX", message := d.render, file := d.module.map toString, line := d.line, column := d.column }
+      diags := diags.push dg
+  if diags.isEmpty then return .ok (IR.moduleToJson e.name defs.toList)
+  else return .error diags
+
 def rowJson (M : Machine) (r : M.Row) : Json :=
   let res : Json := match r.result with
     | .ok s => Json.mkObj [("ok", FiniteEnum.ident s)]
@@ -95,7 +115,16 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
   let base : Response := { id := req.id, status := if verified then .ok else .proofFailed,
                            diagnostics := diags, verification := ver, obligations := obs }
   match req.method with
-  | "check" => return base
+  | "check" | "lower" =>
+    if e.irDecls.isEmpty then
+      if req.method == "lower" then
+        return errResp req.id .inputError "E_NO_IR" s!"entry '{e.name}' has no IR declarations"
+      return base
+    match ← lowerEntry e with
+    | .error ds =>
+      let st := if verified then Status.unsupported else Status.proofFailed
+      return { base with status := st, diagnostics := diags ++ ds }
+    | .ok ir => return { base with result := if req.method == "lower" then ir else Json.null }
   | "table" =>
     return { base with result := Json.arr (M.table.map (rowJson M)).toArray }
   | "generate" =>

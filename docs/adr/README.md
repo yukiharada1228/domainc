@@ -14,3 +14,4 @@
 | [0010](0010-toolchain-pins.md) | ツールチェーンの固定 | Accepted |
 | [0011](0011-ts-enum-encoding.md) | 列挙のTypeScript表現 | Accepted |
 | [0012](0012-typed-ir.md) | 型付きIR | Accepted |
+| [0013](0013-frontend-lowering.md) | 許可リスト方式のlowering | Accepted |

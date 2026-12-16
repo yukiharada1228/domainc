@@ -10,3 +10,5 @@ import DomainC.Worker
 import DomainC.IR.Expr
 import DomainC.IR.Untyped
 import DomainC.IR.Json
+import DomainC.Frontend.Lower
+import DomainC.IR.Show
