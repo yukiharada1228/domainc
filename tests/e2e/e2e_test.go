@@ -1062,3 +1062,40 @@ fn main() {
 		t.Errorf("Account rust: %d\n%s", code, log)
 	}
 }
+
+// D22: positioned diagnostics as SARIF for IDEs.
+func TestSarifDiagnostics(t *testing.T) {
+	code, out := runCLI(t, "domainc-worker-test", "verify", "--entry", "Test.BrokenProof", "--format", "sarif")
+	if code != protocol.ExitProof {
+		t.Fatalf("exit %d", code)
+	}
+	i := strings.Index(out, "{")
+	var l struct {
+		Runs []struct {
+			Results []struct {
+				RuleID    string
+				Locations []struct {
+					PhysicalLocation struct {
+						ArtifactLocation struct{ URI string }
+						Region           *struct{ StartLine int }
+					}
+				}
+				Properties map[string]string
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(out[i:strings.LastIndex(out, "}")+1]), &l); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	found := false
+	for _, r := range l.Runs[0].Results {
+		if r.RuleID == "E_PROOF_FAILED" && r.Properties["obligationId"] == "safety.Test.BrokenProof.withdraw_never_fails" &&
+			len(r.Locations) == 1 && r.Locations[0].PhysicalLocation.ArtifactLocation.URI == "../tests/fixtures/verify/BrokenProof.lean" &&
+			r.Locations[0].PhysicalLocation.Region.StartLine > 0 {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no positioned proof failure in SARIF:\n%s", out)
+	}
+}
