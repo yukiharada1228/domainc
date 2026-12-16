@@ -11,7 +11,12 @@ go vet -tags e2e ./tests/e2e
 go test ./...
 
 echo "== lean build (worker, audit self-test, compile-time tests)"
-(cd compiler && lake build domainc-worker domainc-worker-test audit-selftest Tests.Backend)
+(cd compiler && lake build domainc-worker domainc-worker-test audit-selftest Tests.Backend Tests.IR)
+
+echo "== module boundaries (IR must not depend on frontend/backend/CLI protocol)"
+if grep -hE '^import ' compiler/DomainC/IR/*.lean | grep -vE '^import (DomainC\.IR\.|Lean\.Data\.Json$)'; then
+  echo "IR imports a forbidden module"; exit 1
+fi
 
 echo "== proof audit self-test"
 compiler/.lake/build/bin/audit-selftest

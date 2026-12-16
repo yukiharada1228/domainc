@@ -7,3 +7,6 @@ import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
 import DomainC.Worker
+import DomainC.IR.Expr
+import DomainC.IR.Untyped
+import DomainC.IR.Json

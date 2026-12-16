@@ -1,0 +1,156 @@
+import Lean.Data.Json
+import DomainC.IR.Untyped
+/-!
+# IR serialisation (format version 1)
+
+- Every module carries `irVersion` and every definition a stable `id`.
+- Nat/Int literals are decimal strings (ADR-0006), never JSON numbers, so no
+  precision is lost beyond 2^53.
+- `loadModule` re-type-checks every definition against its declared types.
+-/
+namespace DomainC.IR
+open Lean
+
+def irVersion : Nat := 1
+
+partial def Ty.toJson : Ty → Json
+  | .bool => Json.mkObj [("t", "bool")]
+  | .unit => Json.mkObj [("t", "unit")]
+  | .nat => Json.mkObj [("t", "nat")]
+  | .int => Json.mkObj [("t", "int")]
+  | .enum n cs => Json.mkObj [("t", "enum"), ("name", n), ("ctors", Json.arr (cs.toArray.map Json.str))]
+  | .prod a b => Json.mkObj [("t", "prod"), ("a", a.toJson), ("b", b.toJson)]
+  | .sum a b => Json.mkObj [("t", "sum"), ("a", a.toJson), ("b", b.toJson)]
+  | .option a => Json.mkObj [("t", "option"), ("a", a.toJson)]
+  | .result e a => Json.mkObj [("t", "result"), ("e", e.toJson), ("a", a.toJson)]
+
+partial def Ty.fromJson (j : Json) : Except String Ty := do
+  let t ← j.getObjValAs? String "t"
+  let sub (k : String) : Except String Ty := do Ty.fromJson (← j.getObjVal? k)
+  match t with
+  | "bool" => pure .bool | "unit" => pure .unit | "nat" => pure .nat | "int" => pure .int
+  | "enum" => pure (.enum (← j.getObjValAs? String "name") (← j.getObjValAs? (List String) "ctors"))
+  | "prod" => pure (.prod (← sub "a") (← sub "b"))
+  | "sum" => pure (.sum (← sub "a") (← sub "b"))
+  | "option" => pure (.option (← sub "a"))
+  | "result" => pure (.result (← sub "e") (← sub "a"))
+  | other => throw s!"unknown IR type tag '{other}'"
+
+def parseNatStr (s : String) : Except String Nat :=
+  if !s.isEmpty && s.all Char.isDigit && (s == "0" || s.front != '0') then pure s.toNat!
+  else throw s!"invalid decimal Nat literal '{s}'"
+
+def parseIntStr (s : String) : Except String Int :=
+  if s.startsWith "-" then do
+    let n ← parseNatStr (s.drop 1)
+    if n == 0 then throw "'-0' is not canonical" else pure (-(n : Int))
+  else (Int.ofNat ·) <$> parseNatStr s
+
+partial def UExpr.toJson : UExpr → Json
+  | .var i => Json.mkObj [("k", "var"), ("i", i)]
+  | .litBool b => Json.mkObj [("k", "bool"), ("v", b)]
+  | .litNat n => Json.mkObj [("k", "nat"), ("v", toString n)]
+  | .litInt i => Json.mkObj [("k", "int"), ("v", toString i)]
+  | .unit => Json.mkObj [("k", "unit")]
+  | .enumLit t i => Json.mkObj [("k", "enumLit"), ("type", t.toJson), ("i", i)]
+  | .enumEq a b => Json.mkObj [("k", "enumEq"), ("a", a.toJson), ("b", b.toJson)]
+  | .let_ e b => Json.mkObj [("k", "let"), ("e", e.toJson), ("body", b.toJson)]
+  | .ite c t f => Json.mkObj [("k", "if"), ("c", c.toJson), ("t", t.toJson), ("f", f.toJson)]
+  | .bin op a b => Json.mkObj [("k", "bin"), ("op", op), ("a", a.toJson), ("b", b.toJson)]
+  | .un op a => Json.mkObj [("k", "un"), ("op", op), ("a", a.toJson)]
+  | .pair a b => Json.mkObj [("k", "pair"), ("a", a.toJson), ("b", b.toJson)]
+  | .fst p => Json.mkObj [("k", "fst"), ("p", p.toJson)]
+  | .snd p => Json.mkObj [("k", "snd"), ("p", p.toJson)]
+  | .inl b x => Json.mkObj [("k", "inl"), ("other", b.toJson), ("x", x.toJson)]
+  | .inr a x => Json.mkObj [("k", "inr"), ("other", a.toJson), ("x", x.toJson)]
+  | .caseSum s l r => Json.mkObj [("k", "caseSum"), ("s", s.toJson), ("l", l.toJson), ("r", r.toJson)]
+  | .none a => Json.mkObj [("k", "none"), ("type", a.toJson)]
+  | .some x => Json.mkObj [("k", "some"), ("x", x.toJson)]
+  | .caseOption o n s => Json.mkObj [("k", "caseOption"), ("o", o.toJson), ("none", n.toJson), ("some", s.toJson)]
+  | .ok e x => Json.mkObj [("k", "ok"), ("other", e.toJson), ("x", x.toJson)]
+  | .err a x => Json.mkObj [("k", "err"), ("other", a.toJson), ("x", x.toJson)]
+  | .caseResult r e a => Json.mkObj [("k", "caseResult"), ("r", r.toJson), ("error", e.toJson), ("ok", a.toJson)]
+  | .call n p b a => Json.mkObj [("k", "call"), ("name", n), ("param", p.toJson), ("body", b.toJson), ("arg", a.toJson)]
+
+partial def UExpr.fromJson (j : Json) : Except String UExpr := do
+  let k ← j.getObjValAs? String "k"
+  let e (f : String) : Except String UExpr := do UExpr.fromJson (← j.getObjVal? f)
+  let t (f : String) : Except String Ty := do Ty.fromJson (← j.getObjVal? f)
+  match k with
+  | "var" => pure (.var (← j.getObjValAs? Nat "i"))
+  | "bool" => pure (.litBool (← j.getObjValAs? Bool "v"))
+  | "nat" => pure (.litNat (← parseNatStr (← j.getObjValAs? String "v")))
+  | "int" => pure (.litInt (← parseIntStr (← j.getObjValAs? String "v")))
+  | "unit" => pure .unit
+  | "enumLit" => pure (.enumLit (← t "type") (← j.getObjValAs? Nat "i"))
+  | "enumEq" => pure (.enumEq (← e "a") (← e "b"))
+  | "let" => pure (.let_ (← e "e") (← e "body"))
+  | "if" => pure (.ite (← e "c") (← e "t") (← e "f"))
+  | "bin" => pure (.bin (← j.getObjValAs? String "op") (← e "a") (← e "b"))
+  | "un" => pure (.un (← j.getObjValAs? String "op") (← e "a"))
+  | "pair" => pure (.pair (← e "a") (← e "b"))
+  | "fst" => pure (.fst (← e "p"))
+  | "snd" => pure (.snd (← e "p"))
+  | "inl" => pure (.inl (← t "other") (← e "x"))
+  | "inr" => pure (.inr (← t "other") (← e "x"))
+  | "caseSum" => pure (.caseSum (← e "s") (← e "l") (← e "r"))
+  | "none" => pure (.none (← t "type"))
+  | "some" => pure (.some (← e "x"))
+  | "caseOption" => pure (.caseOption (← e "o") (← e "none") (← e "some"))
+  | "ok" => pure (.ok (← t "other") (← e "x"))
+  | "err" => pure (.err (← t "other") (← e "x"))
+  | "caseResult" => pure (.caseResult (← e "r") (← e "error") (← e "ok"))
+  | "call" => pure (.call (← j.getObjValAs? String "name") (← t "param") (← e "body") (← e "arg"))
+  | other => throw s!"unknown IR node kind '{other}'"
+
+/-- A serialised definition: a closed unary function with a stable id. -/
+structure UDef where
+  id : String
+  param : Ty
+  result : Ty
+  body : UExpr
+
+/-- A type-checked definition. -/
+structure Def where
+  id : String
+  param : Ty
+  result : Ty
+  body : Expr [param] result
+
+def Def.erase (d : Def) : UDef := { id := d.id, param := d.param, result := d.result, body := d.body.erase }
+
+def isStableId (s : String) : Bool :=
+  match s.toList with
+  | c :: cs => c.isLower && c.toNat < 128 &&
+      cs.all fun d => (d.isAlphanum || d == '_' || d == '.') && d.toNat < 128
+  | [] => false
+
+def checkDef (d : UDef) : Except String Def := do
+  unless isStableId d.id do throw s!"invalid stable id '{d.id}'"
+  let ⟨ρ, b⟩ ← check [d.param] d.body |>.mapError (s!"{d.id}: " ++ ·)
+  if h : ρ = d.result then pure { id := d.id, param := d.param, result := d.result, body := h ▸ b }
+  else throw s!"{d.id}: declared result {repr d.result} but body has type {repr ρ}"
+
+def moduleToJson (name : String) (defs : List UDef) : Json :=
+  Json.mkObj [("irVersion", (irVersion : Json)), ("module", name),
+    ("defs", Json.arr (defs.toArray.map fun d => Json.mkObj [
+      ("id", d.id), ("param", d.param.toJson), ("result", d.result.toJson), ("body", d.body.toJson)]))]
+
+/-- Parse and re-type-check a serialised module. -/
+def loadModule (j : Json) : Except String (String × List Def) := do
+  let v ← j.getObjValAs? Nat "irVersion"
+  unless v == irVersion do throw s!"unsupported irVersion {v}"
+  let name ← j.getObjValAs? String "module"
+  let ds ← j.getObjValAs? (Array Json) "defs"
+  let mut out := #[]
+  let mut seen : List String := []
+  for dj in ds do
+    let d : UDef := { id := ← dj.getObjValAs? String "id", param := ← Ty.fromJson (← dj.getObjVal? "param"),
+                      result := ← Ty.fromJson (← dj.getObjVal? "result"),
+                      body := ← UExpr.fromJson (← dj.getObjVal? "body") }
+    if seen.contains d.id then throw s!"duplicate definition id '{d.id}'"
+    seen := d.id :: seen
+    out := out.push (← checkDef d)
+  return (name, out.toList)
+
+end DomainC.IR
