@@ -38,7 +38,9 @@ for (const { name, svc } of backends) {
     const c = s.handle("u1", cmd("cancel", 24));
     if (!c.ok) throw new Error("cancel refused");
     // paid 1000 for the period starting day 14; 10 of 30 days used → 1000*20/30 = 666
-    eq(c.events.map((e) => [e.kind, e.amount]), [["cancelled", 0n], ["refunded", 666n]], "cancel events");
+    eq(c.events, [{ kind: "cancelled" }, { kind: "refunded", amount: 666n }], "cancel events (discriminated union)");
+    const refund = c.events.find((e) => e.kind === "refunded");
+    ok(refund !== undefined && refund.kind === "refunded" && refund.amount === 666n, "narrowing on kind");
     eq(c.state.status, "cancelled", "status");
     eq(s.netRevenue("u1"), 334n, "net revenue");
   });

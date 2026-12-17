@@ -5,10 +5,8 @@ import DomainC.Model.DataDecider
 trial → active → pastDue → (active | cancelled), plan changes, and
 cancellation with a prorated refund of the current period.
 
-* Commands and events are records with a `kind` enum (unused fields carry
-  `0`/the plan). This example predates variants (#82, ADR-0034): new code can
-  declare events as an inductive with data, e.g. `| refunded (amount : Nat)`,
-  and get a discriminated union in TypeScript (docs/guide.md).
+* Events are a variant (constructors with data, ADR-0034): a discriminated
+  union in TypeScript. Commands stay a record with a `kind` enum.
 * Time is explicit: every command carries the current `day`.
 * The refund is based on what was actually charged for the current period
   (`lastCharge`), not on the current plan's price: after a plan change the
@@ -46,15 +44,14 @@ structure Command where
   day : Nat
   deriving DecidableEq, Repr
 
-inductive EventKind where
-  | trialStarted | activated | charged | paymentFailed | planChanged | cancelled | refunded
-  deriving DecidableEq, Repr
-
-structure Event where
-  kind : EventKind
-  plan : Plan
-  day : Nat
-  amount : Nat
+inductive Event where
+  | trialStarted (plan : Plan)
+  | activated
+  | charged (amount : Nat) (day : Nat)
+  | paymentFailed (graceUntil : Nat)
+  | planChanged (plan : Plan)
+  | cancelled
+  | refunded (amount : Nat)
   deriving DecidableEq, Repr
 
 inductive Error where
@@ -79,49 +76,46 @@ def initial : Sub :=
 def decide (s : Sub) (c : Command) : Except Error (List Event) :=
   if s.status = .cancelled then .error .alreadyCancelled
   else if c.kind = .startTrial then
-    if s.status = .none then .ok [{ kind := .trialStarted, plan := c.plan, day := c.day, amount := 0 }]
+    if s.status = .none then .ok [.trialStarted c.plan]
     else .error .alreadyStarted
   else if c.kind = .activate then
     if s.status = .trial then
-      .ok [{ kind := .activated, plan := s.plan, day := c.day, amount := 0 },
-           { kind := .charged, plan := s.plan, day := c.day, amount := price s.plan }]
+      .ok [.activated, .charged (price s.plan) c.day]
     else .error .notInTrial
   else if c.kind = .paymentFailed then
     if s.status = .active then
-      .ok [{ kind := .paymentFailed, plan := s.plan, day := c.day + graceDays, amount := 0 }]
+      .ok [.paymentFailed (c.day + graceDays)]
     else .error .notActive
   else if c.kind = .paymentSucceeded then
     if s.status = .pastDue then
-      .ok [{ kind := .charged, plan := s.plan, day := c.day, amount := price s.plan }]
+      .ok [.charged (price s.plan) c.day]
     else .error .notPastDue
   else if c.kind = .expireGrace then
     if s.status = .pastDue then
-      if s.graceUntil ≤ c.day then .ok [{ kind := .cancelled, plan := s.plan, day := c.day, amount := 0 }]
+      if s.graceUntil ≤ c.day then .ok [.cancelled]
       else .error .graceNotOver
     else .error .notPastDue
   else if c.kind = .changePlan then
     if s.status = .active then
       if c.plan = s.plan then .error .samePlan
-      else .ok [{ kind := .planChanged, plan := c.plan, day := c.day, amount := 0 }]
+      else .ok [.planChanged c.plan]
     else .error .notActive
   else
     if s.status = .active then
-      .ok [{ kind := .cancelled, plan := s.plan, day := c.day, amount := 0 },
-           { kind := .refunded, plan := s.plan, day := c.day,
-             amount := prorate s.lastCharge (c.day - s.periodStart) }]
+      .ok [.cancelled, .refunded (prorate s.lastCharge (c.day - s.periodStart))]
     else if s.status = .trial ∨ s.status = .pastDue then
-      .ok [{ kind := .cancelled, plan := s.plan, day := c.day, amount := 0 }]
+      .ok [.cancelled]
     else .error .notActive
 
 def evolve (s : Sub) (e : Event) : Sub :=
-  if e.kind = .trialStarted then { s with status := .trial, plan := e.plan }
-  else if e.kind = .activated then { s with status := .active }
-  else if e.kind = .charged then
-    { s with status := .active, periodStart := e.day, lastCharge := e.amount, charged := s.charged + e.amount }
-  else if e.kind = .paymentFailed then { s with status := .pastDue, graceUntil := e.day, lastCharge := 0 }
-  else if e.kind = .planChanged then { s with plan := e.plan }
-  else if e.kind = .cancelled then { s with status := .cancelled }
-  else { s with refunded := s.refunded + e.amount, lastCharge := 0 }
+  match e with
+  | .trialStarted p => { s with status := .trial, plan := p }
+  | .activated => { s with status := .active }
+  | .charged a d => { s with status := .active, periodStart := d, lastCharge := a, charged := s.charged + a }
+  | .paymentFailed g => { s with status := .pastDue, graceUntil := g, lastCharge := 0 }
+  | .planChanged p => { s with plan := p }
+  | .cancelled => { s with status := .cancelled }
+  | .refunded a => { s with refunded := s.refunded + a, lastCharge := 0 }
 
 def replay (h : List Event) : Sub := h.foldl (fun s e => evolve s e) initial
 
@@ -176,9 +170,10 @@ theorem trial_uncharged {h : List Event} (hv : decider.Valid h)
 /-! ## Projection: net revenue (charges minus refunds) -/
 
 def revenueStep (t : Int) (e : Event) : Int :=
-  if e.kind = .charged then t + (e.amount : Int)
-  else if e.kind = .refunded then t - (e.amount : Int)
-  else t
+  match e with
+  | .charged a _ => t + (a : Int)
+  | .refunded a => t - (a : Int)
+  | _ => t
 
 def netRevenue (h : List Event) : Int := h.foldl (fun t e => revenueStep t e) 0
 

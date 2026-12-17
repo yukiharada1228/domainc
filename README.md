@@ -8,7 +8,7 @@ Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の T
 - `compiler/` — Lean 4（意味論・証明・公理監査・コード生成、`domainc-worker`）
 - `cmd/domainc`, `internal/` — Go CLI（worker の起動・プロトコル検査・成果物の公開のみ）
 - `examples/order/` — Order ドメイン
-- `examples/subscription/` — サブスクリプション課金（データ付き Decider、日割り返金、不変条件「返金総額 ≤ 課金総額」の証明、抽象化）と、生成コードを外部依存なしで使う利用側アプリ（`app/`）
+- `examples/subscription/` — サブスクリプション課金（データ付き Decider、イベントは variant、日割り返金、不変条件「返金総額 ≤ 課金総額」の証明、抽象化）と、生成コードを外部依存なしで使う利用側アプリ（`app/`）
 - `protocol/v1.schema.json` — worker プロトコル（正本）
 
 Go バイナリだけでは動作しません。ビルド済みの Lean worker が必要です。
