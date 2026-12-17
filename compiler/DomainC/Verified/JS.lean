@@ -26,7 +26,7 @@ inductive JVal where
   deriving Inhabited
 
 inductive JOp2 where
-  | add | sub | mul | natSub | lt | le | eqv | and | or
+  | add | sub | mul | natSub | natDiv | natMod | lt | le | eqv | and | or
   deriving DecidableEq, Repr
 
 inductive JOp1 where
@@ -72,6 +72,9 @@ def evalOp2 : JOp2 → JVal → JVal → Option JVal
   | .sub, .big a, .big b => some (.big (a - b))
   | .mul, .big a, .big b => some (.big (a * b))
   | .natSub, .big a, .big b => some (.big (if b ≤ a then a - b else 0))
+  -- JS BigInt `/` and `%` truncate and throw on 0n; the prelude helpers guard 0n.
+  | .natDiv, .big a, .big b => some (.big (if b = 0 then 0 else a.tdiv b))
+  | .natMod, .big a, .big b => some (.big (if b = 0 then a else a.tmod b))
   | .lt, .big a, .big b => some (.bool (decide (a < b)))
   | .le, .big a, .big b => some (.bool (decide (a ≤ b)))
   | .eqv, .big a, .big b => some (.bool (decide (a = b)))

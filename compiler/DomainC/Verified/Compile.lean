@@ -16,6 +16,8 @@ def binJ {a b c : Ty} : BinOp a b c → JOp2
   | .natSub => .natSub
   | .intSub => .sub
   | .natMul | .intMul => .mul
+  | .natDiv => .natDiv
+  | .natMod => .natMod
   | .natEq | .intEq | .boolEq => .eqv
   | .natLt | .intLt => .lt
   | .natLe | .intLe => .le
@@ -123,7 +125,18 @@ theorem nodup_get_eq {cs : List String} (h : cs.Nodup) (i j : Fin cs.length) :
 
 theorem binJ_correct {a b c : Ty} (op : BinOp a b c) (x : a.denote) (y : b.denote) :
     evalOp2 (binJ op) (encode a x) (encode b y) = some (encode c (op.eval x y)) := by
-  cases op <;> simp [binJ, evalOp2, encode, BinOp.eval]
+  cases op
+  case natDiv =>
+    by_cases h : y = 0
+    · subst h; simp [binJ, evalOp2, encode, BinOp.eval]
+    · have h' : (y : Int) ≠ 0 := by exact_mod_cast h
+      simp only [binJ, evalOp2, encode, BinOp.eval, h', if_false, Int.ofNat_tdiv]
+  case natMod =>
+    by_cases h : y = 0
+    · subst h; simp [binJ, evalOp2, encode, BinOp.eval]
+    · have h' : (y : Int) ≠ 0 := by exact_mod_cast h
+      simp only [binJ, evalOp2, encode, BinOp.eval, h', if_false, Int.ofNat_tmod]
+  all_goals simp [binJ, evalOp2, encode, BinOp.eval]
   all_goals first
     | exact Int.ofNat_inj
     | omega

@@ -108,7 +108,7 @@ def emitBranch (resVar : String) (head : String) (b₁ : Array String × String)
 /-- Names defined by the prelude or generated per module; user functions
 must not take them. -/
 def generatedNames : List String :=
-  ["ok", "err", "toNat", "natAdd", "natSub", "natMul", "decodeNat", "decodeInt", "field",
+  ["ok", "err", "toNat", "natAdd", "natSub", "natMul", "natDiv", "natMod", "decodeNat", "decodeInt", "field",
    "tagOf", "Nat", "Option", "Sum", "Result", "DECIMAL", "arg", "hasOwn", "exactKeys"]
 
 /-- `v<n>`, `dec<n>`, `enc<n>` and `decode_…`/`encode_…` are generated names. -/
@@ -145,6 +145,8 @@ def binTS {a b c : Ty} : BinOp a b c → String → String → String
   | .natAdd, x, y => s!"natAdd({x}, {y})"
   | .natSub, x, y => s!"natSub({x}, {y})"
   | .natMul, x, y => s!"natMul({x}, {y})"
+  | .natDiv, x, y => s!"natDiv({x}, {y})"
+  | .natMod, x, y => s!"natMod({x}, {y})"
   | .natEq, x, y | .intEq, x, y | .boolEq, x, y => s!"({x} === {y})"
   | .natLt, x, y | .intLt, x, y => s!"({x} < {y})"
   | .natLe, x, y | .intLe, x, y => s!"({x} <= {y})"
@@ -347,6 +349,14 @@ export function natSub(a: Nat, b: Nat): Nat {
 }
 export function natMul(a: Nat, b: Nat): Nat {
   return (a * b) as Nat;
+}
+/** Lean Nat division: truncating, x / 0 = 0. */
+export function natDiv(a: Nat, b: Nat): Nat {
+  return (b === 0n ? 0n : a / b) as Nat;
+}
+/** Lean Nat remainder: x % 0 = x. */
+export function natMod(a: Nat, b: Nat): Nat {
+  return (b === 0n ? a : a % b) as Nat;
 }
 const DECIMAL = /^(0|-?[1-9][0-9]*)$/;
 export function decodeInt(j: unknown): Result<bigint, string> {

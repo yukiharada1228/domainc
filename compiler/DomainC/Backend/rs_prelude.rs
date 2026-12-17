@@ -108,6 +108,32 @@ impl BigInt {
 }
 /// Lean Nat subtraction (saturating).
 pub fn nat_sub(a: &BigInt, b: &BigInt) -> BigInt { if a.lt(b) { BigInt::zero() } else { a.sub(b) } }
+fn shl1_mag(v: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(v.len() + 1);
+    let mut c = 0u32;
+    for &x in v { out.push((x << 1) | c); c = x >> 31; }
+    if c != 0 { out.push(c); }
+    out
+}
+/// Binary long division of magnitudes; `b` must be non-empty (non-zero).
+fn divmod_mag(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    let mut q = vec![0u32; a.len()];
+    let mut r: Vec<u32> = vec![];
+    for i in (0..a.len() * 32).rev() {
+        r = shl1_mag(&r);
+        if (a[i / 32] >> (i % 32)) & 1 == 1 { if r.is_empty() { r.push(1); } else { r[0] |= 1; } }
+        if cmp_mag(&r, b) != Ordering::Less { r = sub_mag(&r, b); q[i / 32] |= 1 << (i % 32); }
+    }
+    (trim(q), trim(r))
+}
+/// Lean Nat division (x / 0 = 0); arguments are non-negative.
+pub fn nat_div(a: &BigInt, b: &BigInt) -> BigInt {
+    if b.mag.is_empty() { BigInt::zero() } else { BigInt::mk(false, divmod_mag(&a.mag, &b.mag).0) }
+}
+/// Lean Nat remainder (x % 0 = x); arguments are non-negative.
+pub fn nat_mod(a: &BigInt, b: &BigInt) -> BigInt {
+    if b.mag.is_empty() { a.clone() } else { BigInt::mk(false, divmod_mag(&a.mag, &b.mag).1) }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Sum<A, B> { L(A), R(B) }

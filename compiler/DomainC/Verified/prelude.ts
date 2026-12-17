@@ -7,6 +7,16 @@ export function natSub(a: bigint, b: bigint): bigint {
   return b <= a ? a - b : 0n;
 }
 
+/** Lean Nat division (x / 0 = 0); mirrors JOp2.natDiv. */
+export function natDiv(a: bigint, b: bigint): bigint {
+  return b === 0n ? 0n : a / b;
+}
+
+/** Lean Nat remainder (x % 0 = x); mirrors JOp2.natMod. */
+export function natMod(a: bigint, b: bigint): bigint {
+  return b === 0n ? a : a % b;
+}
+
 type Desc =
   | { readonly k: "bool" } | { readonly k: "unit" } | { readonly k: "nat" } | { readonly k: "int" }
   | { readonly k: "enum"; readonly cs: ReadonlyArray<string> }

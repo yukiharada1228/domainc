@@ -29,6 +29,14 @@ export function natSub(a: Nat, b: Nat): Nat {
 export function natMul(a: Nat, b: Nat): Nat {
   return (a * b) as Nat;
 }
+/** Lean Nat division: truncating, x / 0 = 0. */
+export function natDiv(a: Nat, b: Nat): Nat {
+  return (b === 0n ? 0n : a / b) as Nat;
+}
+/** Lean Nat remainder: x % 0 = x. */
+export function natMod(a: Nat, b: Nat): Nat {
+  return (b === 0n ? a : a % b) as Nat;
+}
 const DECIMAL = /^(0|-?[1-9][0-9]*)$/;
 export function decodeInt(j: unknown): Result<bigint, string> {
   if (!exactKeys(j, ["$int"])) return err("expected {\"$int\": decimal string}");

@@ -1,6 +1,7 @@
 import DomainC
 import Account
 import Bank
+import Tests.Fixtures.DivMod
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -37,4 +38,17 @@ def main : IO UInt32 := do
   let .ok mutB := IR.checkModule mutU | IO.eprintln "mutation does not type-check"; return 1
   let (okMB, _) ← Verified.validateLowering `Bank mutB sigsB
   IO.println s!"{if okMB then "FAIL" else "PASS"} wrong Bank lowering is rejected"
-  return if ok && !okM && okB && !okMB then 0 else 1
+  -- #81: Nat division and remainder
+  let envD ← Verification.loadEnv #[`Tests.Fixtures.DivMod, `DomainC]
+  let nsD := [``DivModFix.prorate, ``DivModFix.leftover]
+  let (resD, _, _) ← (Frontend.lowerDeclsWithSigs nsD).toIO ctx { env := envD }
+  let .ok (defsD, sigsD) := resD | IO.eprintln "DivMod lowering failed"; return 1
+  let (okD, msgsD) ← Verified.validateLowering `Tests.Fixtures.DivMod defsD sigsD
+  IO.println s!"{if okD then "PASS" else "FAIL"} div/mod lowering validates {msgsD.take 2}"
+  -- mutation: leftover computes division instead of remainder
+  let mutDU := defsD.map fun d =>
+    if d.id == "DivModFix.leftover" then { d.erase with body := .bin "nat.div" (.fst (.var 0)) (.snd (.var 0)) } else d.erase
+  let .ok mutD := IR.checkModule mutDU | IO.eprintln "div/mod mutation does not type-check"; return 1
+  let (okMD, _) ← Verified.validateLowering `Tests.Fixtures.DivMod mutD sigsD
+  IO.println s!"{if okMD then "FAIL" else "PASS"} wrong div/mod lowering is rejected"
+  return if ok && !okM && okB && !okMB && okD && !okMD then 0 else 1

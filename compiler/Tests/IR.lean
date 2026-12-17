@@ -49,7 +49,9 @@ theorem withdraw_exact : withdrawT.eval (.cons ((5 : Nat), (5 : Nat)) .nil) = .o
 #guard !(check [] (.var 0)).toBool
 #guard !(check [] (.fst (.litNat 0))).toBool
 #guard !(check [] (.enumLit (.enum "S" ["a"]) 1)).toBool
-#guard !(check [] (.bin "nat.div" (.litNat 1) (.litNat 1))).toBool   -- division unsupported
+#guard (check [] (.bin "nat.div" (.litNat 1) (.litNat 1))).toBool     -- Nat division (#81)
+#guard !(check [] (.bin "int.div" (.litInt 1) (.litInt 1))).toBool   -- Int division unsupported
+#guard !(check [] (.bin "nat.div" (.litInt 1) (.litNat 1))).toBool   -- ill-typed division
 #guard !(check [] (.callRef "f" (.litBool true))).toBool          -- unknown function
 -- Call by reference into a definition table (#50).
 def incU : UDef := { id := "m.inc", param := .nat, result := .nat, body := .bin "nat.add" (.var 0) (.litNat 1), export_ := false }
