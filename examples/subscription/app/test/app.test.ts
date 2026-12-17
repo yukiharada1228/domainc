@@ -22,6 +22,12 @@ function ok(cond: boolean, what: string): void { if (!cond) throw new Error(what
 const nat = (n: number) => BigInt(n) as D.Nat;
 const cmd = (kind: D.CommandKind, day: number, plan: D.Plan = "basic"): D.Command => ({ kind, plan, day: nat(day) });
 
+// #115: both backends expose the same types (Nat is a branded bigint in
+// both), so a value from one can be used where the other's type is expected.
+const sameState: D.Sub = V.replay([]);
+const sameEvents: ReadonlyArray<V.Event> = D.replay([]).status === "none" ? [] : [];
+void sameState; void sameEvents;
+
 // Both generated modules satisfy the same service interface.
 const backends = [
   { name: "default", svc: () => new SubscriptionService(D) },
@@ -38,7 +44,7 @@ for (const { name, svc } of backends) {
     const c = s.handle("u1", cmd("cancel", 24));
     if (!c.ok) throw new Error("cancel refused");
     // paid 1000 for the period starting day 14; 10 of 30 days used → 1000*20/30 = 666
-    eq(c.events, [{ kind: "cancelled" }, { kind: "refunded", amount: 666n }], "cancel events (discriminated union)");
+    eq(c.events, [{ kind: "cancelled" }, { kind: "refunded", amount: nat(666) }], "cancel events (discriminated union)");
     const refund = c.events.find((e) => e.kind === "refunded");
     ok(refund !== undefined && refund.kind === "refunded" && refund.amount === 666n, "narrowing on kind");
     eq(c.state.status, "cancelled", "status");
