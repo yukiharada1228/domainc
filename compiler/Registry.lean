@@ -5,6 +5,7 @@ import Expense
 import Ledger
 import Bank
 import Subscription
+import Inventory
 /-!
 # Production entry-point registry (P1)
 
@@ -67,6 +68,17 @@ def entries : List DomainC.Worker.Entry := [
     abstraction := some (``Domain.Subscription.absState, ``Domain.Subscription.decide, ``Domain.Subscription.evolve),
     abstractDomain := some ``Domain.Subscription.isValid,
     eventSchemas := [``Domain.Subscription.Event],
-    fileStem := "subscription", source := some "../examples/subscription/Subscription.lean" } ]
+    fileStem := "subscription", source := some "../examples/subscription/Subscription.lean" },
+  { name := "Domain.Inventory", module := `Inventory, dataDecider := true,
+    safety := [``Domain.Inventory.step_preserves, ``Domain.Inventory.replay_safe,
+               ``Domain.Inventory.reserved_le_onHand, ``Domain.Inventory.orders_unique,
+               ``Domain.Inventory.ship_only_reserved, ``Domain.Inventory.adjust_records_reason,
+               ``Domain.Inventory.replay_eq, ``Domain.Inventory.replay_isValid],
+    irDecls := [``Domain.Inventory.initial, ``Domain.Inventory.decide, ``Domain.Inventory.evolve,
+                ``Domain.Inventory.replay],
+    abstraction := some (``Domain.Inventory.absState, ``Domain.Inventory.decide, ``Domain.Inventory.evolve),
+    abstractDomain := some ``Domain.Inventory.isValid,
+    eventSchemas := [``Domain.Inventory.Event],
+    fileStem := "inventory", source := some "../examples/inventory/Inventory.lean" } ]
 
 end DomainC.Registry
