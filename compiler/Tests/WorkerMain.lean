@@ -5,6 +5,7 @@ import Tests.Fixtures.RecursiveOrder
 import Tests.Fixtures.WeakClaims
 import Tests.Fixtures.Explore
 import Tests.Fixtures.Variants
+import Tests.Fixtures.Reached
 import Tests.Fixtures.ListOps
 /-! Test-only worker: production entries plus negative fixtures. Never shipped. -/
 open DomainC
@@ -52,7 +53,13 @@ def testEntries : List Worker.Entry := Registry.entries ++ [
   -- #111: list operations desugared to foldl
   { name := "Test.ListOps", module := `Tests.Fixtures.ListOps, safety := [``ListOpsFix.has_add],
     irDecls := [``ListOpsFix.bump, ``ListOpsFix.drop, ``ListOpsFix.has, ``ListOpsFix.allPositive,
-                ``ListOpsFix.lookup, ``ListOpsFix.add, ``ListOpsFix.qtys], fileStem := "listops" } ]
+                ``ListOpsFix.lookup, ``ListOpsFix.add, ``ListOpsFix.qtys], fileStem := "listops" },
+  -- #117: an abstract state only reachable through commands
+  { name := "Test.Reached", module := `Tests.Fixtures.Reached, dataDecider := true,
+    safety := [``ReachedFix.clear_empties],
+    irDecls := [``ReachedFix.decide, ``ReachedFix.evolve],
+    abstraction := some (``ReachedFix.absState, ``ReachedFix.decide, ``ReachedFix.evolve),
+    fileStem := "reached" } ]
 
 
 def main : IO UInt32 := Worker.main testEntries

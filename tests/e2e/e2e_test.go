@@ -1286,6 +1286,21 @@ func TestAbstractGraph(t *testing.T) {
 	}
 }
 
+// #117: states reached by accepted commands are explored as well, so an
+// abstract state that no boundary sample is in (a list holding 7) still gets
+// its outgoing edges; the no-reachability notice stays.
+func TestAbstractGraphReachedStates(t *testing.T) {
+	code, out := runCLI(t, "domainc-worker-test", "graph", "--entry", "Test.Reached", "--abstract")
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	for _, want := range []string{"I_ABSTRACT_UNDERAPPROX", "other --> seven", "seven --> other", "seven --> seven"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
 const goFixtureHarness = `package main
 
 import (

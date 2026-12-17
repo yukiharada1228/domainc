@@ -37,7 +37,8 @@ def absName (j : Json) : String := match j.getStr? with
 /-- Build the observed abstract graph from IR definitions:
 `decide : (S × C) → Result E (List Ev)`, `evolve : (S × Ev) → S`,
 `abs : S → AbsState`. -/
-def abstractGraph (decide evolve abs : Def) (domain : Option Def) (cap : Nat := 64) :
+def abstractGraph (decide evolve abs : Def) (domain : Option Def) (cap : Nat := 64)
+    (depth : Nat := 2) (maxStates : Nat := 256) :
     Except String (List AbsEdge × List String) := do
   let .prod sTy cTy := decide.param | throw "decide must take (state, command)"
   let mut states : List Json := []
@@ -49,22 +50,35 @@ def abstractGraph (decide evolve abs : Def) (domain : Option Def) (cap : Nat := 
   let cmds := TestGen.samples cap cTy
   let mut edges : List AbsEdge := []
   let mut seenAbs : List String := []
-  for s in states do
-    let a0 := absName (← abs.evalJson s)
-    unless seenAbs.contains a0 do seenAbs := seenAbs ++ [a0]
-    for c in cmds do
-      let r ← decide.evalJson (Json.arr #[s, c])
-      match r.getObjValAs? String "_tag" with
-      | .ok "Ok" =>
-        let evs ← (r.getObjValAs? (Array Json) "value")
-        let mut st := s
-        for ev in evs do
-          st ← evolve.evalJson (Json.arr #[st, ev])
-        let a1 := absName (← abs.evalJson st)
-        let lbl := cmdLabel c
-        unless edges.any (fun e => e.src == a0 && e.label == lbl && e.dst == a1) do
-          edges := edges ++ [{ src := a0, label := lbl, dst := a1, witness := Json.mkObj [("state", s), ("command", c)] }]
-      | _ => pure ()
+  -- #117: states reached by accepted commands are explored too (bounded
+  -- breadth-first: `depth` rounds, at most `maxStates` states in all), so
+  -- abstract states that only commands produce get outgoing edges. Reached
+  -- states come from real transitions; nothing is claimed about the rest.
+  let mut seen : List Json := states
+  let mut frontier := states
+  for _ in [0:depth + 1] do
+    let mut next : List Json := []
+    for s in frontier do
+      let a0 := absName (← abs.evalJson s)
+      unless seenAbs.contains a0 do seenAbs := seenAbs ++ [a0]
+      for c in cmds do
+        let r ← decide.evalJson (Json.arr #[s, c])
+        match r.getObjValAs? String "_tag" with
+        | .ok "Ok" =>
+          let evs ← (r.getObjValAs? (Array Json) "value")
+          let mut st := s
+          for ev in evs do
+            st ← evolve.evalJson (Json.arr #[st, ev])
+          let a1 := absName (← abs.evalJson st)
+          unless seenAbs.contains a1 do seenAbs := seenAbs ++ [a1]
+          let lbl := cmdLabel c
+          unless edges.any (fun e => e.src == a0 && e.label == lbl && e.dst == a1) do
+            edges := edges ++ [{ src := a0, label := lbl, dst := a1, witness := Json.mkObj [("state", s), ("command", c)] }]
+          if seen.length < maxStates && !seen.contains st then
+            seen := seen ++ [st]
+            next := next ++ [st]
+        | _ => pure ()
+    frontier := next
   return (edges, seenAbs)
 
 def abstractMermaid (edges : List AbsEdge) (absStates : List String) : String :=
