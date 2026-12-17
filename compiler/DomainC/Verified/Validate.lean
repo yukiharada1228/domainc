@@ -48,37 +48,41 @@ def binSrc {a b c : Ty} (o : BinOp a b c) : String := "." ++ (reprStr o).drop ("
 def unSrc {a b : Ty} (o : UnOp a b) : String := "." ++ (reprStr o).drop ("DomainC.IR.UnOp.".length)
 
 /-- Typed IR expression as Lean source (elaborated against its type). -/
-partial def exprSrc {Γ : Ctx} {τ : Ty} : Expr Γ τ → String
+partial def exprSrc (calls : List (String × Nat)) {Γ : Ctx} {τ : Ty} : Expr Γ τ → String
   | .var x => s!"(.var {varSrc x})"
   | .litBool b => s!"(.litBool {b})"
   | .litNat n => s!"(.litNat {n})"
   | .litInt i => s!"(.litInt ({i}))"
   | .unit => ".unit"
   | .enumLit i => s!"(.enumLit ⟨{i.val}, by decide⟩)"
-  | .enumEq a b => s!"(.enumEq {exprSrc a} {exprSrc b})"
-  | .let_ e b => s!"(.let_ {exprSrc e} {exprSrc b})"
-  | .ite c t f => s!"(.ite {exprSrc c} {exprSrc t} {exprSrc f})"
-  | .bin o a b => s!"(.bin {binSrc o} {exprSrc a} {exprSrc b})"
-  | .un o a => s!"(.un {unSrc o} {exprSrc a})"
-  | .pair a b => s!"(.pair {exprSrc a} {exprSrc b})"
-  | .fst p => s!"(.fst {exprSrc p})"
-  | .snd p => s!"(.snd {exprSrc p})"
-  | .inl b x => s!"(.inl {tySrc b} {exprSrc x})"
-  | .inr a x => s!"(.inr {tySrc a} {exprSrc x})"
-  | .caseSum s l r => s!"(.caseSum {exprSrc s} {exprSrc l} {exprSrc r})"
+  | .enumEq a b => s!"(.enumEq {exprSrc calls a} {exprSrc calls b})"
+  | .let_ e b => s!"(.let_ {exprSrc calls e} {exprSrc calls b})"
+  | .ite c t f => s!"(.ite {exprSrc calls c} {exprSrc calls t} {exprSrc calls f})"
+  | .bin o a b => s!"(.bin {binSrc o} {exprSrc calls a} {exprSrc calls b})"
+  | .un o a => s!"(.un {unSrc o} {exprSrc calls a})"
+  | .pair a b => s!"(.pair {exprSrc calls a} {exprSrc calls b})"
+  | .fst p => s!"(.fst {exprSrc calls p})"
+  | .snd p => s!"(.snd {exprSrc calls p})"
+  | .inl b x => s!"(.inl {tySrc b} {exprSrc calls x})"
+  | .inr a x => s!"(.inr {tySrc a} {exprSrc calls x})"
+  | .caseSum s l r => s!"(.caseSum {exprSrc calls s} {exprSrc calls l} {exprSrc calls r})"
   | .none a => s!"(.none {tySrc a})"
-  | .some x => s!"(.some {exprSrc x})"
-  | .caseOption o n s => s!"(.caseOption {exprSrc o} {exprSrc n} {exprSrc s})"
-  | .ok e x => s!"(.ok {tySrc e} {exprSrc x})"
-  | .err a x => s!"(.err {tySrc a} {exprSrc x})"
-  | .caseResult r e a => s!"(.caseResult {exprSrc r} {exprSrc e} {exprSrc a})"
+  | .some x => s!"(.some {exprSrc calls x})"
+  | .caseOption o n s => s!"(.caseOption {exprSrc calls o} {exprSrc calls n} {exprSrc calls s})"
+  | .ok e x => s!"(.ok {tySrc e} {exprSrc calls x})"
+  | .err a x => s!"(.err {tySrc a} {exprSrc calls x})"
+  | .caseResult r e a => s!"(.caseResult {exprSrc calls r} {exprSrc calls e} {exprSrc calls a})"
   | .nil a => s!"(.nil {tySrc a})"
-  | .cons x xs => s!"(.cons {exprSrc x} {exprSrc xs})"
-  | .foldl st i xs => s!"(.foldl {exprSrc st} {exprSrc i} {exprSrc xs})"
-  | @Expr.wrap _ n fs t x => s!"(.wrap (n := {lq n}) (fs := {lstr fs}) {exprSrc x})"
-  | .unwrap x => s!"(.unwrap {exprSrc x})"
+  | .cons x xs => s!"(.cons {exprSrc calls x} {exprSrc calls xs})"
+  | .foldl st i xs => s!"(.foldl {exprSrc calls st} {exprSrc calls i} {exprSrc calls xs})"
+  | @Expr.wrap _ n fs t x => s!"(.wrap (n := {lq n}) (fs := {lstr fs}) {exprSrc calls x})"
+  | .unwrap x => s!"(.unwrap {exprSrc calls x})"
   | @Expr.call _ σ ρ name body arg =>
-    s!"(.call {lq name} ({exprSrc body} : DomainC.IR.Expr [{tySrc σ}] {tySrc ρ}) {exprSrc arg})"
+    -- #114: a call to an already validated definition refers to its `ir_j`
+    -- (validated once, used as a rewrite rule) instead of inlining the body
+    match calls.lookup name with
+    | some j => s!"(.call {lq name} ir_{j} {exprSrc calls arg})"
+    | none => s!"(.call {lq name} ({exprSrc calls body} : DomainC.IR.Expr [{tySrc σ}] {tySrc ρ}) {exprSrc calls arg})"
 
 /-- User enums and records mentioned by a type (for generated instances). -/
 partial def userTypes : Ty → List Ty
@@ -149,7 +153,7 @@ def instanceSrc (k : Nat) : Ty → String
 case-splitting enum fields (so IR enum indices meet Lean constructors).
 Each tactic must run on *every* goal (#92): a preceding `cases` multiplies
 the goals, so callers wrap each one in `all_goals`, never chain with `;`. -/
-def destructure (v : String) (t : Ty) (k : Nat) : List String :=
+partial def destructure (v : String) (t : Ty) (k : Nat) : List String :=
   if t.isVariant then  -- #82: split by constructor, naming the fields
     match t with
     | .named _ cs inner =>
@@ -179,10 +183,26 @@ def destructure (v : String) (t : Ty) (k : Nat) : List String :=
       obt ++ cases
     | none => []
   | .enum _ _ => [s!"cases {v}"]
+  -- #110: split an `Option` parameter, then its payload (in the `some` goal)
+  | .option inner =>
+    [s!"rcases {v} with _ | {v}_o"] ++ (destructure s!"{v}_o" inner k).map (s!"try " ++ ·)
   | _ => []
 
 /-- Run each tactic on all goals, in order. -/
 def onAllGoals (tacs : List String) : List String := tacs.map fun t => s!"all_goals ({t})"
+
+/-- A pattern splitting a record-typed value into fields, recursively (#114):
+the term (anonymous constructors) and the variables it binds. Other types
+(enums, variants, lists, …) stay one variable. -/
+partial def recordPattern (v : String) : Ty → String × List String
+  | t@(.named _ fs inner) =>
+    if t.isVariant then (v, [v]) else
+    match inner.components fs.length with
+    | some cs =>
+      let parts := ((List.range cs.length).zip cs).map fun (j, c) => recordPattern s!"{v}_{j}" c
+      ("⟨" ++ ", ".intercalate (parts.map (·.1)) ++ "⟩", parts.flatMap (·.2))
+    | none => (v, [v])
+  | _ => (v, [v])
 
 /-- Generate the validation file for an entry. -/
 def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
@@ -191,9 +211,26 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
   let isEnum : Ty → Bool := fun | .enum _ _ => true | _ => false
   let tys := found.filter isEnum ++ (found.filter (!isEnum ·)).reverse
   let insts := (List.range tys.length).zip tys |>.map fun (k, t) => instanceSrc k t
-  let unfold := ", ".intercalate (sigs.map fun s => s.decl.toString)
-  let thms := (List.range defs.length).zip defs |>.filterMap fun (i, d) => do
+  -- the generated `@[simp]` lemmas of the instances (#114)
+  let instLemmas := String.join (((List.range tys.length).zip tys).map fun (k, t) => match t with
+    | .named _ cs _ =>
+      if t.isVariant then String.join ((List.range cs.length).map fun v => s!", inst_{k}_v{v}") else s!", inst_{k}_s"
+    | .enum _ cs => String.join ((List.range cs.length).map fun c => s!", inst_{k}_c{c}")
+    | _ => "")
+  let indexed := (List.range defs.length).zip defs
+  let thms := indexed |>.filterMap fun (i, d) => do
     let sig ← sigs.find? (·.id == d.id)
+    -- #114: calls to definitions validated before this one (callees are
+    -- lowered, hence listed, before their callers) use their theorems
+    let calls := indexed.filterMap fun (j, dj) => if j < i then some (dj.id, j) else none
+    let body := exprSrc calls d.body
+    let callees := (calls.map (·.2)).filter fun j => (body.splitOn s!" ir_{j} ").length > 1
+    let hcs := callees.map (s!"hc_{·}")
+    let hcList := String.join (hcs.map (", " ++ ·))
+    -- fallback for a fold step whose element is split by constructor (the
+    -- callee's theorem no longer applies): unfold the callee on both sides
+    let calleeUnfold := String.join (callees.map fun j =>
+      s!", ir_{j}" ++ ((indexed.find? (·.1 == j)).bind (fun (_, dj) => (sigs.find? (·.id == dj.id)).map (", " ++ ·.decl.toString))).getD "")
     let xs := (List.range sig.params.length).map (s!"x{·}")
     let binders := " ".intercalate ((xs.zip sig.params).map fun (x, t) => s!"({x} : {t})")
     let arg := if xs.isEmpty then "()" else nestConv xs
@@ -201,12 +238,16 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     let envS := if xs.isEmpty then "(DomainC.IR.Env.cons (τ := .unit) () .nil)" else s!"(.cons {conv} .nil)"
     let app := if xs.isEmpty then s!"@{sig.decl}" else s!"(@{sig.decl} {" ".intercalate xs})"
     let quant := if xs.isEmpty then "" else s!"∀ {binders}, "
-    let part1 := s!"def ir_{i} : DomainC.IR.Expr [{tySrc d.param}] {tySrc d.result} :=\n  {exprSrc d.body}\n\n"
+    let part1 := s!"def ir_{i} : DomainC.IR.Expr [{tySrc d.param}] {tySrc d.result} :=\n  {body}\n\n"
     let part2 := s!"theorem tv_{i} : {quant}(ir_{i}).eval {envS} = DomainC.Verified.ToIR.conv {app} := by\n"
     let argTys : List Ty := match d.param.components xs.length with
       | some cs => if xs.isEmpty then [] else cs
       | none => []
-    let introS := if xs.isEmpty then "" else s!"  intro {" ".intercalate xs}\n"
+    -- each callee's theorem, with its argument in the simp normal form the
+    -- caller's argument reaches (records split into fields)
+    let convNorm := "DomainC.Verified.conv_prod, DomainC.Verified.conv_list, DomainC.Verified.conv_nat, DomainC.Verified.conv_int, DomainC.Verified.conv_bool, DomainC.Verified.conv_nat_eq_id, DomainC.Verified.conv_int_eq_id, DomainC.Verified.conv_bool_eq_id, List.map_id_fun, id_eq" ++ instLemmas
+    let haveS := String.join (callees.map fun j => s!"  have hc_{j} := @tvc_{j}\n  try simp only [{convNorm}] at hc_{j}\n")
+    let introS := (if xs.isEmpty then "" else s!"  intro {" ".intercalate xs}\n") ++ haveS
     -- #95: split records first, unfold once, then case-split enum fields one
     -- at a time, simplifying after each split so that branches are pruned
     -- before the next split (instead of simplifying the full product of cases).
@@ -218,8 +259,13 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     -- With a fold, a `simp` between splits would normalise the fold's step
     -- function out of the shape `foldl_conv'` expects: split first there.
     let progressive := elemTy.isNone
-    let simpS := s!"DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}"
-    let unfoldS := s!"  all_goals (simp only [{simpS}, DomainC.Verified.conv_ite]; try simp only [List.foldl_map, List.map_id_fun, id_eq])\n"
+    let simpS := s!"DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {sig.decl}{hcList}"
+    -- #114: with callees, normalise the arguments' representation in the
+    -- same pass, so their theorems apply before enum parameters are split
+    -- (not for folds over a list parameter: `foldl_conv'` needs the fold's
+    -- step in its unnormalised shape)
+    let normS := if callees.isEmpty || !progressive then "" else ", " ++ convNorm
+    let unfoldS := s!"  all_goals (simp only [{simpS}, DomainC.Verified.conv_ite{normS}]; try simp only [List.foldl_map, List.map_id_fun, id_eq])\n"
     let part3 :=
       if progressive then
         let destrS := String.join ((onAllGoals obtains).map fun t => s!"  {t}\n")
@@ -231,20 +277,39 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
       | some et =>
         let dd := "; ".intercalate (onAllGoals (destructure "fa" d.result 90 ++ destructure "fe" et 91))
         let dd := if dd == "" then "skip" else dd
-        s!"  all_goals try (apply DomainC.Verified.foldl_conv' <;> first | (intro fa fe; {dd}; all_goals (simp [{simpS}] <;> try ((repeat' split) <;> simp_all <;> try omega))) | simp [{simpS}])\n"
+        -- #114: when the step calls a validated definition, splitting only
+        -- the accumulator keeps the element as `conv fe` for its theorem
+        let ddAcc := "; ".intercalate (onAllGoals ((destructure "fa" d.result 90).filter (·.startsWith "obtain")))
+        let ddAcc := if ddAcc == "" then "skip" else ddAcc
+        s!"  all_goals try (apply DomainC.Verified.foldl_conv' <;> first | (intro fa fe; {ddAcc}; all_goals simp [{simpS}]; done) | (intro fa fe; {dd}; all_goals (simp [{simpS}{calleeUnfold}] <;> try ((repeat' split) <;> simp_all <;> try omega))) | simp [{simpS}{calleeUnfold}])\n"
       | none => ""
+    -- #110: a `match` on an `if` (e.g. a lookup returning `Option`): split both
+    -- matches, then the `if`s in the resulting equations, so both sides are
+    -- resolved by the same conditions (all or nothing: otherwise unchanged)
     -- #111: folds produced by desugaring list operations become the library
     -- functions again before the generic simplification. `dsimp` first: it
     -- also reduces environment lookups inside `Decidable` instances, which
     -- `simp` leaves alone and which would otherwise mention the accumulator.
     let desugarS := ", ".intercalate (["foldl_cons_map", "foldl_cons_filter", "foldl_or_any", "foldl_and_all", "foldl_find_rev",
-      "foldl_cons_filter_prop", "foldl_cons_filter_not", "foldl_find_rev_prop", "foldr_find", "foldr_find_prop"].flatMap fun l => [s!"DomainC.Verified.{l}", s!"DomainC.Verified.{l}_ir"]) ++
+      "foldl_cons_filter_prop", "foldl_cons_filter_not", "foldl_find_rev_prop", "foldr_find", "foldr_find_prop", "foldl_cons_filter_map_prop", "foldl_cons_filter_map_not"].flatMap fun l => [s!"DomainC.Verified.{l}", s!"DomainC.Verified.{l}_ir"]) ++
       ", List.map_reverse, List.reverse_reverse, List.map_map, List.filter_map, List.any_map, List.all_map, List.find?_map, Function.comp_def, Option.or_none, DomainC.Verified.conv_option_map"
-    let part4 := foldStep ++ s!"  all_goals try dsimp only [{simpS}]\n  all_goals try simp only [{desugarS}]\n  all_goals try simp [{desugarS}]\n  all_goals try ((intros; (repeat' split) <;> simp_all <;> try omega); done)\n  all_goals try ((repeat' split) <;> simp_all <;> try omega)\n\n"
+    let part4 := foldStep ++ s!"  all_goals try dsimp only [{simpS}]\n  all_goals try simp only [{desugarS}]\n  all_goals try simp [{desugarS}{hcList}]\n  all_goals try ((intros; (repeat' split) <;> simp_all <;> try omega); done)\n  all_goals first | done | ((repeat' split) <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | (split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | skip\n  all_goals try ((repeat' split) <;> (try subst_vars) <;> simp_all <;> try omega)\n  all_goals ((repeat' (first | (split at *) | done)) <;> (try subst_vars) <;> (try dsimp only [DomainC.IR.Ty.denote] at *) <;> (try omega) <;> (try simp_all) <;> (try omega))\n  all_goals try ((intros; split <;> simp_all); done)\n\n"
+    -- (last line: a value split out of an `Option` is substituted, and its
+    -- IR-typed projections unfolded, so `omega` sees plain `Nat` facts)
     -- composition with the verified backend: Lean definition ↦ JExpr semantics
     let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv {envS}) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"
     let part6 := s!"  intros\n  rw [← tv_{i}]\n  exact DomainC.Verified.compile_correct _ _ (by decide)\n"
-    pure (part1 ++ part2 ++ part3 ++ part4 ++ part5 ++ part6)
+    -- #114: the theorem in the form callers rewrite with
+    let part7 :=
+      if xs.isEmpty then s!"theorem tvc_{i} : (ir_{i}).eval (DomainC.IR.Env.cons (τ := .unit) () .nil) = DomainC.Verified.ToIR.conv @{sig.decl} := tv_{i}\n\n"
+      else
+        let pats := ((xs.zip argTys).zip sig.params).map fun ((x, t), lt) =>
+          let (tm, vs) := recordPattern x t
+          (if vs.length == 1 && vs == [x] then tm else s!"({tm} : {lt})", vs)
+        let vars := pats.flatMap (·.2)
+        let tms := pats.map (·.1)
+        s!"theorem tvc_{i} : ∀ {" ".intercalate vars}, (ir_{i}).eval (.cons (DomainC.Verified.ToIR.conv {nestConv tms}) .nil) = DomainC.Verified.ToIR.conv (@{sig.decl} {" ".intercalate tms}) := by\n  intros; exact tv_{i} {" ".intercalate (xs.map fun _ => "_")}\n\n"
+    pure (part1 ++ part2 ++ part3 ++ part4 ++ part5 ++ part6 ++ part7)
   s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option linter.unusedSimpArgs false\n\n" ++
     "\n\n".intercalate insts ++ "\n\n" ++ "\n".intercalate thms
 

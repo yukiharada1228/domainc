@@ -155,8 +155,9 @@ open LowerTest in
   -- #111: `++` is desugared to foldl
   expectVal ``lappend (.cons (n 1) (.cons (n 2) (.nil .nat))) "[1, 2, 1, 2]"
   expectReject ``fact "recursion is not supported"
-  -- #82: pattern matching on Option is still rejected (Option.casesOn is not a user type)
-  expectReject ``viaMatch "pattern matching on 'Option' is not supported"
+  -- #110: pattern matching on Option is lowered to caseOption
+  expectVal ``viaMatch (.some (n 7)) "7"
+  expectVal ``viaMatch (.none .nat) "0"
   expectReject ``implicitArg "implicit/instance parameter"
   expectReject ``poly "universe-polymorphic"
   expectReject ``ioDef "unsupported type"
