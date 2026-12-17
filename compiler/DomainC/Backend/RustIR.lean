@@ -65,7 +65,13 @@ def unRs {a b : Ty} : UnOp a b → String → String
 
 mutual
 partial def ex {Γ : Ctx} {τ : Ty} (names : List String) (d : Nat) : Expr Γ τ → M String
-  | .var x => pure s!"{(names[x.toNat]?).getD "unreachable!()"}.clone()"
+  | @Expr.var _ τ x =>
+    let v := (names[x.toNat]?).getD "unreachable!()"
+    -- #100: Copy types (enums are `&'static str`, bool, unit) need no clone;
+    -- cloning a `&'static str` in a comparison trips suspicious_double_ref_op.
+    match τ with
+    | .enum _ _ | .bool | .unit => pure v
+    | _ => pure s!"{v}.clone()"
   | .litBool b => pure (if b then "true" else "false")
   | .litNat n => pure (bigLit n)
   | .litInt i => pure (bigLit i)
