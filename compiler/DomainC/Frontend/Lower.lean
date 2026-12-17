@@ -246,6 +246,12 @@ def enumChain (ty : Ty) : List (Nat × UExpr) → UExpr
   | [(_, b)] => b
   | (i, b) :: rest => .ite (.enumEq (.var 0) (.enumLit ty i)) b (enumChain ty rest)
 
+/-- `List α` as a Lean type. -/
+def listTy (α : Expr) : Expr := mkApp (mkConst ``List [levelZero]) α
+
+/-- Reverse a list: `foldl (fun acc x => x :: acc) [] xs` (#111). -/
+def revList (ty : Ty) (xs : UExpr) : UExpr := .foldl (.cons (.var 0) (.var 1)) (.nil ty) xs
+
 /-! ## Terms -/
 
 mutual
@@ -382,6 +388,13 @@ partial def lowerCasesOn (ind : Name) (args : Array Expr) : LowerM (Option UExpr
     return some r
   return none
 
+/-- Lower `fun acc x => k (lower (f x))` as a `foldl` step: `x` at de
+Bruijn 0, the accumulator (of Lean type `accTy`) at 1 (#111). -/
+partial def lowerStep (accTy elemTy f : Expr) (k : UExpr → LowerM UExpr) : LowerM UExpr := do
+  withLocalDeclD `acc accTy fun a => withLocalDeclD `x elemTy fun xv => do
+    withReader (fun c => { c with binders := xv.fvarId! :: a.fvarId! :: c.binders }) do
+      k (← lower (mkApp f xv).headBeta)
+
 partial def lowerApp (e : Expr) : LowerM UExpr := do
   let fn := e.getAppFn.consumeMData
   let args := e.getAppArgs
@@ -452,6 +465,38 @@ partial def lowerApp (e : Expr) : LowerM UExpr := do
   if f == ``List.length && n == 2 then
     let _ ← lowerTy args[0]!
     return .foldl (.bin "nat.add" (.var 1) (.litNat 1)) (.litNat 0) (← lower args[1]!)
+  -- #111: map / filter / any / all / find? / append, desugared to `foldl`
+  -- (the IR has no other list primitive; `DomainC.Verified.ListDesugar`
+  -- relates each fold back to the library function for validation)
+  if f == ``List.map && n == 4 then
+    let (α, β) := (args[0]!, args[1]!)
+    let tb ← lowerTy β
+    let step ← lowerStep (listTy β) α args[2]! fun fx => pure (.cons fx (.var 1))
+    return revList tb (.foldl step (.nil tb) (← lower args[3]!))
+  if f == ``List.filter && n == 3 then
+    let α := args[0]!
+    let ta ← lowerTy α
+    let step ← lowerStep (listTy α) α args[1]! fun px => pure (.ite px (.cons (.var 0) (.var 1)) (.var 1))
+    return revList ta (.foldl step (.nil ta) (← lower args[2]!))
+  if (f == ``List.any || f == ``List.all) && n == 3 then
+    let α := args[0]!
+    let _ ← lowerTy α
+    let op := if f == ``List.any then "bool.or" else "bool.and"
+    let step ← lowerStep (c0 ``Bool) α args[2]! fun px => pure (.bin op (.var 1) px)
+    return .foldl step (.litBool (f == ``List.all)) (← lower args[1]!)
+  if f == ``List.find? && n == 3 then
+    let α := args[0]!
+    let ta ← lowerTy α
+    let step ← lowerStep (mkApp (mkConst ``Option [levelZero]) α) α args[1]! fun px =>
+      pure (.ite px (.some (.var 0)) (.var 1))
+    return .foldl step (.none ta) (revList ta (← lower args[2]!))
+  if (f == ``List.append && n == 3) || (f == ``HAppend.hAppend && n == 6 && args[0]!.isAppOf ``List) then
+    let (α, xs, ys) := if n == 3 then (args[0]!, args[1]!, args[2]!) else (args[0]!.appArg!, args[4]!, args[5]!)
+    if n == 6 then
+      unless args[3]!.isAppOf ``instHAppendOfAppend && args[3]!.appArg!.isAppOf ``List.instAppend do
+        fail s!"non-standard instance in {← showE e}"
+    let ta ← lowerTy α
+    return .foldl (.cons (.var 0) (.var 1)) (← lower ys) (revList ta (← lower xs))
   -- pattern matching (#82): a matcher is unfolded to its `casesOn` tree
   let env ← getEnv
   -- (the matcher extension is not populated in environments imported by the
