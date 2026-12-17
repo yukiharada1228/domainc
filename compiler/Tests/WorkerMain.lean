@@ -4,6 +4,7 @@ import Tests.Fixtures.OverrideOrder
 import Tests.Fixtures.RecursiveOrder
 import Tests.Fixtures.WeakClaims
 import Tests.Fixtures.Explore
+import Tests.Fixtures.Variants
 /-! Test-only worker: production entries plus negative fixtures. Never shipped. -/
 open DomainC
 
@@ -42,7 +43,11 @@ def testEntries : List Worker.Entry := Registry.entries ++ [
   { name := "Test.ExploreOk", module := `Tests.Fixtures.Explore, machine := some ``Domain.Order.spec,
     invariantCheck := some ``Test.Explore.anything, safety := [], fileStem := "exploreok" },
   { name := "Test.MachineWithLogic", module := `Tests.Fixtures.RecursiveOrder, machine := some ``Domain.Order.spec,
-    safety := [], fileStem := "mwl", irDecls := [``Test.RecursiveOrder.ok] } ]
+    safety := [], fileStem := "mwl", irDecls := [``Test.RecursiveOrder.ok] },
+  -- #82: variants (constructors with data) and pattern matching
+  { name := "Test.Variants", module := `Tests.Fixtures.Variants,
+    safety := [``VariantFix.apply_cancelled, ``VariantFix.apply_refund_paid],
+    irDecls := [``VariantFix.apply, ``VariantFix.emit, ``VariantFix.proRevenue], fileStem := "variants" } ]
 
 
 def main : IO UInt32 := Worker.main testEntries

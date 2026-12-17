@@ -56,7 +56,9 @@ partial def samples (cap : Nat) : Ty → List Json
     let xs := samples cap a
     ([Json.arr #[]] ++ (xs.map fun x => Json.arr #[x]) ++
       (pairs cap xs xs |>.map fun (x, y) => Json.arr #[x, y])).take cap
-  | .named _ fs t =>
+  | ty@(.named _ fs t) =>
+    if ty.isVariant then samples cap t  -- #82: a variant is its nested sum
+    else
     -- right-nested product samples, re-keyed by field name
     (samples cap t).filterMap fun j => toRecord fs j
 where

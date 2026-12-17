@@ -83,7 +83,14 @@ partial def exprSrc {Γ : Ctx} {τ : Ty} : Expr Γ τ → String
 /-- User enums and records mentioned by a type (for generated instances). -/
 partial def userTypes : Ty → List Ty
   | t@(.enum _ _) => [t]
-  | t@(.named _ _ inner) => t :: userTypes inner
+  | t@(.named _ cs inner) =>
+    if t.isVariant then
+      -- #82: the per-constructor records are not Lean types; their fields are
+      let leaves := (inner.alternatives cs.length).getD []
+      t :: leaves.flatMap fun l => match l with
+        | .named _ _ li => userTypes li
+        | _ => []
+    else t :: userTypes inner
   | .prod a b | .sum a b | .result a b => userTypes a ++ userTypes b
   | .option a | .list a => userTypes a
   | _ => []
@@ -102,7 +109,37 @@ def instanceSrc (k : Nat) : Ty → String
       s!"@[simp] theorem inst_{k}_eq{i} (x : @{n}) : ((DomainC.Verified.ToIR.conv x : DomainC.IR.Ty.denote {tySrc t}) = ⟨{i}, by decide⟩) ↔ x = @{n}.{c} := by\n  cases x <;> decide\n" ++
       s!"@[simp] theorem inst_{k}_eqn{i} (x : @{n}) : ((DomainC.Verified.ToIR.conv x : Fin {cs.length}) = ({i} : Fin {cs.length})) ↔ x = @{n}.{c} := by\n  cases x <;> decide"
     s!"instance inst_{k} : DomainC.Verified.ToIR @{n} {tySrc t} where\n  conv\n" ++ "\n".intercalate arms ++ "\n" ++ "\n".intercalate lemmas
-  | t@(.named n fs _) =>
+  | t@(.named n cs inner) =>
+    if t.isVariant then
+      -- #82: constructor ↦ injection into the nested sum of field tuples
+      let leaves := (inner.alternatives cs.length).getD []
+      let nAlt := leaves.length
+      let inj (i : Nat) (v : String) : String :=
+        let core := if i + 1 == nAlt then v else s!"Sum.inl ({v})"
+        (List.range (min i (nAlt - 1))).foldl (fun acc _ => s!"Sum.inr ({acc})") core
+      let fieldTys (l : Ty) : List Ty := match l with
+        | .named _ fs li => (li.components fs.length).getD []
+        | _ => []
+      let arms := ((List.range nAlt).zip (cs.zip leaves)).map fun (i, (c, l)) =>
+        let ftys := fieldTys l
+        let xs := (List.range ftys.length).map (s!"f{·}")
+        let pat := if xs.isEmpty then s!"@{n}.{c}" else s!"@{n}.{c} {" ".intercalate xs}"
+        -- ascribe each field's IR type: instance search is keyed on it
+        let val := nestConv ((xs.zip ftys).map fun ((x : String), (ft : Ty)) => s!"(DomainC.Verified.ToIR.conv {x} : DomainC.IR.Ty.denote {tySrc ft})")
+        (pat, inj i (if xs.isEmpty then "()" else val), xs)
+      let lemmas := ((List.range nAlt).zip arms).map fun (i, (pat, val, xs)) =>
+        let q := if xs.isEmpty then "" else s!"∀ {" ".intercalate xs}, "
+        s!"@[simp] theorem inst_{k}_v{i} : {q}(DomainC.Verified.ToIR.conv ({pat}) : DomainC.IR.Ty.denote {tySrc t}) = {val} := by
+  {if xs.isEmpty then "rfl" else "intros; rfl"}"
+      s!"instance inst_{k} : DomainC.Verified.ToIR @{n} {tySrc t} where
+  conv
+" ++
+        "
+".intercalate (arms.map fun (pat, val, _) => s!"    | {pat} => {val}") ++ "
+" ++ "
+".intercalate lemmas
+    else
+    let fs := cs
     let body := nestConv (fs.map fun f => s!"DomainC.Verified.ToIR.conv a.{f}")
     s!"instance inst_{k} : DomainC.Verified.ToIR @{n} {tySrc t} where\n  conv a := {body}\n" ++
     s!"@[simp] theorem inst_{k}_s (a : @{n}) : (DomainC.Verified.ToIR.conv a : DomainC.IR.Ty.denote {tySrc t}) = {body} := rfl"
@@ -113,6 +150,23 @@ case-splitting enum fields (so IR enum indices meet Lean constructors).
 Each tactic must run on *every* goal (#92): a preceding `cases` multiplies
 the goals, so callers wrap each one in `all_goals`, never chain with `;`. -/
 def destructure (v : String) (t : Ty) (k : Nat) : List String :=
+  if t.isVariant then  -- #82: split by constructor, naming the fields
+    match t with
+    | .named _ cs inner =>
+      let leaves := (inner.alternatives cs.length).getD []
+      let fieldTys (l : Ty) : List Ty := match l with
+        | .named _ fs li => (li.components fs.length).getD []
+        | _ => []
+      let pats := ((List.range leaves.length).zip leaves).map fun (i, l) =>
+        let names := (List.range (fieldTys l).length).map fun j => s!"{v}_{k}_{i}_{j}"
+        "⟨" ++ ", ".intercalate names ++ "⟩"
+      let enumCases := ((List.range leaves.length).zip leaves).flatMap fun (i, l) =>
+        ((List.range (fieldTys l).length).zip (fieldTys l)).filterMap fun (j, ft) => match ft with
+          | .enum _ _ => some s!"try cases {v}_{k}_{i}_{j}"
+          | _ => none
+      [s!"rcases {v} with {" | ".intercalate pats}"] ++ enumCases
+    | _ => []
+  else
   match t with
   | .named _ fs inner =>
     match inner.components fs.length with

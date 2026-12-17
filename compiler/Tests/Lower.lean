@@ -54,6 +54,41 @@ def pointFree : Nat → Nat := satSub 3
 def callsFact (n : Nat) : Nat := fact n
 def listy (n : Nat) : List Nat := [n]
 
+-- #82: variants (constructors with data) and pattern matching
+inductive Ev where
+  | charged (amount : Nat)
+  | refunded (amount : Nat) (day : Nat)
+  | cancelled
+  deriving DecidableEq, Repr
+
+def amt (e : Ev) : Nat := match e with
+  | .charged a => a
+  | .refunded a _ => a
+  | .cancelled => 0
+def mkRefund (a d : Nat) : Ev := .refunded a d
+def isCharge (e : Ev) : Bool := match e with
+  | .charged _ => true
+  | _ => false
+def viaCases (e : Ev) : Nat := Ev.casesOn (motive := fun _ => Nat) e (fun a => a + 1) (fun a d => a + d) 7
+def colorNum (c : Color) : Nat := match c with
+  | .red => 1
+  | .green => 2
+  | .blue => 3
+def acctSum (a : Acct) : Nat := match a with
+  | ⟨b, l⟩ => b + l
+def totalCharged (es : List Ev) : Nat := es.foldl (fun t e => match e with | .charged a => t + a | _ => t) 0
+-- review: an anonymous field's fallback name must not clash with a real one
+inductive Clash where
+  | c (f1 : Nat) (_ : Nat)
+  | d
+def mkClash (a b : Nat) : Clash := .c a b
+def clashSum (x : Clash) : Nat := match x with
+  | .c a b => a + b
+  | .d => 0
+def natMatch (n : Nat) : Nat := match n with
+  | 0 => 1
+  | _ + 1 => 2
+
 end LowerTest
 
 /-- Lower `n`, apply it to the untyped argument literal `arg`, evaluate. -/
@@ -119,7 +154,8 @@ open LowerTest in
   expectReject ``lnamed "allow-list"
   expectReject ``lappend "allow-list"
   expectReject ``fact "recursion is not supported"
-  expectReject ``viaMatch "match expressions are not supported"
+  -- #82: pattern matching on Option is still rejected (Option.casesOn is not a user type)
+  expectReject ``viaMatch "pattern matching on 'Option' is not supported"
   expectReject ``implicitArg "implicit/instance parameter"
   expectReject ``poly "universe-polymorphic"
   expectReject ``ioDef "unsupported type"
@@ -139,3 +175,36 @@ open LowerTest in
   expectReject ``pointFree "bind all"
   expectReject ``callsFact "recursion is not supported"
   expectVal ``listy (n 4) "[4]"   -- lists are supported since D20
+  -- #82: variants and pattern matching
+  let evTy ← match ← lowerDecls [``mkRefund] with
+    | .ok ds => match ds.getLast? with
+      | some d => pure d.result
+      | none => throwError "no definitions"
+    | .error d => throwError d.render
+  unless evTy.isVariant do throwError "Ev should lower to a variant, got {repr evTy}"
+  expectVal ``mkRefund (.pair (n 5) (n 9)) "LowerTest.Ev inr inl LowerTest.Ev.refunded (5, 9)"
+  match ← lowerDecls [``amt, ``isCharge, ``viaCases, ``totalCharged] with
+  | .error d => throwError d.render
+  | .ok _ => pure ()
+  let some alts := (match evTy with | .named _ cs t => t.alternatives cs.length | _ => none) | throwError "alts"
+  let charged (k : Nat) : UExpr := .wrap evTy (.inl (.sum alts[1]! alts[2]!) (.wrap alts[0]! (n k)))
+  let refunded (a d : Nat) : UExpr := .wrap evTy (.inr alts[0]! (.inl alts[2]! (.wrap alts[1]! (.pair (n a) (n d)))))
+  let cancelled : UExpr := .wrap evTy (.inr alts[0]! (.inr alts[1]! (.wrap alts[2]! .unit)))
+  expectVal ``amt (charged 4) "4"
+  expectVal ``amt (refunded 6 2) "6"
+  expectVal ``amt cancelled "0"
+  expectVal ``isCharge (charged 0) "true"
+  expectVal ``isCharge (refunded 1 1) "false"
+  expectVal ``isCharge cancelled "false"
+  expectVal ``viaCases (charged 4) "5"
+  expectVal ``viaCases (refunded 6 2) "8"
+  expectVal ``viaCases cancelled "7"
+  expectVal ``totalCharged (.cons (charged 3) (.cons cancelled (.cons (charged 4) (.cons (refunded 9 1) (.nil evTy))))) "7"
+  expectVal ``colorNum (.enumLit color 2) "3"
+  expectVal ``acctSum (a 4 5) "9"
+  unless (amt (.charged 4), amt (.refunded 6 2), amt .cancelled, viaCases .cancelled, colorNum .blue) == (4, 6, 0, 7, 3) do
+    throwError "Lean evaluation disagrees with expectations (variants)"
+  expectReject ``natMatch "pattern matching on 'Nat' is not supported"
+  match ← lowerDecls [``mkClash, ``clashSum] with
+  | .error d => throwError d.render
+  | .ok _ => pure ()

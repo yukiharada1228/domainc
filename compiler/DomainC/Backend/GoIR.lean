@@ -214,7 +214,13 @@ partial def codecIdx (τ : Ty) : M Nat := do
   let i := (← get).codecs.size
   modify fun st => { st with codecs := st.codecs.push (τ, i) }
   let T := tyGo τ
-  let (dec, enc) ← match τ with
+  -- #82: a variant is its nested sum
+  let inner? : Option Ty := match τ with
+    | .named _ _ t => if τ.isVariant then some t else none
+    | _ => none
+  let (dec, enc) ← if let some t := inner? then (do
+      let k ← codecIdx t
+      pure (s!"return dec{k}(j)", s!"return enc{k}(v)")) else match τ with
     | .bool => pure ("b, ok := j.(bool)\n\tif !ok {\n\t\treturn false, fmt.Errorf(\"expected boolean\")\n\t}\n\treturn b, nil", "return v")
     | .unit => pure ("if j != nil {\n\t\treturn struct{}{}, fmt.Errorf(\"expected null\")\n\t}\n\treturn struct{}{}, nil", "return nil")
     | .nat => pure ("return decodeBig(j, \"$nat\", false)", "return map[string]any{\"$nat\": v.String()}")
@@ -255,7 +261,9 @@ partial def codecIdx (τ : Ty) : M Nat := do
         | c :: cs' => s!"Pair[{tyGo c}, {tyGo (cs'.foldr (fun t acc => if acc == .unit then t else .prod t acc) .unit)}]\{Fst: f{i}, Snd: {build (i+1) cs'}}"
       let keys := ", ".intercalate (fs.map q)
       let encs := ", ".intercalate (((List.range n).zip (fs.zip idxs)).map fun (i, (f, k)) => s!"{q f}: enc{k}(v{path i})")
-      pure (s!"var z {T}\n\tm, ok := exactObj(j, []string\{{keys}})\n\tif !ok \{\n\t\treturn z, fmt.Errorf(\"bad record\")\n\t}\n" ++ "\n".intercalate decs ++ s!"\n\treturn {build 0 cs}, nil",
+      -- a record without fields reads no members (#82)
+      let mv := if n == 0 then "_" else "m"
+      pure (s!"var z {T}\n\t{mv}, ok := exactObj(j, []string\{{keys}})\n\tif !ok \{\n\t\treturn z, fmt.Errorf(\"bad record\")\n\t}\n" ++ "\n".intercalate decs ++ s!"\n\treturn {build 0 cs}, nil",
             s!"return map[string]any\{{encs}}")
     | .list a => do
       let ia ← codecIdx a

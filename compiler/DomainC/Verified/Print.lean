@@ -113,7 +113,9 @@ partial def desc : Ty → String
   | .sum a b => s!"\{ k: \"sum\", a: {desc a}, b: {desc b} }"
   | .option a => s!"\{ k: \"option\", a: {desc a} }"
   | .result e a => s!"\{ k: \"result\", e: {desc e}, a: {desc a} }"
-  | .named _ fs t => "{ k: \"record\", fs: [" ++ ", ".intercalate (fs.map q) ++ s!"], t: {desc t} }"
+  | ty@(.named _ fs t) =>
+    if ty.isVariant then desc t  -- #82: a variant is its nested sum
+    else "{ k: \"record\", fs: [" ++ ", ".intercalate (fs.map q) ++ s!"], t: {desc t} }"
   | .list a => s!"\{ k: \"list\", a: {desc a} }"
 
 def prelude : String := include_str "prelude.ts"
@@ -145,10 +147,11 @@ def emitModule (v : DomainC.Verification.VerifiedIR) : Except String String := d
   let reserved := ["natSub", "natDiv", "natMod", "Desc", "DECIMAL", "own", "exact", "get", "ok", "err",
     "splitN", "joinN", "components", "decodeV", "encodeV", "toRep", "fromRep", "Result"] ++
     ((defs.filter (·.export_)).map fun (d : Def) => d.id.map fun c => if c == '.' then '_' else c)
-  let api := Backend.TSApi.emit "bigint" reserved (fun n => n.startsWith "f_" || n.startsWith "D_" ||
-      n.startsWith "decode_" || n.startsWith "encode_") defs fun d arg =>
+  let callV := fun (d : Def) (arg : String) =>
     let tsn := d.id.map fun c => if c == '.' then '_' else c
     s!"fromRep(D_{tsn}_res, {tsn}(toRep(D_{tsn}_arg, {arg}) as {tsTy d.param})) as {Backend.TSApi.apiTy "bigint" [] none d.result}"
+  let api := Backend.TSApi.emit "bigint" reserved (fun n => n.startsWith "f_" || n.startsWith "D_" ||
+      n.startsWith "decode_" || n.startsWith "encode_") defs callV (tuples := true)
   return "\n\n".intercalate ([header, prelude] ++ st.fns.toList.map (·.2) ++ entries ++ api) ++ "\n"
 
 end DomainC.Verified

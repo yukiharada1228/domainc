@@ -73,6 +73,22 @@ def components : Nat → Ty → Option (List Ty)
   | 1, t => some [t]
   | n + 2, .prod a b => (components (n + 1) b).map (a :: ·)
   | _, _ => none
+
+/-- Split a right-nested sum into exactly `n ≥ 1` alternatives. -/
+def alternatives : Nat → Ty → Option (List Ty)
+  | 0, _ => none
+  | 1, t => some [t]
+  | n + 2, .sum a b => (alternatives (n + 1) b).map (a :: ·)
+  | _, _ => none
+
+/-- A variant (#82): an inductive whose constructors carry data, encoded as
+`named T [c₁, …, cₙ] (sum A₁ (sum A₂ … Aₙ))` with `n ≥ 2` alternatives, one
+per constructor (each `Aᵢ` a record of the constructor's fields). `named` is
+a transparent wrapper, so the semantics is that of the nested sum. A record
+never has this shape (its payload splits into a product). -/
+def isVariant : Ty → Bool
+  | .named _ cs t => cs.length ≥ 2 && (t.alternatives cs.length).isSome && (t.components cs.length).isNone
+  | _ => false
 end Ty
 
 end DomainC.IR
