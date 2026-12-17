@@ -129,6 +129,16 @@ theorem conv_option_map {α : Type} [ToIR α a] (o : Option α) :
     (ToIR.conv o : (Ty.option a).denote) = o.map (fun x => ToIR.conv x) := by
   cases o <;> rfl
 
+theorem foldl_cons_filter_map_prop_ir {α : Type} (P : α → Prop) [DecidablePred P] (f : α → a.denote)
+    (init : (Ty.list a).denote) (l : List α) :
+    List.foldl (fun (acc : (Ty.list a).denote) x => if P x then f x :: acc else acc) init l =
+      ((l.filter (fun x => decide (P x))).map f).reverse ++ init := foldl_cons_filter_map_prop P f init l
+
+theorem foldl_cons_filter_map_not_ir {α : Type} (P : α → Prop) [DecidablePred P] (f : α → a.denote)
+    (init : (Ty.list a).denote) (l : List α) :
+    List.foldl (fun (acc : (Ty.list a).denote) x => if P x then acc else f x :: acc) init l =
+      ((l.filter (fun x => !decide (P x))).map f).reverse ++ init := foldl_cons_filter_map_not P f init l
+
 end
 
 end DomainC.Verified
