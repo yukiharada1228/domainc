@@ -5,8 +5,10 @@ import DomainC.Model.DataDecider
 trial → active → pastDue → (active | cancelled), plan changes, and
 cancellation with a prorated refund of the current period.
 
-* Commands and events are records with a `kind` enum: constructors with
-  payload are not lowered yet (#82), so unused fields carry `0`/the plan.
+* Commands and events are records with a `kind` enum (unused fields carry
+  `0`/the plan). This example predates variants (#82, ADR-0034): new code can
+  declare events as an inductive with data, e.g. `| refunded (amount : Nat)`,
+  and get a discriminated union in TypeScript (docs/guide.md).
 * Time is explicit: every command carries the current `day`.
 * The refund is based on what was actually charged for the current period
   (`lastCharge`), not on the current plan's price: after a plan change the
