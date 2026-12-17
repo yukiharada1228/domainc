@@ -1441,3 +1441,33 @@ func TestRustPreludeJSON(t *testing.T) {
 		t.Errorf("%s", out)
 	}
 }
+
+// #85: commands that need a finite machine explain what to do instead.
+func TestNoMachineGuidance(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	cases := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"explore", "--entry", "Domain.Bank"}, []string{"E_NO_MACHINE", "data decider", "graph --entry Domain.Bank --abstract", "testgen"}},
+		{[]string{"graph", "--entry", "Domain.Bank"}, []string{"E_NO_MACHINE", "'graph' needs a finite state machine", "--abstract"}},
+		{[]string{"explore", "--entry", "Domain.Ledger"}, []string{"E_NO_MACHINE", "only pure functions", "generate"}},
+		{[]string{"graph", "--entry", "Domain.Ledger", "--abstract"}, []string{"E_NO_ABSTRACTION", "abstraction := some"}},
+	}
+	for _, c := range cases {
+		var o, e bytes.Buffer
+		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+		if code := a.Run(context.Background(), c.args); code != protocol.ExitInput {
+			t.Errorf("%v: exit %d, want %d\n%s%s", c.args, code, protocol.ExitInput, o.String(), e.String())
+		}
+		all := o.String() + e.String()
+		for _, w := range c.want {
+			if !strings.Contains(all, w) {
+				t.Errorf("%v: output lacks %q:\n%s", c.args, w, all)
+			}
+		}
+	}
+}
