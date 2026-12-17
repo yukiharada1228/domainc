@@ -21,6 +21,10 @@ inductive BinOp : Ty → Ty → Ty → Type where
   /-- Lean `Nat` subtraction: saturating at 0. -/
   | natSub : BinOp .nat .nat .nat
   | natMul : BinOp .nat .nat .nat
+  /-- Lean `Nat` division: truncating, total (`x / 0 = 0`). -/
+  | natDiv : BinOp .nat .nat .nat
+  /-- Lean `Nat` remainder: total (`x % 0 = x`). -/
+  | natMod : BinOp .nat .nat .nat
   | natEq : BinOp .nat .nat .bool
   | natLt : BinOp .nat .nat .bool
   | natLe : BinOp .nat .nat .bool
@@ -45,6 +49,8 @@ def BinOp.eval {a b c : Ty} : BinOp a b c → a.denote → b.denote → c.denote
   | .natAdd, x, y => x + y
   | .natSub, x, y => x - y
   | .natMul, x, y => x * y
+  | .natDiv, x, y => x / y
+  | .natMod, x, y => x % y
   | .natEq, x, y => decide (x = y)
   | .natLt, x, y => decide (x < y)
   | .natLe, x, y => decide (x ≤ y)

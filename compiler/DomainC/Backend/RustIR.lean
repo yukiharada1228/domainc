@@ -47,6 +47,8 @@ def bigLit (i : Int) : String :=
 def binRs {a b c : Ty} : BinOp a b c → String → String → String
   | .natAdd, x, y | .intAdd, x, y => s!"({x}).add(&({y}))"
   | .natSub, x, y => s!"nat_sub(&({x}), &({y}))"
+  | .natDiv, x, y => s!"nat_div(&({x}), &({y}))"
+  | .natMod, x, y => s!"nat_mod(&({x}), &({y}))"
   | .intSub, x, y => s!"({x}).sub(&({y}))"
   | .natMul, x, y | .intMul, x, y => s!"({x}).mul(&({y}))"
   | .natEq, x, y | .intEq, x, y => s!"({x}).eq_big(&({y}))"

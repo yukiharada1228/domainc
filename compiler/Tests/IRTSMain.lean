@@ -68,14 +68,22 @@ def defs : List UDef := [
     body := .caseOption (.var 0) (.none .nat) (.some (.bin "nat.add" (.var 0) (n 1))) },
   { id := "cover.letNone", param := .nat, result := .option .nat, body := .let_ (.var 0) (.none .nat) },
   { id := "cover.foldOpt", param := .list .nat, result := .option .nat,
-    body := .foldl (.some (.var 0)) (.none .nat) (.var 0) } ]
+    body := .foldl (.some (.var 0)) (.none .nat) (.var 0) },
+  -- #81: Nat division and remainder (total: x / 0 = 0, x % 0 = x)
+  { id := "cover.divMod", param := .prod .nat .nat, result := .prod .nat .nat,
+    body := .pair (.bin "nat.div" (.fst (.var 0)) (.snd (.var 0))) (.bin "nat.mod" (.fst (.var 0)) (.snd (.var 0))) } ]
 
 def args : List (String × Json) :=
   let nat (k : Nat) := Json.mkObj [("$nat", toString k)]
   let int (k : Int) := Json.mkObj [("$int", toString k)]
   let tag (t : String) (v : Option (String × Json)) := Json.mkObj ([("_tag", Json.str t)] ++ v.toList)
   let rec3 (a : Nat) (b : Bool) (c : Int) := Json.mkObj [("a", nat a), ("b", b), ("c", Json.mkObj [("only", int c)])]
-  [ ("cover.rec", rec3 1 true 5), ("cover.rec", rec3 9007199254740993 false (-9007199254740993)),
+  let pr (a b : Nat) := Json.arr #[nat a, nat b]
+  [ ("cover.divMod", pr 7 2), ("cover.divMod", pr 7 0), ("cover.divMod", pr 0 0), ("cover.divMod", pr 0 5),
+    ("cover.divMod", pr 6 3), ("cover.divMod", pr 9007199254740993 3),
+    ("cover.divMod", pr 340282366920938463463374607431768211457 18446744073709551617),
+    ("cover.divMod", pr 18446744073709551616 4294967296),
+    ("cover.rec", rec3 1 true 5), ("cover.rec", rec3 9007199254740993 false (-9007199254740993)),
     ("cover.rec", Json.mkObj [("a", nat 1), ("b", true)]),
     ("cover.optCase", tag "None" none), ("cover.optCase", tag "Some" (some ("value", nat 41))),
     ("cover.sumCase", tag "Inl" (some ("value", nat 5))), ("cover.sumCase", tag "Inr" (some ("value", int (-9)))),

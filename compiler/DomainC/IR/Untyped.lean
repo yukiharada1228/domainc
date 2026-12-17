@@ -36,6 +36,7 @@ inductive UExpr where
 
 def BinOp.name {a b c : Ty} : BinOp a b c → String
   | .natAdd => "nat.add" | .natSub => "nat.sub" | .natMul => "nat.mul"
+  | .natDiv => "nat.div" | .natMod => "nat.mod"
   | .natEq => "nat.eq" | .natLt => "nat.lt" | .natLe => "nat.le"
   | .intAdd => "int.add" | .intSub => "int.sub" | .intMul => "int.mul"
   | .intEq => "int.eq" | .intLt => "int.lt" | .intLe => "int.le"
@@ -45,7 +46,7 @@ def UnOp.name {a b : Ty} : UnOp a b → String
   | .not => "bool.not" | .intNeg => "int.neg" | .natToInt => "nat.toInt"
 
 def binOps : List ((a : Ty) × (b : Ty) × (c : Ty) × BinOp a b c) :=
-  [⟨_, _, _, .natAdd⟩, ⟨_, _, _, .natSub⟩, ⟨_, _, _, .natMul⟩, ⟨_, _, _, .natEq⟩,
+  [⟨_, _, _, .natAdd⟩, ⟨_, _, _, .natSub⟩, ⟨_, _, _, .natMul⟩, ⟨_, _, _, .natDiv⟩, ⟨_, _, _, .natMod⟩, ⟨_, _, _, .natEq⟩,
    ⟨_, _, _, .natLt⟩, ⟨_, _, _, .natLe⟩, ⟨_, _, _, .intAdd⟩, ⟨_, _, _, .intSub⟩,
    ⟨_, _, _, .intMul⟩, ⟨_, _, _, .intEq⟩, ⟨_, _, _, .intLt⟩, ⟨_, _, _, .intLe⟩,
    ⟨_, _, _, .and⟩, ⟨_, _, _, .or⟩, ⟨_, _, _, .boolEq⟩]

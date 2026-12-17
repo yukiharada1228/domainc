@@ -45,6 +45,9 @@ def ioDef (n : Nat) : IO Nat := pure n
 def strDef (n : Nat) : String := toString n
 partial def loop (n : Nat) : Nat := loop n
 def divide (a b : Nat) : Nat := a / b
+def remainder (a b : Nat) : Nat := a % b
+def intDivide (a b : Int) : Int := a / b
+def intMod (a b : Int) : Int := a % b
 def higher (f : Nat → Nat) (n : Nat) : Nat := f n
 def curried (n : Nat) : Nat → Nat := fun m => n + m
 def pointFree : Nat → Nat := satSub 3
@@ -122,7 +125,16 @@ open LowerTest in
   expectReject ``ioDef "unsupported type"
   expectReject ``strDef "unsupported type"
   expectReject ``loop "not a definition"
-  expectReject ``divide "allow-list"
+  -- #81: Nat division/remainder are total like Lean (x / 0 = 0, x % 0 = x)
+  expectVal ``divide (.pair (n 7) (n 2)) "3"
+  expectVal ``divide (.pair (n 7) (n 0)) "0"
+  expectVal ``remainder (.pair (n 7) (n 2)) "1"
+  expectVal ``remainder (.pair (n 7) (n 0)) "7"
+  unless (divide 7 2, divide 7 0, remainder 7 2, remainder 7 0) == (3, 0, 1, 7) do
+    throwError "Lean evaluation disagrees with expectations (div/mod)"
+  -- Int division (floor vs. truncation vs. Euclidean) is not supported
+  expectReject ``intDivide "allow-list"
+  expectReject ``intMod "allow-list"
   expectReject ``higher "unsupported type"
   expectReject ``pointFree "bind all"
   expectReject ``callsFact "recursion is not supported"

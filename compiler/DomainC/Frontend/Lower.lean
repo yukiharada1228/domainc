@@ -165,6 +165,8 @@ def binTable : List (Name × Name × Expr × String) := [
   (``HAdd.hAdd, ``Nat, instH ``instHAdd ``Nat ``instAddNat, "nat.add"),
   (``HSub.hSub, ``Nat, instH ``instHSub ``Nat ``instSubNat, "nat.sub"),
   (``HMul.hMul, ``Nat, instH ``instHMul ``Nat ``instMulNat, "nat.mul"),
+  (``HDiv.hDiv, ``Nat, instH ``instHDiv ``Nat ``Nat.instDiv, "nat.div"),
+  (``HMod.hMod, ``Nat, instH ``instHMod ``Nat ``Nat.instMod, "nat.mod"),
   (``HAdd.hAdd, ``Int, instH ``instHAdd ``Int ``Int.instAdd, "int.add"),
   (``HSub.hSub, ``Int, instH ``instHSub ``Int ``Int.instSub, "int.sub"),
   (``HMul.hMul, ``Int, instH ``instHMul ``Int ``Int.instMul, "int.mul")]

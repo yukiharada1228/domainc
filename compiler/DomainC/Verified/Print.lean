@@ -32,6 +32,8 @@ def op2 (o : JOp2) (a b : String) : String :=
   match o with
   | .add => s!"({a} + {b})" | .sub => s!"({a} - {b})" | .mul => s!"({a} * {b})"
   | .natSub => s!"natSub({a}, {b})"
+  | .natDiv => s!"natDiv({a}, {b})"
+  | .natMod => s!"natMod({a}, {b})"
   | .lt => s!"({a} < {b})" | .le => s!"({a} <= {b})" | .eqv => s!"({a} === {b})"
   | .and => s!"({a} && {b})" | .or => s!"({a} || {b})"
 
