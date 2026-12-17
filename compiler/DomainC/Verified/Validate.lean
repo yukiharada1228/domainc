@@ -153,12 +153,26 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
       | some cs => if xs.isEmpty then [] else cs
       | none => []
     let introS := if xs.isEmpty then "" else s!"  intro {" ".intercalate xs}\n"
-    let destr := onAllGoals (((xs.zip argTys).zip (List.range xs.length)).flatMap fun ((x, t), k) => destructure x t k)
-    let destrS := String.join (destr.map fun t => s!"  {t}\n")
-    let simpS := s!"DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}"
-    let part3 := introS ++ destrS ++ s!"  all_goals (simp only [{simpS}, DomainC.Verified.conv_ite]; try simp only [List.foldl_map, List.map_id_fun, id_eq])\n"
+    -- #95: split records first, unfold once, then case-split enum fields one
+    -- at a time, simplifying after each split so that branches are pruned
+    -- before the next split (instead of simplifying the full product of cases).
+    let tacs := ((xs.zip argTys).zip (List.range xs.length)).flatMap fun ((x, t), k) => destructure x t k
+    let obtains := tacs.filter (·.startsWith "obtain")
+    let splits := tacs.filter (!·.startsWith "obtain")
     -- folds over lists: element and accumulator split like the parameters
     let elemTy := argTys.findSome? fun t => match t with | .list e => some e | _ => none
+    -- With a fold, a `simp` between splits would normalise the fold's step
+    -- function out of the shape `foldl_conv'` expects: split first there.
+    let progressive := elemTy.isNone
+    let simpS := s!"DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}"
+    let unfoldS := s!"  all_goals (simp only [{simpS}, DomainC.Verified.conv_ite]; try simp only [List.foldl_map, List.map_id_fun, id_eq])\n"
+    let part3 :=
+      if progressive then
+        let destrS := String.join ((onAllGoals obtains).map fun t => s!"  {t}\n")
+        let splitS := String.join (splits.map fun t => s!"  all_goals ({t}) <;> (try simp)\n")
+        introS ++ destrS ++ unfoldS ++ splitS
+      else
+        introS ++ String.join ((onAllGoals (obtains ++ splits)).map fun t => s!"  {t}\n") ++ unfoldS
     let foldStep := match elemTy with
       | some et =>
         let dd := "; ".intercalate (onAllGoals (destructure "fa" d.result 90 ++ destructure "fe" et 91))
