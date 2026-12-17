@@ -63,15 +63,20 @@ def unRs {a b : Ty} : UnOp a b → String → String
   | .intNeg, x => s!"({x}).neg()"
   | .natToInt, x => x
 
+/-- Types represented by Copy Rust values (enums are `&'static str`); a
+transparent `named` wrapper is Copy when its payload is (#106). -/
+def isCopyTy : Ty → Bool
+  | .enum _ _ | .bool | .unit => true
+  | .named _ _ t => isCopyTy t
+  | _ => false
+
 mutual
 partial def ex {Γ : Ctx} {τ : Ty} (names : List String) (d : Nat) : Expr Γ τ → M String
   | @Expr.var _ τ x =>
     let v := (names[x.toNat]?).getD "unreachable!()"
     -- #100: Copy types (enums are `&'static str`, bool, unit) need no clone;
     -- cloning a `&'static str` in a comparison trips suspicious_double_ref_op.
-    match τ with
-    | .enum _ _ | .bool | .unit => pure v
-    | _ => pure s!"{v}.clone()"
+    if isCopyTy τ then pure v else pure s!"{v}.clone()"
   | .litBool b => pure (if b then "true" else "false")
   | .litNat n => pure (bigLit n)
   | .litInt i => pure (bigLit i)

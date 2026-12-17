@@ -81,6 +81,9 @@ def defs : List UDef := [
   -- #82: a record without fields (constructor without data)
   { id := "cover.emptyRec", param := .bool, result := .sum (.named "Empty" [] .unit) .nat,
     body := .ite (.var 0) (.inl .nat (.wrap (.named "Empty" [] .unit) .unit)) (.inr (.named "Empty" [] .unit) (n 3)) },
+  -- #106: a one-field record around an enum is Copy in Rust (no clone)
+  { id := "cover.namedEnum", param := .named "Wrap" ["e"] E, result := .bool,
+    body := .let_ (.var 0) (.enumEq (.unwrap (.var 0)) (.enumLit E 1)) },
   { id := "cover.prependTwo", param := .list (.prod E .nat), result := .list (.prod E .nat),
     body := .cons (.pair (.enumLit E 0) (n 1)) (.cons (.pair (.enumLit E 1) (n 2)) (.var 0)) } ]
 
@@ -91,7 +94,8 @@ def args : List (String × Json) :=
   let rec3 (a : Nat) (b : Bool) (c : Int) := Json.mkObj [("a", nat a), ("b", b), ("c", Json.mkObj [("only", int c)])]
   let pr (a b : Nat) := Json.arr #[nat a, nat b]
   let ent (c : String) (k : Nat) := Json.arr #[Json.str c, nat k]
-  [ ("cover.emptyRec", Json.bool true), ("cover.emptyRec", Json.bool false),
+  [ ("cover.namedEnum", Json.mkObj [("e", Json.str "b")]), ("cover.namedEnum", Json.mkObj [("e", Json.str "a")]),
+    ("cover.emptyRec", Json.bool true), ("cover.emptyRec", Json.bool false),
     ("cover.enumArg", Json.str "a"), ("cover.enumArg", Json.str "c"),
     ("cover.pairList", nat 5), ("cover.prependTwo", Json.arr #[]), ("cover.prependTwo", Json.arr #[ent "c" 9]),
     ("cover.divMod", pr 7 2), ("cover.divMod", pr 7 0), ("cover.divMod", pr 0 0), ("cover.divMod", pr 0 5),
