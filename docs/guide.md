@@ -34,7 +34,7 @@ def decider : DataDecider Sub Command Error Event := ⟨initial, decide, evolve�
 
 ### 書けるもの（lowering の許可リスト）
 - 型: `Bool`、`Nat`、`Int`、`Unit`、`Prod`、`Sum`、`Option`、`Except`、`List`、ユーザーの enum と structure、**データを持つコンストラクタの帰納型（variant）**（ADR-0034）
-- 式: `if`/`then`/`else`、`let`、比較、`+`、`-`（Nat は 0 で止まる）、`*`、Nat の `/` と `%`（`x / 0 = 0`、`x % 0 = x`。ADR-0031）、`&&`、`||`、`!`、`List.foldl`、`List.length`、リストのリテラル、他のユーザー定義の呼び出し
+- 式: `if`/`then`/`else`、`let`、比較、`+`、`-`（Nat は 0 で止まる）、`*`、Nat の `/` と `%`（`x / 0 = 0`、`x % 0 = x`。ADR-0031）、`&&`、`||`、`!`、`List.foldl`、`List.length`、`List.map`、`List.filter`、`List.any`、`List.all`、`List.find?`、`++`（#111。内部では `foldl` に展開され、翻訳検証で元の関数と一致することを確かめる）、リストのリテラル、他のユーザー定義の呼び出し
 - パターンマッチ: enum、structure、variant、`Option` への `match`（ワイルドカードやネストしたパターンも可。`Option` は #110）
 
 ### 書けないもの（拒否され、理由が表示されます）

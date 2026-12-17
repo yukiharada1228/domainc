@@ -6,6 +6,7 @@ import Tests.Fixtures.WeakClaims
 import Tests.Fixtures.Explore
 import Tests.Fixtures.Variants
 import Tests.Fixtures.Options
+import Tests.Fixtures.ListOps
 /-! Test-only worker: production entries plus negative fixtures. Never shipped. -/
 open DomainC
 
@@ -51,7 +52,11 @@ def testEntries : List Worker.Entry := Registry.entries ++ [
     irDecls := [``VariantFix.apply, ``VariantFix.emit, ``VariantFix.proRevenue], fileStem := "variants" },
   -- #110: pattern matching on Option
   { name := "Test.Options", module := `Tests.Fixtures.Options, safety := [``OptionFix.qtyOf_none],
-    irDecls := [``OptionFix.pick, ``OptionFix.qtyOf, ``OptionFix.largeQty, ``OptionFix.need], fileStem := "options" } ]
+    irDecls := [``OptionFix.pick, ``OptionFix.qtyOf, ``OptionFix.largeQty, ``OptionFix.need], fileStem := "options" },
+  -- #111: list operations desugared to foldl
+  { name := "Test.ListOps", module := `Tests.Fixtures.ListOps, safety := [``ListOpsFix.has_add],
+    irDecls := [``ListOpsFix.bump, ``ListOpsFix.drop, ``ListOpsFix.has, ``ListOpsFix.allPositive,
+                ``ListOpsFix.lookup, ``ListOpsFix.add, ``ListOpsFix.qtys], fileStem := "listops" } ]
 
 
 def main : IO UInt32 := Worker.main testEntries

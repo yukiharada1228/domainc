@@ -239,7 +239,14 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     -- #110: a `match` on an `if` (e.g. a lookup returning `Option`): split both
     -- matches, then the `if`s in the resulting equations, so both sides are
     -- resolved by the same conditions (all or nothing: otherwise unchanged)
-    let part4 := foldStep ++ "  all_goals try simp\n  all_goals first | done | (split <;> split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | (split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | skip\n  all_goals try ((repeat' split) <;> simp_all <;> try omega)\n\n"
+    -- #111: folds produced by desugaring list operations become the library
+    -- functions again before the generic simplification. `dsimp` first: it
+    -- also reduces environment lookups inside `Decidable` instances, which
+    -- `simp` leaves alone and which would otherwise mention the accumulator.
+    let desugarS := ", ".intercalate (["foldl_cons_map", "foldl_cons_filter", "foldl_or_any", "foldl_and_all", "foldl_find_rev",
+      "foldl_cons_filter_prop", "foldl_cons_filter_not", "foldl_find_rev_prop", "foldr_find", "foldr_find_prop"].flatMap fun l => [s!"DomainC.Verified.{l}", s!"DomainC.Verified.{l}_ir"]) ++
+      ", List.map_reverse, List.reverse_reverse, List.map_map, List.filter_map, List.any_map, List.all_map, List.find?_map, Function.comp_def, Option.or_none, DomainC.Verified.conv_option_map"
+    let part4 := foldStep ++ s!"  all_goals try dsimp only [{simpS}]\n  all_goals try simp only [{desugarS}]\n  all_goals try simp [{desugarS}]\n  all_goals try ((intros; (repeat' split) <;> simp_all <;> try omega); done)\n  all_goals first | done | (split <;> split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | (split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | skip\n  all_goals try ((repeat' split) <;> simp_all <;> try omega)\n\n"
     -- composition with the verified backend: Lean definition ↦ JExpr semantics
     let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv {envS}) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"
     let part6 := s!"  intros\n  rw [← tv_{i}]\n  exact DomainC.Verified.compile_correct _ _ (by decide)\n"

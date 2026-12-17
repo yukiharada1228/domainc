@@ -6,6 +6,7 @@ import Tests.Fixtures.TwoRecords
 import Tests.Fixtures.ManyEnums
 import Tests.Fixtures.Variants
 import Tests.Fixtures.Options
+import Tests.Fixtures.ListOps
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -110,4 +111,26 @@ def main : IO UInt32 := do
   unless mutChanged do IO.eprintln "option mutation did not apply (qtyOf body shape changed)"; return 1
   let (okMO, _) ← Verified.validateLowering `Tests.Fixtures.Options mutO sigsO
   IO.println s!"{if okMO then "FAIL" else "PASS"} wrong option lowering is rejected"
-  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV && okO && !okMO then 0 else 1
+  -- #111: list operations desugared to foldl
+  let envL ← Verification.loadEnv #[`Tests.Fixtures.ListOps, `DomainC]
+  let nsL := [``ListOpsFix.bump, ``ListOpsFix.drop, ``ListOpsFix.has, ``ListOpsFix.allPositive,
+              ``ListOpsFix.lookup, ``ListOpsFix.add, ``ListOpsFix.qtys]
+  let (resL, _, _) ← (Frontend.lowerDeclsWithSigs nsL).toIO ctx { env := envL }
+  let (defsL, sigsL) ← match resL with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"ListOps lowering failed: {d.render}"; return 1
+  let (okL, msgsL) ← Verified.validateLowering `Tests.Fixtures.ListOps defsL sigsL
+  IO.println s!"{if okL then "PASS" else "FAIL"} list operations validate {msgsL.take 3}"
+  -- mutation: `has` starts from true (any of [] would be true)
+  let mutLU := defsL.map fun d =>
+    if d.id == "ListOpsFix.has" then
+      match d.erase.body with
+      | .foldl st _ xs => { d.erase with body := .foldl st (.litBool true) xs }
+      | b => { d.erase with body := b }
+    else d.erase
+  unless (mutLU.find? (·.id == "ListOpsFix.has")).any (fun d => match d.body with | .foldl _ (.litBool true) _ => true | _ => false) do
+    IO.eprintln "list mutation did not apply (has body shape changed)"; return 1
+  let .ok mutL := IR.checkModule mutLU | IO.eprintln "list mutation does not type-check"; return 1
+  let (okML, _) ← Verified.validateLowering `Tests.Fixtures.ListOps mutL sigsL
+  IO.println s!"{if okML then "FAIL" else "PASS"} wrong list lowering is rejected"
+  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV && okO && !okMO && okL && !okML then 0 else 1
