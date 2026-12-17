@@ -1,4 +1,5 @@
 import DomainC.IR.Expr
+import DomainC.Verified.ListDesugar
 /-!
 # Lean values ↦ IR values (for translation validation of lowering, D17)
 
@@ -76,5 +77,58 @@ theorem foldl_conv' {α β : Type} {a b : Ty} [ToIR α a] [ToIR β b] (g : α �
 theorem conv_ite {α : Type} {τ : Ty} [ToIR α τ] (c : Prop) [Decidable c] (x y : α) :
     (ToIR.conv (if c then x else y) : τ.denote) = if c then ToIR.conv x else ToIR.conv y := by
   split <;> rfl
+
+/-! #111: `ListDesugar` lemmas with the accumulator at its IR type. `simp`
+and `rw` match binder types up to reducible unfolding only, and
+`Ty.denote` is not reducible, so each fold lemma is restated with the
+accumulator types that `Expr.eval` produces. -/
+section
+variable {α : Type} {a : Ty}
+
+theorem foldl_or_any_ir (p : α → Bool) (b : Ty.bool.denote) (l : List α) :
+    List.foldl (fun (acc : Ty.bool.denote) x => acc || p x) b l = (b || l.any p) := foldl_or_any p b l
+
+theorem foldl_and_all_ir (p : α → Bool) (b : Ty.bool.denote) (l : List α) :
+    List.foldl (fun (acc : Ty.bool.denote) x => acc && p x) b l = (b && l.all p) := foldl_and_all p b l
+
+theorem foldl_cons_map_ir (f : α → a.denote) (init : (Ty.list a).denote) (l : List α) :
+    List.foldl (fun (acc : (Ty.list a).denote) x => f x :: acc) init l = (l.map f).reverse ++ init :=
+  foldl_cons_map f init l
+
+theorem foldl_cons_filter_ir (p : a.denote → Bool) (init : (Ty.list a).denote) (l : List a.denote) :
+    List.foldl (fun (acc : (Ty.list a).denote) x => if p x = true then x :: acc else acc) init l =
+      (l.filter p).reverse ++ init := foldl_cons_filter p init l
+
+theorem foldl_cons_filter_prop_ir (P : a.denote → Prop) [DecidablePred P] (init : (Ty.list a).denote) (l : List a.denote) :
+    List.foldl (fun (acc : (Ty.list a).denote) x => if P x then x :: acc else acc) init l =
+      (l.filter (fun x => decide (P x))).reverse ++ init := foldl_cons_filter_prop P init l
+
+theorem foldl_cons_filter_not_ir (P : a.denote → Prop) [DecidablePred P] (init : (Ty.list a).denote) (l : List a.denote) :
+    List.foldl (fun (acc : (Ty.list a).denote) x => if P x then acc else x :: acc) init l =
+      (l.filter (fun x => !decide (P x))).reverse ++ init := foldl_cons_filter_not P init l
+
+theorem foldl_find_rev_ir (p : a.denote → Bool) (init : (Ty.option a).denote) (l : List a.denote) :
+    List.foldl (fun (acc : (Ty.option a).denote) x => if p x = true then some x else acc) init l.reverse =
+      (l.find? p).or init := foldl_find_rev p init l
+
+theorem foldl_find_rev_prop_ir (P : a.denote → Prop) [DecidablePred P] (init : (Ty.option a).denote) (l : List a.denote) :
+    List.foldl (fun (acc : (Ty.option a).denote) x => if P x then some x else acc) init l.reverse =
+      (l.find? (fun x => decide (P x))).or init := foldl_find_rev_prop P init l
+
+theorem foldr_find_ir (p : a.denote → Bool) (init : (Ty.option a).denote) (l : List a.denote) :
+    List.foldr (fun x (acc : (Ty.option a).denote) => if p x = true then some x else acc) init l =
+      (l.find? p).or init := foldr_find p init l
+
+theorem foldr_find_prop_ir (P : a.denote → Prop) [DecidablePred P] (init : (Ty.option a).denote) (l : List a.denote) :
+    List.foldr (fun x (acc : (Ty.option a).denote) => if P x then some x else acc) init l =
+      (l.find? (fun x => decide (P x))).or init := foldr_find_prop P init l
+
+/-- An `Option` is represented component-wise (not `@[simp]`: only the
+list-operation step of validation uses it). -/
+theorem conv_option_map {α : Type} [ToIR α a] (o : Option α) :
+    (ToIR.conv o : (Ty.option a).denote) = o.map (fun x => ToIR.conv x) := by
+  cases o <;> rfl
+
+end
 
 end DomainC.Verified
