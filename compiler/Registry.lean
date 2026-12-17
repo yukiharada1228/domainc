@@ -4,6 +4,7 @@ import Account
 import Expense
 import Ledger
 import Bank
+import Subscription
 /-!
 # Production entry-point registry (P1)
 
@@ -54,6 +55,18 @@ def entries : List DomainC.Worker.Entry := [
     abstractDomain := some ``Domain.Bank.isValid,
     eventSchemas := [``Domain.Bank.Event, ``Domain.Bank.EventV2],
     upcasts := [``Domain.Bank.upcast_compatible],
-    fileStem := "bank", source := some "../examples/bank/Bank.lean" } ]
+    fileStem := "bank", source := some "../examples/bank/Bank.lean" },
+  { name := "Domain.Subscription", module := `Subscription, dataDecider := true,
+    safety := [``Domain.Subscription.step_preserves, ``Domain.Subscription.replay_safe,
+               ``Domain.Subscription.refunded_le_charged, ``Domain.Subscription.trial_uncharged,
+               ``Domain.Subscription.prorate_le, ``Domain.Subscription.cancelled_rejects,
+               ``Domain.Subscription.replay_append, ``Domain.Subscription.replay_eq,
+               ``Domain.Subscription.netRevenue_eq, ``Domain.Subscription.replay_isValid],
+    irDecls := [``Domain.Subscription.initial, ``Domain.Subscription.decide, ``Domain.Subscription.evolve,
+                ``Domain.Subscription.replay, ``Domain.Subscription.netRevenue, ``Domain.Subscription.prorate],
+    abstraction := some (``Domain.Subscription.absState, ``Domain.Subscription.decide, ``Domain.Subscription.evolve),
+    abstractDomain := some ``Domain.Subscription.isValid,
+    eventSchemas := [``Domain.Subscription.Event],
+    fileStem := "subscription", source := some "../examples/subscription/Subscription.lean" } ]
 
 end DomainC.Registry

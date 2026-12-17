@@ -1,0 +1,6 @@
+{
+  "name": "domainc-subscription-app-example",
+  "private": true,
+  "type": "module",
+  "description": "Example application using domainc-generated code. No dependencies."
+}
