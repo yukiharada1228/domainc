@@ -152,7 +152,7 @@ def main (argv : List String) : IO UInt32 := do
   let fA : Expr [.nat] .nat := .var .here
   let fB : Expr [.nat] .nat := .bin .natAdd (.var .here) (.litNat 1)
   let collideBody : Expr [.nat] .nat := .bin .natAdd (.call "f" fA (.var .here)) (.call "f" fB (.var .here))
-  let callCollide : List Def := [⟨"Y.main", .nat, .nat, collideBody, true⟩]
+  let callCollide : List Def := [⟨"Y.main", .nat, .nat, collideBody, true, none⟩]
   for (label, ds) in [("entry collision", collide), ("call collision", callCollide),
                       ("prelude name", [mk "natSub" (.var 0)]), ("generated name", [mk "v0" (.var 0)]),
                       ("generated codec", [mk "dec3" (.var 0)]), ("param name", [mk "arg" (.var 0)])] do

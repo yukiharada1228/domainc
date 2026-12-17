@@ -385,7 +385,9 @@ partial def lowerDeclCore (n : Name) (exported : Bool) : LowerM Unit := do
       let paths := (List.range xs.size).map (prodPath · xs.size)
       let params := xs.toList.map (·.fvarId!) |>.zip paths
       let ub ← withReader (fun c => { c with binders := [], params }) (lower body)
-      let ud : UDef := { id := n.toString, param := nestProd tys.toList, result := resTy, body := ub, export_ := exported }
+      let names ← xs.toList.mapM fun x => do pure (← x.fvarId!.getDecl).userName.eraseMacroScopes.toString
+      let ud : UDef := { id := n.toString, param := nestProd tys.toList, result := resTy, body := ub,
+                         export_ := exported, paramNames := some names }
       let ptys ← xs.toList.mapM fun x => do renderType (← instantiateMVars (← x.fvarId!.getDecl).type)
       let rty ← renderType (← instantiateMVars (← inferType body))
       let sig : LeanSig := { id := n.toString, decl := n, params := ptys, result := rty }
