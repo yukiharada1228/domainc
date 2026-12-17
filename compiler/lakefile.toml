@@ -63,3 +63,7 @@ srcDir = "../examples/bank"
 [[lean_lib]]
 name = "Subscription"
 srcDir = "../examples/subscription"
+
+[[lean_lib]]
+name = "Inventory"
+srcDir = "../examples/inventory"
