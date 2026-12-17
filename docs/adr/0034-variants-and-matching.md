@@ -14,6 +14,7 @@
   - `T.casesOn` は、variant では入れ子の `caseSum`、enum では `if` の連鎖、structure では射影の `let` になる。
   - `match` は Lean が作るマッチャー（`match_<n>`）を定義どおり展開し、`casesOn` として lowering する。worker が読み込む環境ではマッチャーの拡張情報がないため、名前でも識別する。展開は定義上の等式なので意味は変わらず、結果は翻訳検証で確かめる。
   - 再帰型（Nat、List）とパラメータを持つ型（Option など）へのパターンマッチは、引き続き拒否する（専用のメッセージを出す）。
+    - 追記（2026-12-18）: `Option` へのマッチは ADR-0035 で許可した（`caseOption` に lowering）。
 - **翻訳検証**: variant の `ToIR` インスタンス（コンストラクタごとの注入）と simp 補題を生成し、引数を `rcases` でコンストラクタとフィールドに分け、enum のフィールドを場合分けする。
 - **出力**: JSON とコーデックは、variant を入れ子の和として扱う（ワイヤ形式）。TS の façade は、variant を `kind` で判別する共用体（`{ kind: "charged"; amount: Nat } | …`）として公開する。ワイヤ形式との変換は `apiIn` / `apiOut` が行う（variant を含むシグネチャがあるときだけ出力する）。
 

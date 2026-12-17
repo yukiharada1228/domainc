@@ -32,3 +32,11 @@
 | [0028](0028-data-deciders.md) | データDecider・Projection・スキーマの進化 | Accepted |
 | [0029](0029-abstract-graph.md) | 抽象状態グラフ | Accepted |
 | [0030](0030-emission-verification-scope.md) | emission_verifiedの主張範囲 | Proposed |
+| [0031](0031-nat-div-mod.md) | Nat の除算・剰余 | Accepted |
+| [0032](0032-ts-api-facade.md) | TS の公開 API façade | Accepted |
+| [0033](0033-project-side-domains.md) | プロジェクト側でのドメイン登録 | Proposed |
+| [0034](0034-variants-and-matching.md) | variant とパターンマッチ | Accepted |
+| [0035](0035-option-match-and-list-ops.md) | Option へのマッチとリスト操作の展開 | Accepted |
+| [0036](0036-compositional-translation-validation.md) | 合成的な翻訳検証 | Accepted |
+| [0037](0037-verified-facade-nat-type.md) | verified façade の Nat の型 | Accepted |
+| [0038](0038-abstract-graph-labels-and-reached-states.md) | 抽象グラフのラベルと到達状態の探索 | Accepted |

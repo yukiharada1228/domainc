@@ -34,7 +34,7 @@ def decider : DataDecider Sub Command Error Event := ⟨initial, decide, evolve�
 
 ### 書けるもの（lowering の許可リスト）
 - 型: `Bool`、`Nat`、`Int`、`Unit`、`Prod`、`Sum`、`Option`、`Except`、`List`、ユーザーの enum と structure、**データを持つコンストラクタの帰納型（variant）**（ADR-0034）
-- 式: `if`/`then`/`else`、`let`、比較、`+`、`-`（Nat は 0 で止まる）、`*`、Nat の `/` と `%`（`x / 0 = 0`、`x % 0 = x`。ADR-0031）、`&&`、`||`、`!`、`List.foldl`、`List.length`、`List.map`、`List.filter`、`List.any`、`List.all`、`List.find?`、`++`（#111。内部では `foldl` に展開され、翻訳検証で元の関数と一致することを確かめる）、リストのリテラル、他のユーザー定義の呼び出し
+- 式: `if`/`then`/`else`、`let`、比較、`+`、`-`（Nat は 0 で止まる）、`*`、Nat の `/` と `%`（`x / 0 = 0`、`x % 0 = x`。ADR-0031）、`&&`、`||`、`!`、`List.foldl`、`List.length`、`List.map`、`List.filter`、`List.any`、`List.all`、`List.find?`、`++`（#111、ADR-0035。内部では `foldl` に展開され、翻訳検証で元の関数と一致することを確かめる）、リストのリテラル、他のユーザー定義の呼び出し
 - パターンマッチ: enum、structure、variant、`Option` への `match`（ワイルドカードやネストしたパターンも可。`Option` は #110）
 
 ### 書けないもの（拒否され、理由が表示されます）
@@ -98,7 +98,7 @@ domainc graph    --entry Domain.Subscription --abstract # 観測した遷移の�
 | 項目 | 意味 |
 |---|---|
 | `model` | 安全性の定理がカーネル検査と公理監査を通った |
-| `ir` | lowering の翻訳検証が通った（`--backend verified` のときだけ検査する）。補助関数は一度だけ検証され、呼び出し元ではその定理を書き換え規則として使う（#114）ので、`findStock` や `getStock` のような補助関数に分けて書いてよい |
+| `ir` | lowering の翻訳検証が通った（`--backend verified` のときだけ検査する）。補助関数は一度だけ検証され、呼び出し元ではその定理を書き換え規則として使う（#114、ADR-0036）ので、`findStock` や `getStock` のような補助関数に分けて書いてよい |
 | `backend` | 証明済みの `compile`（`compile_correct`）の出力である（verified backend） |
 | `emission` | 常に `not_verified`（TS のテキストの印字と JS エンジンは検証の対象外。ADR-0030） |
 
