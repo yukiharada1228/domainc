@@ -73,6 +73,10 @@ structure UDef where
   body : UExpr
   /-- Exported entry point (helpers are emitted but not exported). -/
   export_ : Bool := true
+  /-- Lean parameter names, one per component of `param` (`[]` for a
+  constant). Printing only (API façade, #84); unknown (`none`) when the
+  definition did not come from lowering. -/
+  paramNames : Option (List String) := none
 
 /-- A type-checked definition. -/
 structure Def where
@@ -81,6 +85,7 @@ structure Def where
   result : Ty
   body : Expr [param] result
   export_ : Bool := true
+  paramNames : Option (List String) := none
 
 def expect {Γ : Ctx} (want : Ty) (what : String) : TExpr Γ → Except String (Expr Γ want)
   | ⟨got, e⟩ => if h : got = want then pure (h ▸ e)

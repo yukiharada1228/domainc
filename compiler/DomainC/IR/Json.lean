@@ -118,7 +118,7 @@ partial def UExpr.fromJson (j : Json) : Except String UExpr := do
   | other => throw s!"unknown IR node kind '{other}'"
 
 def Def.erase (d : Def) : UDef :=
-  { id := d.id, param := d.param, result := d.result, body := d.body.erase, export_ := d.export_ }
+  { id := d.id, param := d.param, result := d.result, body := d.body.erase, export_ := d.export_, paramNames := d.paramNames }
 
 /-- Enums must have pairwise distinct constructor names. -/
 partial def Ty.wf : Ty → Except String Unit
@@ -161,7 +161,7 @@ def checkDefIn (fns : List Def) (d : UDef) : Except String Def := do
   for t in d.param :: d.result :: d.body.types do t.wf
   let ⟨ρ, b⟩ ← checkIn fns [d.param] d.body |>.mapError (s!"{d.id}: " ++ ·)
   if h : ρ = d.result then
-    pure { id := d.id, param := d.param, result := d.result, body := h ▸ b, export_ := d.export_ }
+    pure { id := d.id, param := d.param, result := d.result, body := h ▸ b, export_ := d.export_, paramNames := d.paramNames }
   else throw s!"{d.id}: declared result {repr d.result} but body has type {repr ρ}"
 
 def checkDef (d : UDef) : Except String Def := checkDefIn [] d

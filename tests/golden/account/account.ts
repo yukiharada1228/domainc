@@ -205,3 +205,29 @@ export function decode_Domain_Account_netChange_arg(j: unknown): Result<readonly
 export function encode_Domain_Account_netChange_result(v: bigint): unknown {
   return enc7(v);
 }
+
+export type Account = { readonly balance: Nat; readonly frozen: boolean };
+
+export type AccountError = "insufficientFunds" | "frozen";
+
+/** Domain.Account.deposit (positional API over the generated function; not verified, ADR-0030). */
+export function deposit(amt: Nat, a: Account): Result<Account, AccountError> {
+  return Domain_Account_deposit([amt, a]);
+}
+
+/** Domain.Account.withdraw (positional API over the generated function; not verified, ADR-0030). */
+export function withdraw(amt: Nat, a: Account): Result<Account, AccountError> {
+  return Domain_Account_withdraw([amt, a]);
+}
+
+/** Domain.Account.netChange (positional API over the generated function; not verified, ADR-0030). */
+export function netChange(deposits: Nat, withdrawals: Nat): bigint {
+  return Domain_Account_netChange([deposits, withdrawals]);
+}
+
+/** Wire name ↦ positional API function (for tooling and tests). */
+export const domaincApi: Readonly<Record<string, { readonly fn: string; readonly arity: number }>> = {
+  Domain_Account_deposit: { fn: "deposit", arity: 2 },
+  Domain_Account_withdraw: { fn: "withdraw", arity: 2 },
+  Domain_Account_netChange: { fn: "netChange", arity: 2 }
+};

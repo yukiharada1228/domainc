@@ -1205,6 +1205,23 @@ func TestBankEventSourcing(t *testing.T) {
 			t.Errorf("%s: %s", mod, out)
 		}
 	}
+	// #84: the positional API façade of both backends agrees with Lean
+	apiOut := run(t, ws, "node", filepath.Join(root, "tests", "differential", "api_harness.mjs"),
+		filepath.Join(ws, "js", "gen", "bank.js"), filepath.Join(ws, "js", "vgen", "bank.js"),
+		filepath.Join(ws, "fixtures", "bank.fixtures.json"))
+	if !strings.Contains(string(apiOut), `"failures":[]`) {
+		t.Errorf("api façade: %s", apiOut)
+	}
+	for _, mod := range []string{"gen", "vgen"} {
+		src, _ := os.ReadFile(filepath.Join(ws, mod, "bank.ts"))
+		for _, want := range []string{"export type Account = ", "export type Event = ",
+			"export function decide(s: Account, c: Command): Result<ReadonlyArray<Event>, Domain_Bank_Error>",
+			"export function replay(h: ReadonlyArray<Event>): Account"} {
+			if !strings.Contains(string(src), want) {
+				t.Errorf("%s/bank.ts lacks %q", mod, want)
+			}
+		}
+	}
 	// Hand-written acceptance on the generated code: deposit 10, withdraw 3,
 	// withdraw 8 is refused; replay of the accepted events gives balance 7.
 	script := `import("./js/gen/bank.js").then(m => {

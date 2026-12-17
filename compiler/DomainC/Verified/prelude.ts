@@ -17,7 +17,7 @@ export function natMod(a: bigint, b: bigint): bigint {
   return b === 0n ? a : a % b;
 }
 
-type Desc =
+export type Desc =
   | { readonly k: "bool" } | { readonly k: "unit" } | { readonly k: "nat" } | { readonly k: "int" }
   | { readonly k: "enum"; readonly cs: ReadonlyArray<string> }
   | { readonly k: "prod"; readonly a: Desc; readonly b: Desc }
@@ -131,5 +131,42 @@ function encodeV(d: Desc, v: unknown): unknown {
       d.fs.forEach((f, i) => { out[f] = encodeV(cs[i] as Desc, xs[i]); });
       return out;
     }
+  }
+}
+
+/** API façade (#84, NOT verified): application value (records as objects)
+ * -> runtime value (records as right-nested tuples). */
+export function toRep(d: Desc, v: unknown): unknown {
+  switch (d.k) {
+    case "prod": { const t = v as readonly [unknown, unknown]; return [toRep(d.a, t[0]), toRep(d.b, t[1])]; }
+    case "sum": { const o = v as { _tag: string; value: unknown }; return { _tag: o._tag, value: toRep(o._tag === "Inl" ? d.a : d.b, o.value) }; }
+    case "option": { const o = v as { _tag: string; value?: unknown }; return o._tag === "None" ? { _tag: "None" } : { _tag: "Some", value: toRep(d.a, o.value) }; }
+    case "result": { const o = v as { _tag: string; value?: unknown; error?: unknown }; return o._tag === "Ok" ? { _tag: "Ok", value: toRep(d.a, o.value) } : { _tag: "Error", error: toRep(d.e, o.error) }; }
+    case "list": return (v as readonly unknown[]).map((x) => toRep(d.a, x));
+    case "record": {
+      const cs = components(d.fs.length, d.t);
+      const o = v as Record<string, unknown>;
+      return joinN(d.fs.map((f, i) => toRep(cs[i] as Desc, o[f])));
+    }
+    default: return v;
+  }
+}
+
+/** API façade (#84, NOT verified): runtime value -> application value. */
+export function fromRep(d: Desc, v: unknown): unknown {
+  switch (d.k) {
+    case "prod": { const t = v as readonly [unknown, unknown]; return [fromRep(d.a, t[0]), fromRep(d.b, t[1])]; }
+    case "sum": { const o = v as { _tag: string; value: unknown }; return { _tag: o._tag, value: fromRep(o._tag === "Inl" ? d.a : d.b, o.value) }; }
+    case "option": { const o = v as { _tag: string; value?: unknown }; return o._tag === "None" ? { _tag: "None" } : { _tag: "Some", value: fromRep(d.a, o.value) }; }
+    case "result": { const o = v as { _tag: string; value?: unknown; error?: unknown }; return o._tag === "Ok" ? { _tag: "Ok", value: fromRep(d.a, o.value) } : { _tag: "Error", error: fromRep(d.e, o.error) }; }
+    case "list": return (v as readonly unknown[]).map((x) => fromRep(d.a, x));
+    case "record": {
+      const cs = components(d.fs.length, d.t);
+      const xs = splitN(d.fs.length, v);
+      const out: Record<string, unknown> = {};
+      d.fs.forEach((f, i) => { out[f] = fromRep(cs[i] as Desc, xs[i]); });
+      return out;
+    }
+    default: return v;
   }
 }

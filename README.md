@@ -39,6 +39,16 @@ rm -rf demo && mkdir demo && cd demo
 <!-- quickstart:end -->
 `demo/generated/account.ts` は依存のない純粋関数の TypeScript、`domainc-manifest.json` は証明義務ごとの状態と検証ステータス（`model` 以外は `not_verified`）、`demo/fixtures/` は Lean の参照意味論から作った fixture です。`--backend verified` で生成した `generated-bank` は、lowering の翻訳検証と `compile_correct` が通ると `ir=verified backend=verified` になります（`emission` は常に `not_verified`）。
 
+生成 TS は、アプリからそのまま呼べる API も公開します（ADR-0032）。
+
+```ts
+import { decide, replay, type Account, type Command } from "./generated/bank";
+const s: Account = replay([]);
+const r = decide(s, { kind: "deposit", amount: 10n } as Command); // Result<ReadonlyArray<Event>, …>
+```
+
+レコードと enum は `export type`（Lean 名の最後の成分）、関数は Lean の引数名を使った位置引数になります。`Domain_Bank_decide(arg)` と `decode_…` / `encode_…` は JSON 境界用のワイヤ形式です。façade は印字だけで意味を持たないため、`emission` と同じく `not_verified` です。
+
 ## コマンド
 | コマンド | 内容 |
 |---|---|
