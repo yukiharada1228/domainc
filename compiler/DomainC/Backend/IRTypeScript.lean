@@ -35,7 +35,9 @@ partial def tyTS : Ty → String
   | .sum a b => s!"Sum<{tyTS a}, {tyTS b}>"
   | .option a => s!"Option<{tyTS a}>"
   | .result e a => s!"Result<{tyTS a}, {tyTS e}>"
-  | .named _ fs t => match t.components fs.length with
+  | ty@(.named _ fs t) =>
+    if ty.isVariant then tyTS t  -- #82: a variant is its nested sum
+    else match t.components fs.length with
     | some cs => "{ " ++ "; ".intercalate ((fs.zip cs).map fun (f, c) => s!"readonly {f}: {tyTS c}") ++ " }"
     | none => "never"
   | .list a => s!"ReadonlyArray<{tyTS a}>"
@@ -46,11 +48,13 @@ partial def checkTy : Ty → Except String Unit
     checkDistinct s!"constructor of {n}" cs
   | .prod a b | .sum a b | .result a b => do checkTy a; checkTy b
   | .option a | .list a => checkTy a
-  | .named n fs t => do
-    for f in fs do checkIdent s!"field of {n}" f
+  | ty@(.named n fs t) => do
+    for f in fs do checkIdent s!"{if ty.isVariant then "constructor" else "field"} of {n}" f
     checkDistinct s!"field of {n}" fs
-    let some cs := t.components fs.length | throw s!"record {n} does not match its fields"
-    for c in cs do checkTy c
+    if ty.isVariant then checkTy t
+    else
+      let some cs := t.components fs.length | throw s!"record {n} does not match its fields"
+      for c in cs do checkTy c
   | _ => pure ()
 
 structure St where
@@ -238,10 +242,13 @@ partial def go {Γ : Ctx} {τ : Ty} (names : List String) : Expr Γ τ → M Str
     emitLine "}"
     return acc
   | @Expr.wrap _ n fs t x => do
-    let xv ← bindConst t (← go names x)
+    if (Ty.named n fs t).isVariant then return ← go names x  -- #82: transparent
+    -- a record without fields does not read its payload (`void` it)
+    let xv ← if fs.isEmpty then bindUser t (← go names x) else bindConst t (← go names x)
     let fields := (List.range fs.length).zip fs |>.map fun (i, f) => s!"{f}: {compAccess xv i fs.length}"
     bindConst (.named n fs t) ("{ " ++ ", ".intercalate fields ++ " }")
-  | @Expr.unwrap _ _ fs t x => do
+  | @Expr.unwrap _ n fs t x => do
+    if (Ty.named n fs t).isVariant then return ← go names x  -- #82: transparent
     let ov ← go names x
     bindConst t (tupleOf ov fs)
   | @Expr.call _ σ ρ name body arg => do
@@ -310,7 +317,13 @@ partial def codecIdx (τ : Ty) : M Nat := do
       pure (s!"const t = tagOf(j);\n  if (t === \"Ok\" && exactKeys(j, [\"_tag\", \"value\"])) \{ const x = dec{ia}(field(j, \"value\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Ok\", value: x.value }) : x; }\n  if (t === \"Error\" && exactKeys(j, [\"_tag\", \"error\"])) \{ const x = dec{ie}(field(j, \"error\")); return x._tag === \"Ok\" ? ok(\{ _tag: \"Error\", error: x.value }) : x; }\n  return err(\"bad result\");",
             s!"return v._tag === \"Ok\" ? \{ _tag: \"Ok\", value: enc{ia}(v.value) } : \{ _tag: \"Error\", error: enc{ie}(v.error) };")
   let (dec, enc) ← match τ with
-    | .named _ fs t => do
+    | ty@(.named _ _ t) =>
+      if ty.isVariant then do
+        let k ← codecIdx t
+        pure (s!"return dec{k}(j);", s!"return enc{k}(v);")
+      else
+      let .named _ fs t := ty | pure (dec, enc)
+      do
       let some cs := t.components fs.length | throw "record does not match its fields"
       let idxs ← cs.mapM codecIdx
       let keys := ", ".intercalate (fs.map q)
@@ -320,7 +333,8 @@ partial def codecIdx (τ : Ty) : M Nat := do
       pure (s!"if (!exactKeys(j, [{keys}])) return err(\"bad record\");\n" ++ "\n".intercalate decs ++ s!"\n  return ok(\{ {obj} });",
             s!"return \{ {encs} };")
     | _ => pure (dec, enc)
-  let src := s!"export function dec{i}(j: unknown): Result<{T}, string> \{\n  {dec}\n}\nexport function enc{i}({if τ == .unit then "_v" else "v"}: {T}): unknown \{\n  {enc}\n}"
+  let noPayload := τ == .unit || (match τ with | .named _ [] _ => true | _ => false)
+  let src := s!"export function dec{i}(j: unknown): Result<{T}, string> \{\n  {dec}\n}\nexport function enc{i}({if noPayload then "_v" else "v"}: {T}): unknown \{\n  {enc}\n}"
   modify fun st => { st with codecSrc := st.codecSrc.push src }
   return i
 
