@@ -3,6 +3,7 @@ import Account
 import Bank
 import Tests.Fixtures.DivMod
 import Tests.Fixtures.TwoRecords
+import Tests.Fixtures.ManyEnums
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -65,4 +66,10 @@ def main : IO UInt32 := do
   let .ok mutT := IR.checkModule mutTU | IO.eprintln "two-record mutation does not type-check"; return 1
   let (okMT, _) ← Verified.validateLowering `Tests.Fixtures.TwoRecords mutT sigsT
   IO.println s!"{if okMT then "FAIL" else "PASS"} wrong two-record lowering is rejected"
-  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT then 0 else 1
+  -- #95: many enum cases stay within the default heartbeat budget
+  let envE ← Verification.loadEnv #[`Tests.Fixtures.ManyEnums, `DomainC]
+  let (resE, _, _) ← (Frontend.lowerDeclsWithSigs [``ManyEnums.decide]).toIO ctx { env := envE }
+  let .ok (defsE, sigsE) := resE | IO.eprintln "ManyEnums lowering failed"; return 1
+  let (okE, msgsE) ← Verified.validateLowering `Tests.Fixtures.ManyEnums defsE sigsE
+  IO.println s!"{if okE then "PASS" else "FAIL"} many-enum lowering validates {msgsE.take 1}"
+  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE then 0 else 1
