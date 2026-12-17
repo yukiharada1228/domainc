@@ -50,6 +50,9 @@ const r = decide(s, { kind: "deposit", amount: 10n } as Command); // Result<Read
 
 レコードと enum は `export type`（Lean 名の最後の成分）、関数は Lean の引数名を使った位置引数になります。`Domain_Bank_decide(arg)` と `decode_…` / `encode_…` は JSON 境界用のワイヤ形式です。façade は印字だけで意味を持たないため、`emission` と同じく `not_verified` です。
 
+## 実ドメインを書く
+自分の業務ドメインを仕様にしてコードを生成し、アプリから使うまでの手順は [docs/guide.md](docs/guide.md) にあります（例: `examples/subscription/`）。不変条件の証明の定型は [docs/proof-recipe.md](docs/proof-recipe.md) にあります。
+
 ## コマンド
 | コマンド | 内容 |
 |---|---|

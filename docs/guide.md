@@ -1,0 +1,130 @@
+# 実ドメインを書く手順
+
+業務ドメインを domainc で仕様にし、証明し、コードを生成してアプリから使うまでの手順です。動く例は `examples/subscription/`（サブスクリプション課金）にあります。この文書の手順はすべて、そこで実際に使ったものです。
+
+## 0. 全体の流れ
+
+1. Lean でドメインを書く: 状態・コマンド・イベント・エラー、`decide` / `evolve`
+2. 不変条件を証明する（正当なすべての履歴で成り立つことを示す）
+3. 登録する（`compiler/Registry.lean` と `compiler/lakefile.toml`）
+4. `verify` / `generate` / `testgen` / `graph --abstract` を実行する
+5. 生成された TypeScript をアプリのドメイン層として呼ぶ
+
+## 1. ドメインを書く（データ付き Decider）
+
+```lean
+import DomainC.Model.DataDecider
+namespace Domain.Subscription
+open DomainC
+
+inductive Status where | none | trial | active | pastDue | cancelled
+  deriving DecidableEq, Repr
+
+structure Command where
+  kind : CommandKind
+  plan : Plan
+  day : Nat          -- 時刻はコマンドで明示的に渡す（生成コードは純粋関数）
+  deriving DecidableEq, Repr
+
+def decide (s : Sub) (c : Command) : Except Error (List Event) := ...
+def evolve (s : Sub) (e : Event) : Sub := ...
+def replay (h : List Event) : Sub := h.foldl (fun s e => evolve s e) initial
+def decider : DataDecider Sub Command Error Event := ⟨initial, decide, evolve⟩
+```
+
+### 書けるもの（lowering の許可リスト）
+- 型: `Bool`、`Nat`、`Int`、`Unit`、`Prod`、`Sum`、`Option`、`Except`、`List`、ユーザーの enum と structure、**データを持つコンストラクタの帰納型（variant）**（ADR-0034）
+- 式: `if`/`then`/`else`、`let`、比較、`+`、`-`（Nat は 0 で止まる）、`*`、Nat の `/` と `%`（`x / 0 = 0`、`x % 0 = x`。ADR-0031）、`&&`、`||`、`!`、`List.foldl`、`List.length`、リストのリテラル、他のユーザー定義の呼び出し
+- パターンマッチ: enum、structure、variant への `match`（ワイルドカードやネストしたパターンも可）
+
+### 書けないもの（拒否され、理由が表示されます）
+- 再帰、`Nat` や `List` へのパターンマッチ、`Option` へのパターンマッチ（`Option.casesOn`）、`String`、高階関数を引数に取る関数、型クラスの多相性、Int の除算
+
+イベントは variant で書くと、不正な組み合わせを型で防げます。
+
+```lean
+inductive Event where
+  | charged (amount : Nat)
+  | refunded (amount : Nat)
+  | cancelled
+```
+
+## 2. 不変条件を証明する
+
+`docs/proof-recipe.md` の定型に従います。
+
+```lean
+def Inv (s : Sub) : Prop := s.refunded + s.lastCharge ≤ s.charged
+
+theorem step_preserves : ∀ s c t, Inv s → decider.step s c = .ok t → Inv t :=
+  decider.step_preserves_of Inv fun ⟨st, pl, gu, ps, lc, ch, rf⟩ c evs hs hd => by
+    ...  -- cases（kind、enum フィールド）→ by_cases（残りの条件）→ simp → omega
+
+theorem replay_safe {h : List Event} (hv : decider.Valid h) : Inv (replay h) := by
+  rw [replay_eq]
+  exact decider.replay_safe Inv (by simp [Inv, decider, initial]) step_preserves hv
+```
+
+- 乗算や除算を含む不等式は、先に補題にします（例: `prorate_le`）。
+- `sorry`、`admit`、`native_decide`、独自の `axiom` は、公理監査で拒否されます。
+
+## 3. 登録する
+
+現在は、コンパイラ側に登録する必要があります（プロジェクト側での登録は ADR-0033 で所有者の判断待ち）。
+
+- `compiler/lakefile.toml` に `[[lean_lib]]`（`srcDir = "../examples/<name>"`）を追加します。
+- `compiler/Registry.lean` にエントリを追加します。
+  - `safety`: 検証ゲートで必須にする定理。
+  - `irDecls`: コードを生成する定義（`initial` も入れると、TS で `export const initial` になります）。
+  - `dataDecider := true`。
+  - `abstraction`: 有限な抽象状態への写像（`graph --abstract` 用）。
+  - `eventSchemas`: イベントスキーマの変更検出用。
+- `cd compiler && lake build` を実行します。
+
+## 4. 検証と生成
+
+```sh
+domainc verify   --entry Domain.Subscription            # 証明義務の再検査（未解決のゴールを表示）
+domainc generate --entry Domain.Subscription --out gen  # TS（default backend）
+domainc generate --entry Domain.Subscription --backend verified --out vgen
+domainc generate --entry Domain.Subscription --target go   --out ggen
+domainc generate --entry Domain.Subscription --target rust --out rgen
+domainc testgen  --entry Domain.Subscription            # Lean の参照意味論から fixture を作る
+domainc graph    --entry Domain.Subscription --abstract # 観測した遷移の図（到達可能性は主張しない）
+```
+
+`domainc-manifest.json` の `verification` が、何が証明済みかを示します。
+
+| 項目 | 意味 |
+|---|---|
+| `model` | 安全性の定理がカーネル検査と公理監査を通った |
+| `ir` | lowering の翻訳検証が通った（`--backend verified` のときだけ検査する） |
+| `backend` | 証明済みの `compile`（`compile_correct`）の出力である（verified backend） |
+| `emission` | 常に `not_verified`（TS のテキストの印字と JS エンジンは検証の対象外。ADR-0030） |
+
+`explore` は有限の状態機械のためのコマンドです。データ付き Decider では、案内に従って `graph --abstract` と `testgen` を使います。
+
+## 5. アプリから使う
+
+生成された TS は依存がゼロで、そのままドメイン層として使えます（ADR-0032）。
+
+```ts
+import { decide, replay, netRevenue, initial, type Sub, type Command, type Event } from "./generated/subscription.js";
+
+const s: Sub = replay(history);                 // 履歴から状態を復元
+const r = decide(s, { kind: "cancel", plan: "basic", day: 24n } as Command);
+if (r._tag === "Ok") store.append(id, version, r.value);   // 永続化と並行制御はアプリ側で書く
+```
+
+- レコードと enum は `export type`、関数は Lean の引数名を使った位置引数になります。variant は `kind` で判別する共用体になります。
+- JSON の境界には `decode_…` / `encode_…`（ワイヤ形式）を使います。
+- アプリの例: `examples/subscription/app/`（イベントストア、アプリケーションサービス、両 backend でのテスト）。
+
+## よくあるつまずき
+
+| 症状 | 対処 |
+|---|---|
+| `E_NO_MACHINE`（explore / graph） | データ付き Decider では `graph --abstract`（`abstraction` を登録）と `testgen` を使う |
+| `W_IR_NOT_VALIDATED` | 翻訳検証が失敗し、`ir` は `not_verified` のまま。メッセージに未解決のゴールが出る。安全側の失敗なので、誤って verified と表示されることはない |
+| 証明が heartbeat の上限を超える | `decide` 全体を `repeat' split` しない（`docs/proof-recipe.md`） |
+| `library constant … is not in the allow-list` | 許可リスト外の関数。上の「書けるもの」で書き直す |
