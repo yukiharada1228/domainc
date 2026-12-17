@@ -1370,7 +1370,7 @@ func main() {
 // #67: Go backend for pure IR logic, against Lean fixtures and coverage.
 func TestGoIRBackend(t *testing.T) {
 	root := repoRoot(t)
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}, {"Test.ListOps", "listops"}} {
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Domain.Inventory", "inventory"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}, {"Test.ListOps", "listops"}} {
 		// production entries run on the production worker; Test.* only on the test worker (#82)
 		worker := ""
 		if strings.HasPrefix(en.entry, "Test.") {
@@ -1448,7 +1448,7 @@ func TestRustIRBackend(t *testing.T) {
 			t.Errorf("%s: %s", mod, out)
 		}
 	}
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}, {"Test.ListOps", "listops"}} {
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Domain.Inventory", "inventory"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}, {"Test.ListOps", "listops"}} {
 		// production entries run on the production worker; Test.* only on the test worker (#82)
 		worker := ""
 		if strings.HasPrefix(en.entry, "Test.") {
@@ -1560,6 +1560,67 @@ func TestSubscriptionApp(t *testing.T) {
 	out := string(run(t, ws, "node", filepath.Join(ws, "app", "dist", "test", "app.test.js")))
 	if !strings.Contains(out, `"failures":[]`) {
 		t.Errorf("app tests: %s", out)
+	}
+}
+
+// #118: the second dogfooding example (inventory allocation): lists of
+// records, Option lookups, helpers and variant commands. ir is verified with
+// the verified backend (#110, #111, #114); the app compiles against both TS
+// modules under strict tsc and its tests pass (scenarios, backend agreement,
+// the proved invariants on random walks); the abstract graph labels commands
+// by constructor (#116).
+func TestInventoryApp(t *testing.T) {
+	root := repoRoot(t)
+	app := filepath.Join(root, "examples", "inventory", "app")
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", app, filepath.Join(ws, "app")).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	for _, c := range [][]string{
+		{"verify", "--entry", "Domain.Inventory"},
+		{"generate", "--entry", "Domain.Inventory", "--out", "app/generated/default"},
+		{"generate", "--entry", "Domain.Inventory", "--backend", "verified", "--out", "app/generated/verified"},
+	} {
+		if code := a.Run(context.Background(), c); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", c, code, o.String(), e.String())
+		}
+	}
+	var vm struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	vb, _ := os.ReadFile(filepath.Join(ws, "app", "generated", "verified", "domainc-manifest.json"))
+	json.Unmarshal(vb, &vm)
+	if vm.Verification.Model != "verified" || vm.Verification.IR != "verified" ||
+		vm.Verification.Backend != "verified" || vm.Verification.Emission != "not_verified" {
+		t.Errorf("Inventory verified backend: %+v", vm.Verification)
+	}
+	for _, f := range []string{"app/generated/default/inventory.ts", "app/generated/verified/inventory.ts"} {
+		src, _ := os.ReadFile(filepath.Join(ws, f))
+		if strings.Contains(string(src), "import ") || strings.Contains(string(src), "require(") {
+			t.Errorf("%s has imports", f)
+		}
+	}
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	run(t, ws, tsc, "-p", filepath.Join(ws, "app", "tsconfig.json"))
+	out := string(run(t, ws, "node", filepath.Join(ws, "app", "dist", "test", "app.test.js")))
+	if !strings.Contains(out, `"failures":[]`) {
+		t.Errorf("app tests: %s", out)
+	}
+	code, g := runCLI(t, "", "graph", "--entry", "Domain.Inventory", "--abstract")
+	if code != 0 {
+		t.Fatalf("graph: %d\n%s", code, g)
+	}
+	for _, want := range []string{"I_ABSTRACT_UNDERAPPROX", "empty --> stocked : receive", "stocked --> allocated : reserve"} {
+		if !strings.Contains(g, want) {
+			t.Errorf("graph: missing %q in:\n%s", want, g)
+		}
+	}
+	if strings.Contains(g, `"_tag"`) {
+		t.Errorf("graph labels should be constructor names:\n%s", g)
 	}
 }
 
