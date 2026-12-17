@@ -1355,7 +1355,7 @@ func main() {
 // #67: Go backend for pure IR logic, against Lean fixtures and coverage.
 func TestGoIRBackend(t *testing.T) {
 	root := repoRoot(t)
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}} {
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}} {
 		ws := t.TempDir()
 		t.Chdir(ws)
 		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
@@ -1427,7 +1427,7 @@ func TestRustIRBackend(t *testing.T) {
 			t.Errorf("%s: %s", mod, out)
 		}
 	}
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}} {
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}} {
 		ws := t.TempDir()
 		t.Chdir(ws)
 		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
@@ -1486,5 +1486,52 @@ func TestNoMachineGuidance(t *testing.T) {
 				t.Errorf("%v: output lacks %q:\n%s", c.args, w, all)
 			}
 		}
+	}
+}
+
+// #79: the dogfooding example. Subscription reaches ir=verified with the
+// verified backend; the example app (no dependencies) compiles against both
+// generated TS modules under strict tsc and its tests pass (scenarios,
+// agreement of both backends, the money invariant on random walks).
+func TestSubscriptionApp(t *testing.T) {
+	root := repoRoot(t)
+	app := filepath.Join(root, "examples", "subscription", "app")
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", app, filepath.Join(ws, "app")).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	for _, c := range [][]string{
+		{"verify", "--entry", "Domain.Subscription"},
+		{"generate", "--entry", "Domain.Subscription", "--out", "app/generated/default"},
+		{"generate", "--entry", "Domain.Subscription", "--backend", "verified", "--out", "app/generated/verified"},
+	} {
+		if code := a.Run(context.Background(), c); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", c, code, o.String(), e.String())
+		}
+	}
+	var vm struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	vb, _ := os.ReadFile(filepath.Join(ws, "app", "generated", "verified", "domainc-manifest.json"))
+	json.Unmarshal(vb, &vm)
+	if vm.Verification.Model != "verified" || vm.Verification.IR != "verified" ||
+		vm.Verification.Backend != "verified" || vm.Verification.Emission != "not_verified" {
+		t.Errorf("Subscription verified backend: %+v", vm.Verification)
+	}
+	for _, f := range []string{"app/generated/default/subscription.ts", "app/generated/verified/subscription.ts"} {
+		src, _ := os.ReadFile(filepath.Join(ws, f))
+		if strings.Contains(string(src), "import ") || strings.Contains(string(src), "require(") {
+			t.Errorf("%s has imports", f)
+		}
+	}
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	run(t, ws, tsc, "-p", filepath.Join(ws, "app", "tsconfig.json"))
+	out := string(run(t, ws, "node", filepath.Join(ws, "app", "dist", "test", "app.test.js")))
+	if !strings.Contains(out, `"failures":[]`) {
+		t.Errorf("app tests: %s", out)
 	}
 }
