@@ -65,7 +65,9 @@ def variantCtors : Ty → List (String × List (String × Ty))
 /-- Discriminant field of a variant's API type (`kind`, or `_kind` when a
 constructor has a field named `kind`). -/
 def tagField (t : Ty) : String :=
-  if (variantCtors t).any (·.2.any (·.1 == "kind")) then "_kind" else "kind"
+  let used := (variantCtors t).flatMap (·.2.map (·.1))
+  let cands := ["kind", "_kind", "__kind", "kind_", "_tag_kind"]
+  (cands.find? (!used.contains ·)).getD "domaincKind"
 
 partial def hasVariant : Ty → Bool
   | t@(.named _ _ inner) => t.isVariant || hasVariant inner
@@ -122,6 +124,7 @@ def apiRuntime (tuples : Bool) : String :=
   "    case \"var\": {\n" ++
   "      const o = v as Record<string, unknown>;\n" ++
   "      const i = d.cs.indexOf(o[d.tag] as string);\n" ++
+  "      if (i < 0) throw new Error(`unknown ${d.tag}: ${String(o[d.tag])}`);\n" ++
   "      const inj = (j: number, n: number, x: unknown): unknown => n === 1 ? x : j === 0 ? { _tag: \"Inl\", value: x } : { _tag: \"Inr\", value: inj(j - 1, n - 1, x) };\n" ++
   "      return inj(i, d.cs.length, apiIn(d.alts[i] as ApiDesc, o));\n" ++
   "    }\n" ++

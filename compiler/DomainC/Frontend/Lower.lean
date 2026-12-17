@@ -151,6 +151,9 @@ def variantCtors? (n : Name) : MetaM (Option (List (Name × List (String × Expr
         fs := fs ++ [(fieldName (← xs[i]!.fvarId!.getDecl).userName i, ty)]
       return some fs
     let some fs := fs? | return none
+    -- fallback names (`f<i>`) must not collide with real field names
+    let fs := (List.range fs.length).zip fs |>.map fun (i, (nm, ty)) =>
+      if (fs.filter (·.1 == nm)).length > 1 then (s!"{nm}_{i}", ty) else (nm, ty)
     out := out ++ [(c, fs)]
   return if anyFields then some out else none
 

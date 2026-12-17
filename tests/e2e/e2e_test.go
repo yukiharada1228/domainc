@@ -1355,8 +1355,13 @@ func main() {
 // #67: Go backend for pure IR logic, against Lean fixtures and coverage.
 func TestGoIRBackend(t *testing.T) {
 	root := repoRoot(t)
-	t.Setenv("DOMAINC_WORKER_NAME", "domainc-worker-test") // production entries + Test.Variants (#82)
 	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}} {
+		// production entries run on the production worker; Test.* only on the test worker (#82)
+		worker := ""
+		if strings.HasPrefix(en.entry, "Test.") {
+			worker = "domainc-worker-test"
+		}
+		t.Setenv("DOMAINC_WORKER_NAME", worker)
 		ws := t.TempDir()
 		t.Chdir(ws)
 		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
@@ -1419,7 +1424,6 @@ fn main() {
 // #67: Rust backend for pure IR logic (bundled BigInt/JSON, std only).
 func TestRustIRBackend(t *testing.T) {
 	root := repoRoot(t)
-	t.Setenv("DOMAINC_WORKER_NAME", "domainc-worker-test") // production entries + Test.Variants (#82)
 	check := func(dir, mod, fixtures string, wantRejected int) {
 		os.WriteFile(filepath.Join(dir, "main.rs"), []byte(strings.Replace(rustFixtureHarness, "%s", mod, 1)), 0o644)
 		run(t, dir, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
@@ -1430,6 +1434,12 @@ func TestRustIRBackend(t *testing.T) {
 		}
 	}
 	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}} {
+		// production entries run on the production worker; Test.* only on the test worker (#82)
+		worker := ""
+		if strings.HasPrefix(en.entry, "Test.") {
+			worker = "domainc-worker-test"
+		}
+		t.Setenv("DOMAINC_WORKER_NAME", worker)
 		ws := t.TempDir()
 		t.Chdir(ws)
 		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))

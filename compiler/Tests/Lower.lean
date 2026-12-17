@@ -77,6 +77,14 @@ def colorNum (c : Color) : Nat := match c with
 def acctSum (a : Acct) : Nat := match a with
   | ⟨b, l⟩ => b + l
 def totalCharged (es : List Ev) : Nat := es.foldl (fun t e => match e with | .charged a => t + a | _ => t) 0
+-- review: an anonymous field's fallback name must not clash with a real one
+inductive Clash where
+  | c (f1 : Nat) (_ : Nat)
+  | d
+def mkClash (a b : Nat) : Clash := .c a b
+def clashSum (x : Clash) : Nat := match x with
+  | .c a b => a + b
+  | .d => 0
 def natMatch (n : Nat) : Nat := match n with
   | 0 => 1
   | _ + 1 => 2
@@ -147,7 +155,7 @@ open LowerTest in
   expectReject ``lappend "allow-list"
   expectReject ``fact "recursion is not supported"
   -- #82: pattern matching on Option is still rejected (Option.casesOn is not a user type)
-  expectReject ``viaMatch "not supported"
+  expectReject ``viaMatch "pattern matching on 'Option' is not supported"
   expectReject ``implicitArg "implicit/instance parameter"
   expectReject ``poly "universe-polymorphic"
   expectReject ``ioDef "unsupported type"
@@ -196,4 +204,7 @@ open LowerTest in
   expectVal ``acctSum (a 4 5) "9"
   unless (amt (.charged 4), amt (.refunded 6 2), amt .cancelled, viaCases .cancelled, colorNum .blue) == (4, 6, 0, 7, 3) do
     throwError "Lean evaluation disagrees with expectations (variants)"
-  expectReject ``natMatch "not supported"
+  expectReject ``natMatch "pattern matching on 'Nat' is not supported"
+  match ← lowerDecls [``mkClash, ``clashSum] with
+  | .error d => throwError d.render
+  | .ok _ => pure ()
