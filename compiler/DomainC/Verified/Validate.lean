@@ -2,6 +2,10 @@ import DomainC.IR.Json
 import DomainC.Frontend.Lower
 import DomainC.Verification.Elab
 import DomainC.Verification.Audit
+-- The generated validation source imports these; importing them here puts
+-- their .olean files in the worker's build closure (#80).
+import DomainC.Verified.ToIR
+import DomainC.Verified.Compile
 /-!
 # Translation validation of lowering (D17, `ir_verified`)
 
