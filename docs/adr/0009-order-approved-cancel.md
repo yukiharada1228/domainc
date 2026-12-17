@@ -1,6 +1,6 @@
 # ADR-0009: Order 仕様の矛盾解消（approved → cancel を追加）
 
-- 状態: Accepted（**所有者の確認待ち**）/ 日付: 2026-12-16
+- 状態: Accepted（2026-12-17 所有者確認済み）/ 日付: 2026-12-16
 
 ## 文脈
 計画書 §5 の `step` は成功遷移が **5 件**（draft→submit, submitted→approve, approved→ship, draft→cancel, submitted→cancel）しかない。一方 §13・§14 の受入基準は「20 組のうち **6 成功・14 失敗**」。両立しない。実際に `machine.successCount = 6` を `decide` で証明しようとすると、Lean が命題が偽であることを示して失敗した（負例 `tests/negative/wrong_success_count.lean` に記録）。
