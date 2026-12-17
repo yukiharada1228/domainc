@@ -28,10 +28,8 @@ const C = {
   ship: (order: number): D.Command => ({ kind: "ship", order: n(order) }),
   adjust: (sku: number, counted: number, reason: D.Reason): D.Command => ({ kind: "adjust", sku: n(sku), counted: n(counted), reason }),
 };
-// Accepts either backend's state: the verified façade types Nat as plain
-// bigint (#115), the default backend as a branded bigint.
-type AnyState = { readonly stocks: ReadonlyArray<{ readonly sku: bigint; readonly onHand: bigint; readonly reserved: bigint; readonly incoming: bigint }> };
-const stockOf = (s: AnyState, sku: number) => s.stocks.find((x) => x.sku === n(sku));
+// Both backends expose the same types (#115), so one helper serves both.
+const stockOf = (s: D.State, sku: number) => s.stocks.find((x) => x.sku === n(sku));
 
 const backends = [
   { name: "default", svc: () => new WarehouseService(D) },
