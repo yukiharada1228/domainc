@@ -108,9 +108,11 @@ def instanceSrc (k : Nat) : Ty → String
     s!"@[simp] theorem inst_{k}_s (a : @{n}) : (DomainC.Verified.ToIR.conv a : DomainC.IR.Ty.denote {tySrc t}) = {body} := rfl"
   | _ => ""
 
-/-- Tactic text that splits a variable of record type into its fields and
-case-splits enum fields (so IR enum indices meet Lean constructors). -/
-def destructure (v : String) (t : Ty) (k : Nat) : String :=
+/-- Tactics splitting a parameter of record type into its fields and
+case-splitting enum fields (so IR enum indices meet Lean constructors).
+Each tactic must run on *every* goal (#92): a preceding `cases` multiplies
+the goals, so callers wrap each one in `all_goals`, never chain with `;`. -/
+def destructure (v : String) (t : Ty) (k : Nat) : List String :=
   match t with
   | .named _ fs inner =>
     match inner.components fs.length with
@@ -119,11 +121,14 @@ def destructure (v : String) (t : Ty) (k : Nat) : String :=
       let cases := (ys.zip cs).filterMap fun (y, c) => match c with
         | .enum _ _ => some s!"cases {y}"
         | _ => none
-      let obt := if ys.length == 1 then "" else s!"obtain ⟨{", ".intercalate ys}⟩ := {v}"
-      "; ".intercalate ((if obt == "" then [] else [obt]) ++ cases)
-    | none => ""
-  | .enum _ _ => s!"cases {v}"
-  | _ => ""
+      let obt := if ys.length == 1 then [] else [s!"obtain ⟨{", ".intercalate ys}⟩ := {v}"]
+      obt ++ cases
+    | none => []
+  | .enum _ _ => [s!"cases {v}"]
+  | _ => []
+
+/-- Run each tactic on all goals, in order. -/
+def onAllGoals (tacs : List String) : List String := tacs.map fun t => s!"all_goals ({t})"
 
 /-- Generate the validation file for an entry. -/
 def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
@@ -148,15 +153,15 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
       | some cs => if xs.isEmpty then [] else cs
       | none => []
     let introS := if xs.isEmpty then "" else s!"  intro {" ".intercalate xs}\n"
-    let destr := ((xs.zip argTys).zip (List.range xs.length)).map (fun ((x, t), k) => destructure x t k) |>.filter (· ≠ "")
-    let destrS := if destr.isEmpty then "" else s!"  {"; ".intercalate destr}\n"
+    let destr := onAllGoals (((xs.zip argTys).zip (List.range xs.length)).flatMap fun ((x, t), k) => destructure x t k)
+    let destrS := String.join (destr.map fun t => s!"  {t}\n")
     let simpS := s!"DomainC.IR.Expr.eval, DomainC.IR.Env.get, DomainC.IR.BinOp.eval, DomainC.IR.UnOp.eval, ir_{i}, {unfold}"
     let part3 := introS ++ destrS ++ s!"  all_goals (simp only [{simpS}, DomainC.Verified.conv_ite]; try simp only [List.foldl_map, List.map_id_fun, id_eq])\n"
     -- folds over lists: element and accumulator split like the parameters
     let elemTy := argTys.findSome? fun t => match t with | .list e => some e | _ => none
     let foldStep := match elemTy with
       | some et =>
-        let dd := "; ".intercalate ([destructure "fa" d.result 90, destructure "fe" et 91].filter (· ≠ ""))
+        let dd := "; ".intercalate (onAllGoals (destructure "fa" d.result 90 ++ destructure "fe" et 91))
         let dd := if dd == "" then "skip" else dd
         s!"  all_goals try (apply DomainC.Verified.foldl_conv' <;> first | (intro fa fe; {dd}; all_goals (simp [{simpS}] <;> try ((repeat' split) <;> simp_all <;> try omega))) | simp [{simpS}])\n"
       | none => ""

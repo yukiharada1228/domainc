@@ -2,6 +2,7 @@ import DomainC
 import Account
 import Bank
 import Tests.Fixtures.DivMod
+import Tests.Fixtures.TwoRecords
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -51,4 +52,17 @@ def main : IO UInt32 := do
   let .ok mutD := IR.checkModule mutDU | IO.eprintln "div/mod mutation does not type-check"; return 1
   let (okMD, _) ← Verified.validateLowering `Tests.Fixtures.DivMod mutD sigsD
   IO.println s!"{if okMD then "FAIL" else "PASS"} wrong div/mod lowering is rejected"
-  return if ok && !okM && okB && !okMB && okD && !okMD then 0 else 1
+  -- #92: two record parameters with enum fields (split in every goal)
+  let envT ← Verification.loadEnv #[`Tests.Fixtures.TwoRecords, `DomainC]
+  let nsT := [``TwoRec.step, ``TwoRec.total]
+  let (resT, _, _) ← (Frontend.lowerDeclsWithSigs nsT).toIO ctx { env := envT }
+  let .ok (defsT, sigsT) := resT | IO.eprintln "TwoRecords lowering failed"; return 1
+  let (okT, msgsT) ← Verified.validateLowering `Tests.Fixtures.TwoRecords defsT sigsT
+  IO.println s!"{if okT then "PASS" else "FAIL"} two-record lowering validates {msgsT.take 2}"
+  -- mutation: step returns its input state on every command
+  let mutTU := defsT.map fun d =>
+    if d.id == "TwoRec.step" then { d.erase with body := .ok (.enum "TwoRec.Err" ["already", "notOn"]) (.fst (.var 0)) } else d.erase
+  let .ok mutT := IR.checkModule mutTU | IO.eprintln "two-record mutation does not type-check"; return 1
+  let (okMT, _) ← Verified.validateLowering `Tests.Fixtures.TwoRecords mutT sigsT
+  IO.println s!"{if okMT then "FAIL" else "PASS"} wrong two-record lowering is rejected"
+  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT then 0 else 1
