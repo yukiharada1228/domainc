@@ -75,6 +75,9 @@ def defs : List UDef := [
   -- #97: list literals of tuples with two or more elements, and a spread tail
   { id := "cover.pairList", param := .nat, result := .list (.prod E .nat),
     body := .cons (.pair (.enumLit E 0) (n 0)) (.cons (.pair (.enumLit E 1) (.var 0)) (.cons (.pair (.enumLit E 2) (n 7)) (.nil (.prod E .nat)))) },
+  -- #100: a function taking an enum directly (Rust: no clone on &'static str)
+  { id := "cover.enumArg", param := E, result := .prod .nat .bool,
+    body := .pair (.ite (.enumEq (.var 0) (.enumLit E 2)) (n 3000) (n 1000)) (.enumEq (.var 0) (.var 0)) },
   { id := "cover.prependTwo", param := .list (.prod E .nat), result := .list (.prod E .nat),
     body := .cons (.pair (.enumLit E 0) (n 1)) (.cons (.pair (.enumLit E 1) (n 2)) (.var 0)) } ]
 
@@ -85,7 +88,8 @@ def args : List (String × Json) :=
   let rec3 (a : Nat) (b : Bool) (c : Int) := Json.mkObj [("a", nat a), ("b", b), ("c", Json.mkObj [("only", int c)])]
   let pr (a b : Nat) := Json.arr #[nat a, nat b]
   let ent (c : String) (k : Nat) := Json.arr #[Json.str c, nat k]
-  [ ("cover.pairList", nat 5), ("cover.prependTwo", Json.arr #[]), ("cover.prependTwo", Json.arr #[ent "c" 9]),
+  [ ("cover.enumArg", Json.str "a"), ("cover.enumArg", Json.str "c"),
+    ("cover.pairList", nat 5), ("cover.prependTwo", Json.arr #[]), ("cover.prependTwo", Json.arr #[ent "c" 9]),
     ("cover.divMod", pr 7 2), ("cover.divMod", pr 7 0), ("cover.divMod", pr 0 0), ("cover.divMod", pr 0 5),
     ("cover.divMod", pr 6 3), ("cover.divMod", pr 9007199254740993 3),
     ("cover.divMod", pr 340282366920938463463374607431768211457 18446744073709551617),
