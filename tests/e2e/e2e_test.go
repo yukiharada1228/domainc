@@ -1614,7 +1614,9 @@ func TestInventoryApp(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("graph: %d\n%s", code, g)
 	}
-	for _, want := range []string{"I_ABSTRACT_UNDERAPPROX", "empty --> stocked : receive", "stocked --> allocated : reserve"} {
+	for _, want := range []string{"I_ABSTRACT_UNDERAPPROX", "empty --> stocked : receive", "stocked --> allocated : reserve",
+		// #117: states with reservations are reached by commands, so their edges are observed
+		"allocated --> stocked : release", "allocated --> empty : ship"} {
 		if !strings.Contains(g, want) {
 			t.Errorf("graph: missing %q in:\n%s", want, g)
 		}
