@@ -98,7 +98,7 @@ domainc graph    --entry Domain.Subscription --abstract # 観測した遷移の�
 | 項目 | 意味 |
 |---|---|
 | `model` | 安全性の定理がカーネル検査と公理監査を通った |
-| `ir` | lowering の翻訳検証が通った（`--backend verified` のときだけ検査する） |
+| `ir` | lowering の翻訳検証が通った（`--backend verified` のときだけ検査する）。補助関数は一度だけ検証され、呼び出し元ではその定理を書き換え規則として使う（#114）ので、`findStock` や `getStock` のような補助関数に分けて書いてよい |
 | `backend` | 証明済みの `compile`（`compile_correct`）の出力である（verified backend） |
 | `emission` | 常に `not_verified`（TS のテキストの印字と JS エンジンは検証の対象外。ADR-0030） |
 

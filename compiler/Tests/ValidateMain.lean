@@ -7,6 +7,7 @@ import Tests.Fixtures.ManyEnums
 import Tests.Fixtures.Variants
 import Tests.Fixtures.Options
 import Tests.Fixtures.ListOps
+import Tests.Fixtures.Helpers
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -133,4 +134,38 @@ def main : IO UInt32 := do
   let .ok mutL := IR.checkModule mutLU | IO.eprintln "list mutation does not type-check"; return 1
   let (okML, _) ← Verified.validateLowering `Tests.Fixtures.ListOps mutL sigsL
   IO.println s!"{if okML then "FAIL" else "PASS"} wrong list lowering is rejected"
-  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV && okO && !okMO && okL && !okML then 0 else 1
+  -- #114: helpers are validated once and used as rewrite rules by callers
+  let envH ← Verification.loadEnv #[`Tests.Fixtures.Helpers, `DomainC]
+  let nsH := [``HelperFix.initial, ``HelperFix.decide, ``HelperFix.evolve, ``HelperFix.replay]
+  let (resH, _, _) ← (Frontend.lowerDeclsWithSigs nsH).toIO ctx { env := envH }
+  let (defsH, sigsH) ← match resH with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"Helpers lowering failed: {d.render}"; return 1
+  let (okH, msgsH) ← Verified.validateLowering `Tests.Fixtures.Helpers defsH sigsH
+  IO.println s!"{if okH then "PASS" else "FAIL"} definitions calling helpers validate {msgsH.take 2}"
+  -- mutation in a helper (callers are unchanged): `get` of an unknown SKU
+  -- starts at quantity 1 instead of 0
+  let mutHU := defsH.map fun d =>
+    if d.id == "HelperFix.get" then
+      match d.erase.body with
+      | .caseOption o (.wrap t (.pair k (.pair _ h))) sm => { d.erase with body := .caseOption o (.wrap t (.pair k (.pair (.litNat 1) h))) sm }
+      | b => { d.erase with body := b }
+    else d.erase
+  unless (mutHU.zip (defsH.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "HelperFix.get" && !(a.body == b.body)) do
+    IO.eprintln s!"helper mutation did not apply (get body shape changed): {(defsH.find? (·.id == "HelperFix.get")).map (fun d => repr d.erase.body)}"; return 1
+  let .ok mutH := IR.checkModule mutHU | IO.eprintln "helper mutation does not type-check"; return 1
+  let (okMH, _) ← Verified.validateLowering `Tests.Fixtures.Helpers mutH sigsH
+  IO.println s!"{if okMH then "FAIL" else "PASS"} wrong helper lowering is rejected"
+  -- mutation in a callee of Options (`pick` returns its second item first)
+  let mutPU := defsO.map fun d =>
+    if d.id == "OptionFix.pick" then
+      match d.erase.body with
+      | .ite c t (.ite c2 t2 f2) => { d.erase with body := .ite c2 t2 (.ite c t f2) }
+      | b => { d.erase with body := b }
+    else d.erase
+  unless (mutPU.zip (defsO.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "OptionFix.pick" && !(a.body == b.body)) do
+    IO.eprintln "callee mutation did not apply (pick body shape changed)"; return 1
+  let .ok mutP := IR.checkModule mutPU | IO.eprintln "callee mutation does not type-check"; return 1
+  let (okMP, _) ← Verified.validateLowering `Tests.Fixtures.Options mutP sigsO
+  IO.println s!"{if okMP then "FAIL" else "PASS"} wrong callee lowering is rejected"
+  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV && okO && !okMO && okL && !okML && okH && !okMH && !okMP then 0 else 1
