@@ -11,7 +11,7 @@ go vet -tags e2e ./tests/e2e
 go test ./...
 
 echo "== lean build (worker, audit self-test, compile-time tests)"
-(cd compiler && lake build domainc-worker domainc-worker-test audit-selftest irts-selftest tv-selftest Tests.Backend Tests.IR Tests.Lower Tests.AccountSpec Tests.Explore Tests.Derive)
+(cd compiler && lake build domainc-worker domainc-worker-test audit-selftest irts-selftest tv-selftest Tests.Backend Tests.IR Tests.Lower Tests.AccountSpec Tests.Explore Tests.Derive Tests.Fixtures.ProofRecipe)
 
 echo "== module boundaries (IR must not depend on frontend/backend/CLI protocol)"
 if grep -hE '^import ' compiler/DomainC/IR/*.lean | grep -vE '^import (DomainC\.IR\.|Lean\.Data\.Json$)'; then

@@ -39,6 +39,23 @@ theorem replay_safe (Inv : S → Prop) (h0 : Inv D.initial)
     rw [replay_append]
     exact pres _ c _ ih (by simp [step, hdec, Except.map])
 
+/-- `step` succeeds exactly when `decide` emits events; the new state is
+those events folded into the old one (#86). -/
+theorem step_ok_iff (s : S) (c : C) (t : S) :
+    D.step s c = .ok t ↔ ∃ evs, D.decide s c = .ok evs ∧ D.evolveAll s evs = t := by
+  unfold step
+  cases D.decide s c <;> simp [Except.map]
+
+/-- Preservation by decided events (#86): to show that `step` preserves an
+invariant it suffices to show it for the events `decide` emits. This removes
+the `Except.map` plumbing from domain proofs; combine with `replay_safe`. -/
+theorem step_preserves_of (Inv : S → Prop)
+    (h : ∀ s c evs, Inv s → D.decide s c = .ok evs → Inv (D.evolveAll s evs)) :
+    ∀ s c t, Inv s → D.step s c = .ok t → Inv t := by
+  intro s c t hs hst
+  obtain ⟨evs, hd, rfl⟩ := (D.step_ok_iff s c t).1 hst
+  exact h s c evs hs hd
+
 /-- A Projection (read model) is a fold over the event history (E08). -/
 structure Projection (Ev R : Type) where
   initial : R
