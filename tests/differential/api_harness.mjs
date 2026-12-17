@@ -29,10 +29,14 @@ for (const c of fx.cases) {
   total++;
   const dec = D[`decode_${c.fn}_arg`](c.arg);
   if (dec._tag !== "Ok") { failures.push({ case: c, why: "decoder rejected a generated input" }); continue; }
-  const args = unnest(dec.value, api.arity);
+  // #82: signatures with variants: runtime value <-> application value
+  const toApi = (v) => (api.arg ? D.apiOut(api.arg, v) : v);
+  const fromApi = (v) => (api.res ? D.apiIn(api.res, v) : v);
+  const args = unnest(toApi(dec.value), api.arity);
   const before = canon(args);
-  const r1 = D[`encode_${c.fn}_result`](typeof D[api.fn] === "function" ? D[api.fn](...args) : D[api.fn]);
-  const r2 = D[`encode_${c.fn}_result`](typeof V[api.fn] === "function" ? V[api.fn](...args) : V[api.fn]);
+  const call = (M) => (typeof M[api.fn] === "function" ? M[api.fn](...args) : M[api.fn]);
+  const r1 = D[`encode_${c.fn}_result`](fromApi(call(D)));
+  const r2 = D[`encode_${c.fn}_result`](fromApi(call(V)));
   if (canon(args) !== before) failures.push({ case: c, why: "input mutated" });
   if (canon(r1) !== canon(c.expected)) failures.push({ case: c, why: "default façade differs from Lean", got: r1 });
   if (canon(r2) !== canon(c.expected)) failures.push({ case: c, why: "verified façade differs from Lean", got: r2 });

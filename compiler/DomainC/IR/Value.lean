@@ -34,7 +34,9 @@ partial def Ty.encode : (τ : Ty) → τ.denote → Json
   | .option a, .some x => Json.mkObj [("_tag", "Some"), ("value", a.encode x)]
   | .result _ a, .ok x => Json.mkObj [("_tag", "Ok"), ("value", a.encode x)]
   | .result e _, .error x => Json.mkObj [("_tag", "Error"), ("error", e.encode x)]
-  | .named _ fs t, v => Json.mkObj (fs.zip (encodeComps fs.length t v))
+  | .named n fs t, v =>
+    if (Ty.named n fs t).isVariant then t.encode v  -- #82: a variant is its nested sum
+    else Json.mkObj (fs.zip (encodeComps fs.length t v))
   | .list a, xs => Json.arr (xs.toArray.map (a.encode ·))
 
 /-- Encodings of the `n` components of a right-nested product value. -/
@@ -85,6 +87,7 @@ partial def Ty.decode : (τ : Ty) → Json → Except String τ.denote
     let arr ← j.getArr?
     arr.toList.mapM (a.decode ·)
   | .named n fs t, j => do
+    if (Ty.named n fs t).isVariant then return ← t.decode j  -- #82
     exactKeys j fs
     let vs ← fs.mapM fun f => j.getObjVal? f
     decodeComps n fs.length t vs

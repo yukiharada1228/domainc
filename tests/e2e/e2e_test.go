@@ -1355,7 +1355,8 @@ func main() {
 // #67: Go backend for pure IR logic, against Lean fixtures and coverage.
 func TestGoIRBackend(t *testing.T) {
 	root := repoRoot(t)
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}} {
+	t.Setenv("DOMAINC_WORKER_NAME", "domainc-worker-test") // production entries + Test.Variants (#82)
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}} {
 		ws := t.TempDir()
 		t.Chdir(ws)
 		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
@@ -1418,6 +1419,7 @@ fn main() {
 // #67: Rust backend for pure IR logic (bundled BigInt/JSON, std only).
 func TestRustIRBackend(t *testing.T) {
 	root := repoRoot(t)
+	t.Setenv("DOMAINC_WORKER_NAME", "domainc-worker-test") // production entries + Test.Variants (#82)
 	check := func(dir, mod, fixtures string, wantRejected int) {
 		os.WriteFile(filepath.Join(dir, "main.rs"), []byte(strings.Replace(rustFixtureHarness, "%s", mod, 1)), 0o644)
 		run(t, dir, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
@@ -1427,7 +1429,7 @@ func TestRustIRBackend(t *testing.T) {
 			t.Errorf("%s: %s", mod, out)
 		}
 	}
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}} {
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}} {
 		ws := t.TempDir()
 		t.Chdir(ws)
 		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
@@ -1533,5 +1535,81 @@ func TestSubscriptionApp(t *testing.T) {
 	out := string(run(t, ws, "node", filepath.Join(ws, "app", "dist", "test", "app.test.js")))
 	if !strings.Contains(out, `"failures":[]`) {
 		t.Errorf("app tests: %s", out)
+	}
+}
+
+// #82: variants (constructors with data) and pattern matching, end to end on
+// the test worker: both TS backends compile, agree with Lean on the testgen
+// fixtures, ir is verified, and the façade exposes discriminated unions.
+func TestVariants(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	t.Setenv("DOMAINC_WORKER_NAME", "domainc-worker-test")
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	for _, c := range [][]string{
+		{"generate", "--entry", "Test.Variants", "--out", "gen"},
+		{"generate", "--entry", "Test.Variants", "--backend", "verified", "--out", "vgen"},
+		{"generate", "--entry", "Test.Variants", "--target", "go", "--out", "ggen"},
+		{"generate", "--entry", "Test.Variants", "--target", "rust", "--out", "rgen"},
+		{"testgen", "--entry", "Test.Variants"},
+	} {
+		if code := a.Run(context.Background(), c); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", c, code, o.String(), e.String())
+		}
+	}
+	var vm struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	vb, _ := os.ReadFile(filepath.Join(ws, "vgen", "domainc-manifest.json"))
+	json.Unmarshal(vb, &vm)
+	if vm.Verification.IR != "verified" || vm.Verification.Backend != "verified" || vm.Verification.Emission != "not_verified" {
+		t.Errorf("variants verified backend: %+v", vm.Verification)
+	}
+	tsDir := filepath.Join(root, "tests", "ts")
+	cfg := `{"extends": ` + strconvQuote(filepath.Join(tsDir, "tsconfig.json")) +
+		`, "compilerOptions": {"outDir": "js", "rootDir": "."}, "include": ["gen/*.ts", "vgen/*.ts"]}`
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfg), 0o644)
+	run(t, ws, filepath.Join(tsDir, "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	fx := filepath.Join(ws, "fixtures", "variants.fixtures.json")
+	for _, mod := range []string{"gen", "vgen"} {
+		out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "fixture_runner.mjs"), filepath.Join(ws, "js", mod, "variants.js"), fx)
+		if !strings.Contains(string(out), `"failures":[]`) {
+			t.Errorf("%s: %s", mod, out)
+		}
+	}
+	apiOut := run(t, ws, "node", filepath.Join(root, "tests", "differential", "api_harness.mjs"),
+		filepath.Join(ws, "js", "gen", "variants.js"), filepath.Join(ws, "js", "vgen", "variants.js"), fx)
+	if !strings.Contains(string(apiOut), `"failures":[]`) {
+		t.Errorf("api façade: %s", apiOut)
+	}
+	src, _ := os.ReadFile(filepath.Join(ws, "gen", "variants.ts"))
+	want := `export type Ev = { readonly kind: "charged"; readonly amount: Nat; readonly plan: Plan } | { readonly kind: "refunded"; readonly amount: Nat } | { readonly kind: "cancelled" };`
+	if !strings.Contains(string(src), want) {
+		t.Errorf("gen/variants.ts lacks the discriminated union %q", want)
+	}
+	// hand-written acceptance through the façade of both backends
+	script := `Promise.all([import("./js/gen/variants.js"), import("./js/vgen/variants.js")]).then(([d, v]) => {
+	  for (const m of [d, v]) {
+	    const a0 = { paid: 10n, refunded: 3n, isOpen: true };
+	    const r = m.emit(a0, true);
+	    if (r.kind !== "refunded" || r.amount !== 7n) throw new Error("emit: " + JSON.stringify(r, (_, x) => typeof x === "bigint" ? String(x) : x));
+	    const a1 = m.apply(a0, { kind: "charged", amount: 5n, plan: "pro" });
+	    const a2 = m.apply(a1, { kind: "cancelled" });
+	    if (a2.paid !== 15n || a2.isOpen !== false) throw new Error("apply");
+	    const t = m.proRevenue([{ kind: "charged", amount: 5n, plan: "pro" }, { kind: "charged", amount: 9n, plan: "basic" }, { kind: "refunded", amount: 1n }]);
+	    if (t !== 5n) throw new Error("proRevenue " + t);
+	  }
+	  console.log("VARIANTS OK");
+	});`
+	if out := string(run(t, ws, "node", "--input-type=module", "-e", script)); !strings.Contains(out, "VARIANTS OK") {
+		t.Errorf("façade acceptance: %s", out)
+	}
+	for _, d := range []string{"ggen/variants.go", "rgen/variants.rs"} {
+		if _, err := os.Stat(filepath.Join(ws, d)); err != nil {
+			t.Errorf("missing %s", d)
+		}
 	}
 }

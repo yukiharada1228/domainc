@@ -132,7 +132,13 @@ partial def codecIdx (τ : Ty) : M Nat := do
   let i := (← get).codecs.size
   modify fun st => { st with codecs := st.codecs.push (τ, i) }
   let T := tyRs τ
-  let (dec, enc) ← match τ with
+  -- #82: a variant is its nested sum
+  let inner? : Option Ty := match τ with
+    | .named _ _ t => if τ.isVariant then some t else none
+    | _ => none
+  let (dec, enc) ← if let some t := inner? then (do
+      let k ← codecIdx t
+      pure (s!"dec{k}(j)", s!"enc{k}(v)")) else match τ with
     | .bool => pure ("match j { Json::Bool(b) => Ok(*b), _ => Err(\"expected boolean\".into()) }", "Json::Bool(*v)")
     | .unit => pure ("match j { Json::Null => Ok(()), _ => Err(\"expected null\".into()) }", "Json::Null")
     | .nat => pure ("dec_big(j, \"$nat\", false)", "Json::Obj(vec![(\"$nat\".to_string(), Json::Str(v.to_decimal()))])")

@@ -127,8 +127,16 @@ partial def Ty.wf : Ty → Except String Unit
   | .option a | .list a => a.wf
   | .named n fs t => do
     if fs.eraseDups.length != fs.length then throw s!"record {n} has duplicate fields"
-    let some cs := t.components fs.length | throw s!"record {n}: {fs.length} fields do not match {repr t}"
-    for c in cs do c.wf
+    if (Ty.named n fs t).isVariant then
+      -- #82: a variant: one alternative per constructor, each a record
+      let some alts := t.alternatives fs.length | throw s!"variant {n} does not match its constructors"
+      for a in alts do
+        match a with
+        | .named _ _ _ => if a.isVariant then throw s!"variant {n}: alternative is not a record" else a.wf
+        | _ => throw s!"variant {n}: alternative is not a record"
+    else
+      let some cs := t.components fs.length | throw s!"record {n}: {fs.length} fields do not match {repr t}"
+      for c in cs do c.wf
   | _ => pure ()
 
 /-- Every type mentioned anywhere in an untyped expression. -/

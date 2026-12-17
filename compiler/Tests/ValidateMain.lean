@@ -4,6 +4,7 @@ import Bank
 import Tests.Fixtures.DivMod
 import Tests.Fixtures.TwoRecords
 import Tests.Fixtures.ManyEnums
+import Tests.Fixtures.Variants
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -72,4 +73,19 @@ def main : IO UInt32 := do
   let .ok (defsE, sigsE) := resE | IO.eprintln "ManyEnums lowering failed"; return 1
   let (okE, msgsE) ← Verified.validateLowering `Tests.Fixtures.ManyEnums defsE sigsE
   IO.println s!"{if okE then "PASS" else "FAIL"} many-enum lowering validates {msgsE.take 1}"
-  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE then 0 else 1
+  -- #82: variants and pattern matching
+  let envV ← Verification.loadEnv #[`Tests.Fixtures.Variants, `DomainC]
+  let nsV := [``VariantFix.apply, ``VariantFix.emit, ``VariantFix.proRevenue]
+  let (resV, _, _) ← (Frontend.lowerDeclsWithSigs nsV).toIO ctx { env := envV }
+  let (defsV, sigsV) ← match resV with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"Variants lowering failed: {d.render}"; return 1
+  let (okV, msgsV) ← Verified.validateLowering `Tests.Fixtures.Variants defsV sigsV
+  IO.println s!"{if okV then "PASS" else "FAIL"} variant lowering validates {msgsV.take 2}"
+  -- mutation: apply ignores the event
+  let mutVU := defsV.map fun d =>
+    if d.id == "VariantFix.apply" then { d.erase with body := .fst (.var 0) } else d.erase
+  let .ok mutV := IR.checkModule mutVU | IO.eprintln "variant mutation does not type-check"; return 1
+  let (okMV, _) ← Verified.validateLowering `Tests.Fixtures.Variants mutV sigsV
+  IO.println s!"{if okMV then "FAIL" else "PASS"} wrong variant lowering is rejected"
+  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV then 0 else 1

@@ -114,6 +114,46 @@ def nestProd : List Ty → Ty
   | [t] => t
   | t :: ts => .prod t (nestProd ts)
 
+/-- Right-nested sum of `n ≥ 1` alternatives. -/
+def nestSum : List Ty → Ty
+  | [] => .unit
+  | [t] => t
+  | t :: ts => .sum t (nestSum ts)
+
+/-- A field name usable as an identifier (fallback `f<i>` for anonymous or
+hygienic binder names). -/
+def fieldName (n : Name) (i : Nat) : String :=
+  let s := n.eraseMacroScopes.toString
+  let ok := match s.toList with
+    | c :: cs => (c.isAlpha || c == '_') && c.toNat < 128 && cs.all fun d => (d.isAlphanum || d == '_') && d.toNat < 128
+    | [] => false
+  if ok && !n.hasMacroScopes then s else s!"f{i}"
+
+/-- Variants (#82): a non-recursive inductive without parameters or indices,
+with at least two constructors and at least one constructor carrying data
+(neither an enum nor a structure). Returns each constructor with its fields
+(name, type); field types must not depend on earlier fields. -/
+def variantCtors? (n : Name) : MetaM (Option (List (Name × List (String × Expr)))) := do
+  let env ← getEnv
+  let some (.inductInfo iv) := env.find? n | return none
+  if iv.numParams != 0 || iv.numIndices != 0 || iv.isRec || !iv.levelParams.isEmpty then return none
+  if iv.ctors.length < 2 || isStructure env n || isClass env n then return none
+  let mut out := []
+  let mut anyFields := false
+  for c in iv.ctors do
+    let some (.ctorInfo cv) := env.find? c | return none
+    if cv.numFields > 0 then anyFields := true
+    let fs? ← forallTelescope cv.type fun xs _ => do
+      let mut fs := []
+      for i in [0:xs.size] do
+        let ty ← inferType xs[i]!
+        if ty.hasFVar then return none
+        fs := fs ++ [(fieldName (← xs[i]!.fvarId!.getDecl).userName i, ty)]
+      return some fs
+    let some fs := fs? | return none
+    out := out ++ [(c, fs)]
+  return if anyFields then some out else none
+
 /-- Path to component `i` of a right-nested product of `n` components. -/
 def prodPath : Nat → Nat → List Bool
   | _, 0 => []
@@ -152,6 +192,10 @@ partial def lowerTy (t : Expr) : LowerM Ty := do
       return .enum n.toString (cs.map fun c => c.getString!)
     if let some (_, fs) ← structFields? n then
       return .named n.toString (fs.map fun (f, _) => f.toString) (nestProd (← fs.mapM fun (_, ty) => lowerTy ty))
+    if let some cs ← variantCtors? n then
+      let leaves ← cs.mapM fun (c, fs) => do
+        return Ty.named c.toString (fs.map (·.1)) (nestProd (← fs.mapM fun (_, ty) => lowerTy ty))
+      return .named n.toString (cs.map fun (c, _) => c.getString!) (nestSum leaves)
     fail s!"unsupported type {← showE t}"
   | _, _ => fail s!"unsupported type {← showE t}"
 
@@ -178,6 +222,26 @@ def relTable : List (Name × Name × Expr × String) := [
   (``GT.gt, ``Int, c0 ``Int.instLTInt, "int.lt"), (``GE.ge, ``Int, c0 ``Int.instLEInt, "int.le")]
 
 def isConstOf (e : Expr) (n : Name) : Bool := e.consumeMData.isConstOf n
+
+/-- Inject a value of alternative `idx` into the right-nested sum `alts`. -/
+def inject : List Ty → Nat → UExpr → UExpr
+  | [], _, x => x
+  | [_], _, x => x
+  | _ :: rest, 0, x => .inl (nestSum rest) x
+  | a :: rest, k + 1, x => .inr a (inject rest k x)
+
+/-- Beta-reduce at the head until no head redex remains (an unfolded matcher
+applies its alternatives, which are lambdas, to the constructor fields). -/
+partial def betaHead (e : Expr) : Expr :=
+  let e' := e.headBeta
+  if e'.isHeadBetaTarget then betaHead e' else e'
+
+/-- `if s = c₀ then b₀ else if s = c₁ then b₁ … else bₙ` with the scrutinee
+bound at de Bruijn 0. -/
+def enumChain (ty : Ty) : List (Nat × UExpr) → UExpr
+  | [] => .unit
+  | [(_, b)] => b
+  | (i, b) :: rest => .ite (.enumEq (.var 0) (.enumLit ty i)) b (enumChain ty rest)
 
 /-! ## Terms -/
 
@@ -255,6 +319,66 @@ partial def lowerLet (n : Name) (t v b : Expr) : LowerM UExpr := do
     let ub ← withReader (fun c => { c with binders := x.fvarId! :: c.binders }) (lower (b.instantiate1 x))
     return .let_ uv ub
 
+/-- Lower `minor` (a function of the `k` fields of a record bound at de
+Bruijn 0) by binding each field with `let_`. `dummy` types the record binder. -/
+partial def lowerFields (dummy : Expr) (k : Nat) (fieldTys : List Expr) (minor : Expr) : LowerM UExpr := do
+  withLocalDeclD `_rec dummy fun recv => do
+    withReader (fun c => { c with binders := recv.fvarId! :: c.binders }) do
+      let rec go (j : Nat) (tys : List Expr) (fvs : Array Expr) : LowerM UExpr := do
+        match tys with
+        | [] => lower (betaHead (mkAppN minor fvs))
+        | ty :: rest =>
+          withLocalDeclD `_f ty fun fv => do
+            -- the record is at index j (j fields bound after it)
+            let proj := applyPath (.unwrap (.var j)) (prodPath j k)
+            let body ← withReader (fun c => { c with binders := fv.fvarId! :: c.binders }) (go (j + 1) rest (fvs.push fv))
+            return .let_ proj body
+      go 0 fieldTys #[]
+
+/-- Cases on a variant's nested sum `s` (an expression in the current
+context): each alternative binds its leaf record at de Bruijn 0. -/
+partial def variantChain (tyE : Expr) : List (List (String × Expr) × Expr) → UExpr → LowerM UExpr
+  | [], _ => pure UExpr.unit
+  | [(fs, minor)], s => do
+    let b ← lowerFields tyE fs.length (fs.map (·.2)) minor
+    return UExpr.let_ s b
+  | (fs, minor) :: rest, s => do
+    let l ← lowerFields tyE fs.length (fs.map (·.2)) minor
+    let r ← withLocalDeclD `_r tyE fun rv =>
+      withReader (fun c => { c with binders := rv.fvarId! :: c.binders }) (variantChain tyE rest (UExpr.var 0))
+    return UExpr.caseSum s l r
+
+/-- `T.casesOn motive major minor₁ … minorₙ` for a non-recursive user type
+(#82); `none` when `T` is not one (the caller then rejects it). -/
+partial def lowerCasesOn (ind : Name) (args : Array Expr) : LowerM (Option UExpr) := do
+  let env ← getEnv
+  let some (.inductInfo iv) := env.find? ind | return none
+  if iv.isRec || iv.numParams != 0 || iv.numIndices != 0 then return none
+  unless args.size == 2 + iv.ctors.length do
+    fail s!"'{ind}.casesOn' must be applied to exactly its motive, scrutinee and {iv.ctors.length} alternatives"
+  let major := args[1]!
+  -- reduce motive applications in the alternatives' types, e.g.
+  -- `(fun _ => Nat) (T.c a)`, so operator instances are recognised
+  let minors ← (args.toList.drop 2).mapM fun m => Core.betaReduce m
+  let tyE := c0 ind
+  if let some cs ← enumCtors? ind then
+    let ty ← lowerTy tyE
+    let m ← lower major
+    let bodies ← withLocalDeclD `_s tyE fun sv =>
+      withReader (fun c => { c with binders := sv.fvarId! :: c.binders }) (minors.mapM lower)
+    return some (UExpr.let_ m (enumChain ty ((List.range cs.length).zip bodies)))
+  if let some (_, fs) ← structFields? ind then
+    let m ← lower major
+    let some minor := minors.head? | return none
+    let b ← lowerFields tyE fs.length (fs.map (·.2)) minor
+    return some (UExpr.let_ m b)
+  if let some cs ← variantCtors? ind then
+    let m ← lower major
+    let _ ← lowerTy tyE
+    let r ← variantChain tyE ((cs.map (·.2)).zip minors) (UExpr.unwrap m)
+    return some r
+  return none
+
 partial def lowerApp (e : Expr) : LowerM UExpr := do
   let fn := e.getAppFn.consumeMData
   let args := e.getAppArgs
@@ -325,10 +449,22 @@ partial def lowerApp (e : Expr) : LowerM UExpr := do
   if f == ``List.length && n == 2 then
     let _ ← lowerTy args[0]!
     return .foldl (.bin "nat.add" (.var 1) (.litNat 1)) (.litNat 0) (← lower args[1]!)
-  -- recursion and pattern matching are rejected with dedicated diagnostics
+  -- pattern matching (#82): a matcher is unfolded to its `casesOn` tree
   let env ← getEnv
-  if Lean.Meta.isMatcherCore env f then
-    fail s!"match expressions are not supported yet ('{f}'); use if/then/else"
+  -- (the matcher extension is not populated in environments imported by the
+  -- worker, so Lean's `match_<n>` auxiliaries are also recognised by name;
+  -- unfolding a definition preserves its meaning either way)
+  let isMatchAux := match f with
+    | .str _ s => s.startsWith "match_" && (s.drop 6).all Char.isDigit && s.length > 6
+    | _ => false
+  if Lean.Meta.isMatcherCore env f || isMatchAux then
+    let some (.defnInfo dv) := env.find? f | fail s!"unsupported matcher '{f}'"
+    let v := dv.value.instantiateLevelParams dv.levelParams fn.constLevels!
+    return ← lower (betaHead (mkAppN v args))
+  -- `T.casesOn` on a non-recursive user type (variant, enum, structure)
+  if let .str ind "casesOn" := f then
+    if let some r ← lowerCasesOn ind args then return r
+    fail s!"pattern matching on '{ind}' is not supported (only enums, structures and non-recursive inductives without parameters); use if/then/else"
   let lastS := f.getString!
   if lastS == "brecOn" || lastS == "binductionOn" || lastS == "rec" || lastS == "recOn" ||
       lastS == "casesOn" || f == ``WellFounded.fix || f == ``WellFounded.fixF then
@@ -342,6 +478,14 @@ partial def lowerApp (e : Expr) : LowerM UExpr := do
     if let some (_, fs) ← structFields? cv.induct then
       if n == fs.length then
         return .wrap (← lowerTy (c0 cv.induct)) (nestPair (← args.toList.mapM lower))
+    if let some cs ← variantCtors? cv.induct then
+      if n == cv.numFields then
+        let vty ← lowerTy (c0 cv.induct)
+        let .named _ cn inner := vty | fail "variant type"
+        let some alts := inner.alternatives cn.length | fail "variant type"
+        let idx := cs.findIdx (·.1 == f)
+        let some leafTy := alts[idx]? | fail "variant constructor"
+        return .wrap vty (inject alts idx (.wrap leafTy (nestPair (← args.toList.mapM lower))))
     fail s!"unsupported constructor application {← showE e}"
   if let some info := env.getProjectionFnInfo? f then
     if info.fromClass then
