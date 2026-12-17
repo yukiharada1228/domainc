@@ -17,6 +17,9 @@ test -f demo/generated/account.ts
 test -f demo/generated/domainc-manifest.json
 test -f demo/fixtures/account.fixtures.json
 test -f demo/generated-expense/expense.ts
+# #80: the verified backend must reach ir=verified from the README build alone
+grep -q '"ir": *"verified"' demo/generated-bank/domainc-manifest.json || { echo "Bank ir is not verified after the README build"; cat demo/generated-bank/domainc-manifest.json; exit 1; }
+grep -q '"emission": *"not_verified"' demo/generated-bank/domainc-manifest.json || { echo "emission must stay not_verified"; exit 1; }
 if grep -qE '^import |require\(' demo/generated/account.ts; then echo "generated code has imports"; exit 1; fi
 # run the generated fixtures on the generated code (test tooling from the main tree)
 tsc="$root/tests/ts/node_modules/.bin/tsc"

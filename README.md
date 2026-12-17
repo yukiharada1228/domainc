@@ -34,9 +34,10 @@ rm -rf demo && mkdir demo && cd demo
 ../bin/domainc testgen
 ../bin/domainc explore --entry Domain.Expense --max-states 1000
 ../bin/domainc generate --entry Domain.Expense --out generated-expense
+../bin/domainc generate --entry Domain.Bank --backend verified --out generated-bank
 ```
 <!-- quickstart:end -->
-`demo/generated/account.ts` は依存のない純粋関数の TypeScript、`domainc-manifest.json` は証明義務ごとの状態と検証ステータス（`model` 以外は `not_verified`）、`demo/fixtures/` は Lean の参照意味論から作った fixture です。
+`demo/generated/account.ts` は依存のない純粋関数の TypeScript、`domainc-manifest.json` は証明義務ごとの状態と検証ステータス（`model` 以外は `not_verified`）、`demo/fixtures/` は Lean の参照意味論から作った fixture です。`--backend verified` で生成した `generated-bank` は、lowering の翻訳検証と `compile_correct` が通ると `ir=verified backend=verified` になります（`emission` は常に `not_verified`）。
 
 ## コマンド
 | コマンド | 内容 |
