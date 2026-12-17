@@ -67,6 +67,26 @@ structure Entry where
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
 
+/-- Guidance for commands that need a finite state machine (#85): say what
+kind of entry this is and what to register or run instead. -/
+def noMachineMsg (e : Entry) (cmd : String) : String :=
+  let base := s!"'{cmd}' needs a finite state machine, but entry '{e.name}'"
+  if e.dataDecider then
+    match e.abstraction with
+    | some _ =>
+      s!"{base} is a data decider (state space not finite). Use `domainc graph --entry {e.name} --abstract` " ++
+      "(observed transitions of the registered abstraction; no reachability claim) and `domainc testgen` for fixtures."
+    | none =>
+      s!"{base} is a data decider (state space not finite) without an abstraction. Register " ++
+      "`abstraction := some (``absState, ``decide, ``evolve)` (a map to a finite enum, plus optional " ++
+      "`abstractDomain`) in compiler/Registry.lean to use `domainc graph --abstract` (see Domain.Bank); " ++
+      "`domainc testgen` works without it."
+  else if e.irDecls.isEmpty then
+    s!"{base} registers no machine. Register `machine := some ``spec` (a DomainC.Spec) or a Decider."
+  else
+    s!"{base} has only pure functions (irDecls). Use `domainc generate` and `domainc testgen`; " ++
+    "for state exploration register `machine := some ``spec` or a Decider."
+
 /-- Library theorems (proved once for *every* machine) that the emitted
 table relies on; reported as `generic.*`, not as entry-specific facts. The
 trivial `step ↔ Transition` equivalence of P1 is not listed. -/
@@ -265,7 +285,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     | .ok ir => return { base with result := if req.method == "lower" then ir else Json.null }
   | "table" =>
     let some d := mdata
-      | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no (extractable) state machine"
+      | return errResp req.id .inputError "E_NO_MACHINE" (noMachineMsg e "table")
     let evs ← if d.rowEvents.length == d.rows.length then pure d.rowEvents
       else if d.rowEvents.isEmpty then pure (d.rows.map fun _ => [])
       else return errResp req.id .internalError "E_TABLE" "event table length does not match the transition table"
@@ -296,7 +316,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let abstract := (req.params.getObjValAs? Bool "abstract").toOption.getD false
     if !abstract then
       let some d := mdata
-        | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no state machine; use --abstract with a registered abstraction"
+        | return errResp req.id .inputError "E_NO_MACHINE" (noMachineMsg e "graph")
       let v ← match Verification.certifyMachine e.name d obs errors with
         | .ok v => pure v
         | .error m =>
@@ -306,7 +326,8 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       | .ok mmd => return { base with result := Json.mkObj [("kind", "exact"), ("mermaid", mmd)] }
       | .error m => return errResp req.id .unsupported "E_EMIT" m
     let some (absN, decN, evoN) := e.abstraction
-      | return errResp req.id .inputError "E_NO_ABSTRACTION" s!"entry '{e.name}' registers no abstraction"
+      | return errResp req.id .inputError "E_NO_ABSTRACTION" (s!"entry '{e.name}' registers no abstraction. " ++
+          "Register `abstraction := some (``absState, ``decide, ``evolve)` in compiler/Registry.lean (see Domain.Bank)")
     let env ← Verification.loadEnv #[e.module]
     let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
     let (res, _, _) ← (Frontend.lowerDecls ([absN, decN, evoN] ++ e.abstractDomain.toList)).toIO ctx { env }
@@ -337,7 +358,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         return { base with diagnostics := diags.push note, result := res }
   | "explore" =>
     let some d := mdata
-      | return errResp req.id .inputError "E_NO_MACHINE" s!"entry '{e.name}' has no (extractable) state machine"
+      | return errResp req.id .inputError "E_NO_MACHINE" (noMachineMsg e "explore")
     let maxStates := (req.params.getObjValAs? Nat "maxStates").toOption.getD 10000
     let bad ← match e.invariantCheck, e.machine with
       | some chk, some c => do
