@@ -4,3 +4,7 @@ tests/ts/node_modules/
 /generated/
 /demo/
 /dist/
+
+# example apps: generated code and build output are produced by tests
+examples/*/app/generated/
+examples/*/app/dist/

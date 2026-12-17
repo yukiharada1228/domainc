@@ -302,7 +302,7 @@ partial def codecIdx (τ : Ty) : M Nat := do
     | .named _ _ _ => pure ("", "")
     | .list a => do
       let ia ← codecIdx a
-      pure (s!"if (!Array.isArray(j)) return err(\"expected array\");\n  const out: {tyTS a}[] = [];\n  for (const x of j) \{ const d = dec{ia}(x as unknown); if (d._tag === \"Error\") return d; out.push(d.value); }\n  return ok(out);",
+      pure (s!"if (!Array.isArray(j)) return err(\"expected array\");\n  const out: Array<{tyTS a}> = [];\n  for (const x of j) \{ const d = dec{ia}(x as unknown); if (d._tag === \"Error\") return d; out.push(d.value); }\n  return ok(out);",
             s!"return v.map((x) => enc{ia}(x));")
     | .result e a => do
       let ie ← codecIdx e
