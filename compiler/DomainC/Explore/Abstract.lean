@@ -30,6 +30,28 @@ def cmdLabel (c : Json) : String :=
   | .ok k => k
   | .error _ => c.compress
 
+/-- #116: the constructor name of a variant value in its wire form (a
+right-nested sum: `Inl` picks the current constructor, `Inr` moves on). -/
+def variantCtorName (cs : List String) (j : Json) : Option String :=
+  go cs j
+where
+  go : List String → Json → Option String
+    | [], _ => none
+    | [c], _ => some c
+    | c :: rest, v =>
+      match v.getObjValAs? String "_tag" with
+      | .ok "Inl" => some c
+      | .ok "Inr" => (v.getObjVal? "value").toOption.bind (go rest)
+      | _ => none
+
+/-- Label of a command of type `cTy`: the constructor of a variant, the
+`kind` field of a record, otherwise the compact JSON. -/
+def cmdLabelOf (cTy : Ty) (c : Json) : String :=
+  match cTy with
+  | t@(.named _ cs _) =>
+    if t.isVariant then (variantCtorName cs c).getD (cmdLabel c) else cmdLabel c
+  | _ => cmdLabel c
+
 def absName (j : Json) : String := match j.getStr? with
   | .ok s => s
   | .error _ => j.compress
@@ -61,7 +83,7 @@ def abstractGraph (decide evolve abs : Def) (domain : Option Def) (cap : Nat := 
         for ev in evs do
           st ← evolve.evalJson (Json.arr #[st, ev])
         let a1 := absName (← abs.evalJson st)
-        let lbl := cmdLabel c
+        let lbl := cmdLabelOf cTy c
         unless edges.any (fun e => e.src == a0 && e.label == lbl && e.dst == a1) do
           edges := edges ++ [{ src := a0, label := lbl, dst := a1, witness := Json.mkObj [("state", s), ("command", c)] }]
       | _ => pure ()

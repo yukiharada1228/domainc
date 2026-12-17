@@ -1,4 +1,5 @@
 import DomainC.Explore.BFS
+import DomainC.Explore.Abstract
 /-! Unit tests for the BFS explorer (D12). -/
 open DomainC DomainC.Explore
 
@@ -24,3 +25,23 @@ def outcomeTag : Outcome → String
 #guard outcomeTag (bfs g ["a"] 100).outcome == "cex []"              -- initial state violates
 #guard replayPath g [{ state := "a", command := "x", next := "b" }, { state := "b", command := "x", next := "c" }] == some "c"
 #guard replayPath g [{ state := "a", command := "y", next := "b" }] == none   -- not a table row
+
+/-! #116: edge labels of variant commands are constructor names. -/
+open Lean in
+section
+def cmdTy : DomainC.IR.Ty :=
+  .named "C" ["receive", "ship", "close"]
+    (.sum (.named "C.receive" ["sku", "qty"] (.prod .nat .nat))
+      (.sum (.named "C.ship" ["order"] .nat) (.named "C.close" [] .unit)))
+def natJ (n : Nat) : Json := Json.mkObj [("$nat", toString n)]
+def inl (v : Json) : Json := Json.mkObj [("_tag", "Inl"), ("value", v)]
+def inr (v : Json) : Json := Json.mkObj [("_tag", "Inr"), ("value", v)]
+
+#guard cmdLabelOf cmdTy (inl (Json.mkObj [("sku", natJ 1), ("qty", natJ 2)])) == "receive"
+#guard cmdLabelOf cmdTy (inl (Json.mkObj [("sku", natJ 9), ("qty", natJ 0)])) == "receive"   -- payload ignored
+#guard cmdLabelOf cmdTy (inr (inl (Json.mkObj [("order", natJ 3)]))) == "ship"
+#guard cmdLabelOf cmdTy (inr (inr Json.null)) == "close"
+-- records with a `kind` field keep their label
+#guard cmdLabelOf (.named "R" ["kind", "day"] (.prod (.enum "K" ["a", "b"]) .nat))
+  (Json.mkObj [("kind", "b"), ("day", natJ 1)]) == "b"
+end
