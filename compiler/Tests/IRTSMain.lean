@@ -71,7 +71,12 @@ def defs : List UDef := [
     body := .foldl (.some (.var 0)) (.none .nat) (.var 0) },
   -- #81: Nat division and remainder (total: x / 0 = 0, x % 0 = x)
   { id := "cover.divMod", param := .prod .nat .nat, result := .prod .nat .nat,
-    body := .pair (.bin "nat.div" (.fst (.var 0)) (.snd (.var 0))) (.bin "nat.mod" (.fst (.var 0)) (.snd (.var 0))) } ]
+    body := .pair (.bin "nat.div" (.fst (.var 0)) (.snd (.var 0))) (.bin "nat.mod" (.fst (.var 0)) (.snd (.var 0))) },
+  -- #97: list literals of tuples with two or more elements, and a spread tail
+  { id := "cover.pairList", param := .nat, result := .list (.prod E .nat),
+    body := .cons (.pair (.enumLit E 0) (n 0)) (.cons (.pair (.enumLit E 1) (.var 0)) (.cons (.pair (.enumLit E 2) (n 7)) (.nil (.prod E .nat)))) },
+  { id := "cover.prependTwo", param := .list (.prod E .nat), result := .list (.prod E .nat),
+    body := .cons (.pair (.enumLit E 0) (n 1)) (.cons (.pair (.enumLit E 1) (n 2)) (.var 0)) } ]
 
 def args : List (String × Json) :=
   let nat (k : Nat) := Json.mkObj [("$nat", toString k)]
@@ -79,7 +84,9 @@ def args : List (String × Json) :=
   let tag (t : String) (v : Option (String × Json)) := Json.mkObj ([("_tag", Json.str t)] ++ v.toList)
   let rec3 (a : Nat) (b : Bool) (c : Int) := Json.mkObj [("a", nat a), ("b", b), ("c", Json.mkObj [("only", int c)])]
   let pr (a b : Nat) := Json.arr #[nat a, nat b]
-  [ ("cover.divMod", pr 7 2), ("cover.divMod", pr 7 0), ("cover.divMod", pr 0 0), ("cover.divMod", pr 0 5),
+  let ent (c : String) (k : Nat) := Json.arr #[Json.str c, nat k]
+  [ ("cover.pairList", nat 5), ("cover.prependTwo", Json.arr #[]), ("cover.prependTwo", Json.arr #[ent "c" 9]),
+    ("cover.divMod", pr 7 2), ("cover.divMod", pr 7 0), ("cover.divMod", pr 0 0), ("cover.divMod", pr 0 5),
     ("cover.divMod", pr 6 3), ("cover.divMod", pr 9007199254740993 3),
     ("cover.divMod", pr 340282366920938463463374607431768211457 18446744073709551617),
     ("cover.divMod", pr 18446744073709551616 4294967296),

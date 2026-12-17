@@ -38,6 +38,12 @@ def op2 (o : JOp2) (a b : String) : String :=
   | .lt => s!"({a} < {b})" | .le => s!"({a} <= {b})" | .eqv => s!"({a} === {b})"
   | .and => s!"({a} && {b})" | .or => s!"({a} || {b})"
 
+/-- Elements of a `cons` spine and its tail (`none` when it ends in `nil`). -/
+def consSpine : JExpr → List JExpr × Option JExpr
+  | .cons x xs => let (es, t) := consSpine xs; (x :: es, t)
+  | .nil => ([], none)
+  | e => ([], some e)
+
 mutual
 partial def pr (names : List String) (depth : Nat) : JExpr → PM String
   | .var i => pure ((names[i]?).getD "undefined")
@@ -66,7 +72,15 @@ partial def pr (names : List String) (depth : Nat) : JExpr → PM String
         return s!"((({v}: {ty}): {tyRes} => ({← pr (v :: names) (depth + 1) body}))({sv}.{fld}))"
     return s!"((({sv}: {tyS}): {tyRes} => ({sv}._tag === {q tA} ? {← branch fA tyA a} : {← branch fB tyB b}))({← pr names depth s}))"
   | .nil => pure "[]"
-  | .cons x xs => do return s!"[{← pr names depth x}, ...{← pr names depth xs}]"
+  | .cons x xs => do
+    -- #97: print a literal spine flat (`[a, b]`): an array literal inside a
+    -- spread loses its contextual tuple type in TypeScript. Spread only a
+    -- non-literal tail.
+    let (es, tail) := consSpine (.cons x xs)
+    let elems ← es.mapM (pr names depth)
+    match tail with
+    | none => return s!"[{", ".intercalate elems}]"
+    | some t => return s!"[{", ".intercalate elems}, ...{← pr names depth t}]"
   | .foldl tyA tyB step init xs => do
     let vx := s!"_x{depth}"
     let va := s!"_a{depth}"
