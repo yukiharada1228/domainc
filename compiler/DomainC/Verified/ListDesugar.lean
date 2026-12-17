@@ -71,4 +71,20 @@ theorem foldr_find_prop {α : Type} (P : α → Prop) [DecidablePred P] (init : 
   | nil => simp
   | cons x xs ih => by_cases h : P x <;> simp [ih, h]
 
+/-- `foldl_cons_filter_prop` / `_not` after `List.foldl_map` moved the
+representation into the step: the kept element is `f x`. -/
+theorem foldl_cons_filter_map_prop {α β : Type} (P : α → Prop) [DecidablePred P] (f : α → β) (init : List β) (l : List α) :
+    List.foldl (fun acc x => if P x then f x :: acc else acc) init l =
+      ((l.filter (fun x => decide (P x))).map f).reverse ++ init := by
+  induction l generalizing init with
+  | nil => simp
+  | cons x xs ih => by_cases h : P x <;> simp [ih, h]
+
+theorem foldl_cons_filter_map_not {α β : Type} (P : α → Prop) [DecidablePred P] (f : α → β) (init : List β) (l : List α) :
+    List.foldl (fun acc x => if P x then acc else f x :: acc) init l =
+      ((l.filter (fun x => !decide (P x))).map f).reverse ++ init := by
+  induction l generalizing init with
+  | nil => simp
+  | cons x xs ih => by_cases h : P x <;> simp [ih, h]
+
 end DomainC.Verified
