@@ -354,6 +354,19 @@ partial def variantChain (tyE : Expr) : List (List (String × Expr) × Expr) →
 /-- `T.casesOn motive major minor₁ … minorₙ` for a non-recursive user type
 (#82); `none` when `T` is not one (the caller then rejects it). -/
 partial def lowerCasesOn (ind : Name) (args : Array Expr) : LowerM (Option UExpr) := do
+  -- #110: `Option.casesOn {α} motive o noneAlt someAlt` ↦ `caseOption`
+  if ind == ``Option then
+    unless args.size == 5 do
+      fail "'Option.casesOn' must be applied to exactly its type, motive, scrutinee and 2 alternatives"
+    let elemTy := args[0]!
+    let _ ← lowerTy elemTy
+    let o ← lower args[2]!
+    let noneAlt ← Core.betaReduce args[3]!
+    let someAlt ← Core.betaReduce args[4]!
+    let n ← lower noneAlt
+    let s ← withLocalDeclD `_v elemTy fun v =>
+      withReader (fun c => { c with binders := v.fvarId! :: c.binders }) (lower (betaHead (mkApp someAlt v)))
+    return some (UExpr.caseOption o n s)
   let env ← getEnv
   let some (.inductInfo iv) := env.find? ind | return none
   if iv.isRec || iv.numParams != 0 || iv.numIndices != 0 then return none

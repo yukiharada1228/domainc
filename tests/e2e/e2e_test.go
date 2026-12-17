@@ -1355,7 +1355,7 @@ func main() {
 // #67: Go backend for pure IR logic, against Lean fixtures and coverage.
 func TestGoIRBackend(t *testing.T) {
 	root := repoRoot(t)
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}} {
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}} {
 		// production entries run on the production worker; Test.* only on the test worker (#82)
 		worker := ""
 		if strings.HasPrefix(en.entry, "Test.") {
@@ -1433,7 +1433,7 @@ func TestRustIRBackend(t *testing.T) {
 			t.Errorf("%s: %s", mod, out)
 		}
 	}
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}} {
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}} {
 		// production entries run on the production worker; Test.* only on the test worker (#82)
 		worker := ""
 		if strings.HasPrefix(en.entry, "Test.") {

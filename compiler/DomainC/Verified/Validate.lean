@@ -149,7 +149,7 @@ def instanceSrc (k : Nat) : Ty → String
 case-splitting enum fields (so IR enum indices meet Lean constructors).
 Each tactic must run on *every* goal (#92): a preceding `cases` multiplies
 the goals, so callers wrap each one in `all_goals`, never chain with `;`. -/
-def destructure (v : String) (t : Ty) (k : Nat) : List String :=
+partial def destructure (v : String) (t : Ty) (k : Nat) : List String :=
   if t.isVariant then  -- #82: split by constructor, naming the fields
     match t with
     | .named _ cs inner =>
@@ -179,6 +179,9 @@ def destructure (v : String) (t : Ty) (k : Nat) : List String :=
       obt ++ cases
     | none => []
   | .enum _ _ => [s!"cases {v}"]
+  -- #110: split an `Option` parameter, then its payload (in the `some` goal)
+  | .option inner =>
+    [s!"rcases {v} with _ | {v}_o"] ++ (destructure s!"{v}_o" inner k).map (s!"try " ++ ·)
   | _ => []
 
 /-- Run each tactic on all goals, in order. -/
@@ -233,7 +236,10 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
         let dd := if dd == "" then "skip" else dd
         s!"  all_goals try (apply DomainC.Verified.foldl_conv' <;> first | (intro fa fe; {dd}; all_goals (simp [{simpS}] <;> try ((repeat' split) <;> simp_all <;> try omega))) | simp [{simpS}])\n"
       | none => ""
-    let part4 := foldStep ++ "  all_goals try simp\n  all_goals try ((repeat' split) <;> simp_all <;> try omega)\n\n"
+    -- #110: a `match` on an `if` (e.g. a lookup returning `Option`): split both
+    -- matches, then the `if`s in the resulting equations, so both sides are
+    -- resolved by the same conditions (all or nothing: otherwise unchanged)
+    let part4 := foldStep ++ "  all_goals try simp\n  all_goals first | done | (split <;> split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | (split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | skip\n  all_goals try ((repeat' split) <;> simp_all <;> try omega)\n\n"
     -- composition with the verified backend: Lean definition ↦ JExpr semantics
     let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv {envS}) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"
     let part6 := s!"  intros\n  rw [← tv_{i}]\n  exact DomainC.Verified.compile_correct _ _ (by decide)\n"

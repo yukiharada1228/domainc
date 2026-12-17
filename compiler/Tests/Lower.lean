@@ -154,8 +154,9 @@ open LowerTest in
   expectReject ``lnamed "allow-list"
   expectReject ``lappend "allow-list"
   expectReject ``fact "recursion is not supported"
-  -- #82: pattern matching on Option is still rejected (Option.casesOn is not a user type)
-  expectReject ``viaMatch "pattern matching on 'Option' is not supported"
+  -- #110: pattern matching on Option is lowered to caseOption
+  expectVal ``viaMatch (.some (n 7)) "7"
+  expectVal ``viaMatch (.none .nat) "0"
   expectReject ``implicitArg "implicit/instance parameter"
   expectReject ``poly "universe-polymorphic"
   expectReject ``ioDef "unsupported type"

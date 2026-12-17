@@ -5,6 +5,7 @@ import Tests.Fixtures.DivMod
 import Tests.Fixtures.TwoRecords
 import Tests.Fixtures.ManyEnums
 import Tests.Fixtures.Variants
+import Tests.Fixtures.Options
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -88,4 +89,25 @@ def main : IO UInt32 := do
   let .ok mutV := IR.checkModule mutVU | IO.eprintln "variant mutation does not type-check"; return 1
   let (okMV, _) ← Verified.validateLowering `Tests.Fixtures.Variants mutV sigsV
   IO.println s!"{if okMV then "FAIL" else "PASS"} wrong variant lowering is rejected"
-  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV then 0 else 1
+  -- #110: pattern matching on Option
+  let envO ← Verification.loadEnv #[`Tests.Fixtures.Options, `DomainC]
+  let nsO := [``OptionFix.pick, ``OptionFix.qtyOf, ``OptionFix.largeQty, ``OptionFix.need]
+  let (resO, _, _) ← (Frontend.lowerDeclsWithSigs nsO).toIO ctx { env := envO }
+  let (defsO, sigsO) ← match resO with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"Options lowering failed: {d.render}"; return 1
+  let (okO, msgsO) ← Verified.validateLowering `Tests.Fixtures.Options defsO sigsO
+  IO.println s!"{if okO then "PASS" else "FAIL"} option matching validates {msgsO.take 2}"
+  -- mutation: the `none` branch of qtyOf returns 1 instead of 0
+  let mutOU := defsO.map fun d =>
+    if d.id == "OptionFix.qtyOf" then
+      match d.erase.body with
+      | .caseOption o _ sm => { d.erase with body := .caseOption o (.litNat 1) sm }
+      | b => { d.erase with body := b }
+    else d.erase
+  let .ok mutO := IR.checkModule mutOU | IO.eprintln "option mutation does not type-check"; return 1
+  let mutChanged := (mutOU.find? (·.id == "OptionFix.qtyOf")).any fun d => match d.body with | .caseOption _ (.litNat 1) _ => true | _ => false
+  unless mutChanged do IO.eprintln "option mutation did not apply (qtyOf body shape changed)"; return 1
+  let (okMO, _) ← Verified.validateLowering `Tests.Fixtures.Options mutO sigsO
+  IO.println s!"{if okMO then "FAIL" else "PASS"} wrong option lowering is rejected"
+  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV && okO && !okMO then 0 else 1
