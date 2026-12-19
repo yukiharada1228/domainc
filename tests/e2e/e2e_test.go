@@ -475,6 +475,9 @@ func TestProjectDomains(t *testing.T) {
 	if !exists("ran.marker") {
 		t.Errorf("the project's Lean code should have been compiled with the opt-in")
 	}
+	if exists(filepath.Join(root, "compiler", "ran.marker")) {
+		t.Errorf("project Lean code wrote into the compiler directory")
+	}
 	if code, log := runIn("generate", "--entry", "Counter", "--backend", "verified", "--out", "gen"); code != 0 ||
 		!strings.Contains(log, "model=verified ir=verified backend=verified emission=not_verified") {
 		t.Fatalf("generate with opt-in: %d\n%s", code, log)

@@ -141,6 +141,7 @@ func (a *App) call(ctx context.Context, c common, method string, params map[stri
 	// #83: a project-side entry (domainc.toml [[domain]]) is compiled from the
 	// project's sources and sent with the request, only with the explicit
 	// opt-in; otherwise no project Lean code runs at all (ADR-0033).
+	workDir := tc.CompilerDir
 	if name, ok := params["entry"].(string); ok {
 		if d, found := c.cfg.FindDomain(name); found {
 			proj, code := a.prepareProject(ctx, c, tc, d)
@@ -148,10 +149,13 @@ func (a *App) call(ctx context.Context, c common, method string, params map[stri
 				return nil, code
 			}
 			params["project"] = proj
+			// side effects of the project's Lean code (re-elaborated by
+			// `verify`) stay in the project, never in the compiler directory
+			workDir = proj["root"].(string)
 		}
 	}
 	req := protocol.Request{Version: protocol.Version, ID: fmt.Sprintf("req-%d", reqCounter.Add(1)), Method: method, Params: params}
-	res, err := runner.Run(ctx, runner.Config{WorkerPath: tc.WorkerPath, Dir: tc.CompilerDir, Timeout: c.timeout}, req)
+	res, err := runner.Run(ctx, runner.Config{WorkerPath: tc.WorkerPath, Dir: workDir, Timeout: c.timeout}, req)
 	if res != nil && len(res.Stderr) > 0 {
 		a.Stderr.Write(res.Stderr)
 	}
