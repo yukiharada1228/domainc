@@ -40,3 +40,4 @@
 | [0036](0036-compositional-translation-validation.md) | 合成的な翻訳検証 | Accepted |
 | [0037](0037-verified-facade-nat-type.md) | verified façade の Nat の型 | Accepted |
 | [0038](0038-abstract-graph-labels-and-reached-states.md) | 抽象グラフのラベルと到達状態の探索 | Accepted |
+| [0039](0039-locate-compiler-beside-executable.md) | インストールした CLI が隣のコンパイラを見つける | Accepted |

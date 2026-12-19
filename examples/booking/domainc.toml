@@ -1,6 +1,7 @@
 # A user project with a project-side domain (#83, ADR-0033). Nothing in the
-# compiler is edited: the domain is registered here. Point domainc at a built
-# compiler with --compiler-dir or DOMAINC_COMPILER_DIR.
+# compiler is edited: the domain is registered here. domainc finds the
+# compiler beside its executable (ADR-0039); --compiler-dir or
+# DOMAINC_COMPILER_DIR override that.
 schema_version = 1
 
 # This repository's Lean files are compiled and run by domainc.

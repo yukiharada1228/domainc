@@ -71,13 +71,10 @@ theorem replay_safe {h : List Event} (hv : decider.Valid h) : Inv (replay h) := 
 ## 3. 登録する
 
 ### プロジェクト側で登録する（推奨。#83、ADR-0033）
-自分のリポジトリの `domainc.toml` に書きます。コンパイラ側のファイルは編集しません。動く例は `examples/booking/`（会議室予約。利用者のリポジトリを想定）です。
+自分のリポジトリの `domainc.toml` に書きます。コンパイラ側のファイルは編集しません。コンパイラの場所は書く必要がありません。CLI は、`$DOMAINC_COMPILER_DIR`、`./compiler`、実行ファイルの隣の `compiler/` の順に探します（ADR-0039）。動く例は `examples/booking/`（会議室予約。利用者のリポジトリを想定）です。
 
 ```toml
 schema_version = 1
-
-[compiler]
-dir = "/path/to/domainc/compiler"   # ビルド済みの worker があるディレクトリ
 
 [trust]
 run_project_lean = true             # このリポジトリの Lean コードの実行を許可する

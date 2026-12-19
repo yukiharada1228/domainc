@@ -125,7 +125,7 @@ func (a *App) flags(name string, c *common) *flag.FlagSet {
 		c.cfgErr = err
 	}
 	c.cfg = cfg
-	fs.StringVar(&c.compilerDir, "compiler-dir", cfg.CompilerDir, "Lean compiler directory (default: domainc.toml, $DOMAINC_COMPILER_DIR or ./compiler)")
+	fs.StringVar(&c.compilerDir, "compiler-dir", cfg.CompilerDir, "Lean compiler directory (default: domainc.toml, $DOMAINC_COMPILER_DIR, ./compiler, then compiler/ beside the installed executable)")
 	fs.DurationVar(&c.timeout, "timeout", 5*time.Minute, "worker timeout")
 	fs.BoolVar(&c.jsonOut, "json", false, "print the raw worker response as JSON")
 	fs.StringVar(&c.format, "format", "text", "output format for diagnostics: text | json | sarif (SARIF 2.1.0 for IDEs/code scanning)")
@@ -398,7 +398,7 @@ func (a *App) initCmd(args []string) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	entry := fs.String("entry", "Domain.Order", "registered entry point")
-	dir := fs.String("compiler-dir", "compiler", "Lean compiler directory")
+	dir := fs.String("compiler-dir", "", "Lean compiler directory to pin in domainc.toml (default: none; found at run time, ADR-0039)")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return protocol.ExitInput
 	}
@@ -413,8 +413,8 @@ func (a *App) initCmd(args []string) int {
 		return protocol.ExitInternal
 	}
 	fmt.Fprintf(a.Stdout, "wrote %s\n", config.FileName)
-	fmt.Fprintln(a.Stdout, "next: build the compiler (cd "+*dir+" && lake build), then run `domainc doctor` and `domainc check`.")
-	fmt.Fprintln(a.Stdout, "note: register domains in domainc.toml ([[domain]] with [trust] run_project_lean = true; see the commented template) or in "+*dir+"/Registry.lean.")
+	fmt.Fprintln(a.Stdout, "next: run `domainc doctor` (it shows which compiler directory is used), then `domainc check`.")
+	fmt.Fprintln(a.Stdout, "note: register domains in domainc.toml ([[domain]] with [trust] run_project_lean = true; see the commented template).")
 	return protocol.ExitOK
 }
 

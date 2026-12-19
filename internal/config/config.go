@@ -428,6 +428,10 @@ func Load(path string) (Config, bool, error) {
 
 // Template is written by `domainc init`.
 func Template(entry, compilerDir string) string {
+	dirLine := fmt.Sprintf("dir = %q          # Lean compiler project (lean-toolchain, built worker)", compilerDir)
+	if compilerDir == "" {
+		dirLine = "# dir = \"/path/to/domainc/compiler\"  # default: $DOMAINC_COMPILER_DIR, ./compiler, then compiler/ beside the installed domainc"
+	}
 	return fmt.Sprintf(`schema_version = 1
 
 [project]
@@ -435,7 +439,7 @@ root = "."
 entry = %q        # an entry point: compiler/Registry.lean, or a [[domain]] below
 
 [compiler]
-dir = %q          # Lean compiler project (lean-toolchain, built worker)
+%s
 verification = "strict"
 
 [output]
@@ -453,5 +457,5 @@ dir = "generated"
 # source = "spec/MyDomain.lean"
 # safety = ["MyDomain.some_theorem"]
 # ir_decls = ["MyDomain.decide", "MyDomain.evolve"]
-`, entry, compilerDir)
+`, entry, dirLine)
 }

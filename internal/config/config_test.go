@@ -119,3 +119,11 @@ func TestParseDomainRejects(t *testing.T) {
 		}
 	}
 }
+
+// init without --compiler-dir must not pin a directory (ADR-0039).
+func TestParseTemplateUnpinned(t *testing.T) {
+	c, err := Parse([]byte(Template("Domain.Order", "")))
+	if err != nil || c.CompilerDir != "" {
+		t.Fatalf("%+v %v", c, err)
+	}
+}

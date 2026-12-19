@@ -27,7 +27,7 @@ Go バイナリだけでは動作しません。ビルド済みの Lean worker �
 (cd compiler && lake build)
 go build -o bin/domainc ./cmd/domainc
 rm -rf demo && mkdir demo && cd demo
-../bin/domainc init --entry Domain.Account --compiler-dir ../compiler
+../bin/domainc init --entry Domain.Account
 ../bin/domainc doctor
 ../bin/domainc check
 ../bin/domainc verify
@@ -38,6 +38,7 @@ rm -rf demo && mkdir demo && cd demo
 ../bin/domainc generate --entry Domain.Bank --backend verified --out generated-bank
 ```
 <!-- quickstart:end -->
+`--compiler-dir` は不要です。CLI は、実行ファイルの実体から見た `../compiler` を探します（ADR-0039）。この探し方は、リポジトリ内の `bin/domainc` でも、`scripts/package.sh` のパッケージを展開した場所でも同じです。`PATH` 上のシンボリックリンクから起動しても見つかります。
 `demo/generated/account.ts` は依存のない純粋関数の TypeScript、`domainc-manifest.json` は証明義務ごとの状態と検証ステータス（`model` 以外は `not_verified`）、`demo/fixtures/` は Lean の参照意味論から作った fixture です。`--backend verified` で生成した `generated-bank` は、lowering の翻訳検証と `compile_correct` が通ると `ir=verified backend=verified` になります（`emission` は常に `not_verified`）。
 
 生成 TS は、アプリからそのまま呼べる API も公開します（ADR-0032）。
