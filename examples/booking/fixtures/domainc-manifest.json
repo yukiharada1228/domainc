@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "entry": "Booking",
+  "target": "fixtures",
+  "protocolVersion": 1,
+  "verification": {
+    "model": "verified",
+    "ir": "not_verified",
+    "backend": "not_verified",
+    "emission": "not_verified"
+  },
+  "obligations": [
+    {
+      "id": "safety.Booking.step_preserves",
+      "status": "proved",
+      "decl": "Booking.step_preserves",
+      "statement": "∀ (s : Booking.State) (c : Booking.Command) (t : Booking.State), Booking.Inv s → Eq (Booking.decider.step s c) (Except.ok t) → Booking.Inv t",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Booking.replay_safe",
+      "status": "proved",
+      "decl": "Booking.replay_safe",
+      "statement": "∀ {h : List Booking.Event}, Booking.decider.Valid h → Booking.Inv (Booking.replay h)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Booking.no_overlap",
+      "status": "proved",
+      "decl": "Booking.no_overlap",
+      "statement": "∀ {h : List Booking.Event}, Booking.decider.Valid h → List.Pairwise (fun a b =\u003e Eq a.room b.room → Eq (Booking.clash a.start a.stop b.start b.stop) Bool.false) (Booking.replay h).slots",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Booking.ids_unique",
+      "status": "proved",
+      "decl": "Booking.ids_unique",
+      "statement": "∀ {h : List Booking.Event}, Booking.decider.Valid h → (List.map (fun x =\u003e x.id) (Booking.replay h).slots).Nodup",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Booking.within_limit",
+      "status": "proved",
+      "decl": "Booking.within_limit",
+      "statement": "∀ {h : List Booking.Event}, Booking.decider.Valid h → ∀ (u : Nat), instLENat.le (Booking.activeOf (Booking.replay h) u) Booking.maxActive",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Booking.ranges_valid",
+      "status": "proved",
+      "decl": "Booking.ranges_valid",
+      "statement": "∀ {h : List Booking.Event}, Booking.decider.Valid h → ∀ (x : Booking.Slot), List.instMembership.mem (Booking.replay h).slots x → instLTNat.lt x.start x.stop",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Booking.replay_isValid",
+      "status": "proved",
+      "decl": "Booking.replay_isValid",
+      "statement": "∀ {h : List Booking.Event}, Booking.decider.Valid h → Eq (Booking.isValid (Booking.replay h)) Bool.true",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "safety.Booking.replay_eq",
+      "status": "proved",
+      "decl": "Booking.replay_eq",
+      "statement": "∀ (h : List Booking.Event), Eq (Booking.replay h) (Booking.decider.replay h)",
+      "axioms": []
+    },
+    {
+      "id": "generic.dataDecider.replay_append",
+      "status": "proved",
+      "decl": "DomainC.DataDecider.replay_append",
+      "statement": "∀ {S C E Ev : Type} (D : DomainC.DataDecider S C E Ev) (h₁ h₂ : List Ev), Eq (D.replay (instHAppendOfAppend.hAppend h₁ h₂)) (D.evolveAll (D.replay h₁) h₂)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.dataDecider.replay_safe",
+      "status": "proved",
+      "decl": "DomainC.DataDecider.replay_safe",
+      "statement": "∀ {S C E Ev : Type} (D : DomainC.DataDecider S C E Ev) (Inv : S → Prop), Inv D.initial → (∀ (s : S) (c : C) (t : S), Inv s → Eq (D.step s c) (Except.ok t) → Inv t) → ∀ {h : List Ev}, D.Valid h → Inv (D.replay h)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.dataDecider.projection_run_append",
+      "status": "proved",
+      "decl": "DomainC.DataDecider.Projection.run_append",
+      "statement": "∀ {Ev R : Type} (P : DomainC.DataDecider.Projection Ev R) (h₁ h₂ : List Ev), Eq (P.run (instHAppendOfAppend.hAppend h₁ h₂)) (List.foldl P.apply (P.run h₁) h₂)",
+      "axioms": [
+        "propext",
+        "Quot.sound"
+      ]
+    },
+    {
+      "id": "generic.dataDecider.upcast_replay",
+      "status": "proved",
+      "decl": "DomainC.DataDecider.upcast_replay",
+      "statement": "∀ {S C E Ev : Type} (D : DomainC.DataDecider S C E Ev) {S' Ev' : Type} (D' : DomainC.DataDecider S' C E Ev') (up : Ev → Ev') (st : S → S'), Eq (st D.initial) D'.initial → (∀ (s : S) (e : Ev), Eq (st (D.evolve s e)) (D'.evolve (st s) (up e))) → ∀ (h : List Ev), Eq (D'.replay (List.map up h)) (st (D.replay h))",
+      "axioms": []
+    }
+  ],
+  "artifacts": [
+    {
+      "path": "booking.fixtures.json",
+      "sha256": "515c6d2e2856974e483c23239f0be3c0d8c1189385f197adbb3ecdc37a17492c"
+    }
+  ]
+}

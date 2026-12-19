@@ -491,6 +491,18 @@ func TestProjectDomains(t *testing.T) {
 		!strings.Contains(log, "sorryAx") || len(ts) != 0 || exists(filepath.Join("badgen", "domainc-manifest.json")) {
 		t.Errorf("sorry in a project domain: %d\n%s", code, log)
 	}
+	// #134: a wrong proof is reported by verify against its obligation, and
+	// a broken domain listed later does not block the others
+	code, log = runIn("verify", "--entry", "Broken")
+	if code != protocol.ExitProof || !strings.Contains(log, "E_PROOF_FAILED [safety.Broken.g_big]") || !strings.Contains(log, "unsolved goals") {
+		t.Errorf("verify of a wrong project proof: %d\n%s", code, log)
+	}
+	if code, log := runIn("generate", "--entry", "Broken", "--out", "brokengen"); code != protocol.ExitInput || !strings.Contains(log, "E_PROJECT_BUILD") {
+		t.Errorf("generate of a broken project domain: %d\n%s", code, log)
+	}
+	if code, log := runIn("verify", "--entry", "Counter"); code != 0 {
+		t.Errorf("a broken later domain blocked Counter: %d\n%s", code, log)
+	}
 	// unknown entries are still unknown (project domains do not widen lookup)
 	if code, log := runIn("verify", "--entry", "Nope"); code != protocol.ExitInput || !strings.Contains(log, "E_UNKNOWN_ENTRY") {
 		t.Errorf("unknown entry: %d\n%s", code, log)

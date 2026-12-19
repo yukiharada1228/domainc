@@ -16,3 +16,10 @@ module = "Bad"
 source = "spec/Bad.lean"
 safety = ["Bad.f_pos"]
 ir_decls = ["Bad.f"]
+
+[[domain]]
+name = "Broken"
+module = "Broken"
+source = "spec/Broken.lean"
+safety = ["Broken.g_big"]
+ir_decls = ["Broken.g"]

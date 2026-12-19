@@ -1,0 +1,2674 @@
+{"kind": "ir",
+ "cases":
+ [{"fn": "Booking_initial",
+   "expected": {"slots": []},
+   "decl": "Booking.initial",
+   "arg": null},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "0"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "0"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "1"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "9007199254740992"},
+       "stop": {"$nat": "1"},
+       "start": {"$nat": "0"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "2"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "9007199254740991"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "9007199254740992"},
+       "stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "2"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "2"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "2"},
+       "stop": {"$nat": "2"},
+       "start": {"$nat": "1"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "9007199254740992"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "0"},
+       "stop": {"$nat": "1"},
+       "start": {"$nat": "0"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "1"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "9007199254740992"},
+       "stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740992"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "9007199254740993"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "2"},
+       "stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740991"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "0"},
+       "stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "2"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "9007199254740992"},
+       "stop": {"$nat": "2"},
+       "start": {"$nat": "0"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "1"}, "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "0"},
+       "stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740992"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "1"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "9007199254740992"},
+       "stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "2"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "2"},
+       "stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "1"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "0"},
+       "stop": {"$nat": "2"},
+       "start": {"$nat": "0"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "2"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "2"},
+       "stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740991"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "0"},
+       "stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "2"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "9007199254740992"},
+       "stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "0"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "1"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "9007199254740992"},
+       "stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "2"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "2"},
+       "stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "1"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "0"},
+       "stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "0"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "badRange", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "1"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "0"},
+       "stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "2"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_decide",
+   "expected":
+   {"value":
+    [{"value":
+      {"user": {"$nat": "9007199254740992"},
+       "stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "0"},
+       "room": {"$nat": "0"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inl"}],
+    "_tag": "Ok"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_decide",
+   "expected": {"error": "unknownBooking", "_tag": "Error"},
+   "decl": "Booking.decide",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "0"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "0"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "1"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "2"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "9007199254740991"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "2"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "9007199254740992"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "1"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value": {"value": {"id": {"$nat": "9007199254740993"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "1"}, "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "1"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "2"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "1"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "1"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_evolve",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_evolve",
+   "expected": {"slots": []},
+   "decl": "Booking.evolve",
+   "arg":
+   [{"slots": []},
+    {"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg": []},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value": {"value": {"id": {"$nat": "0"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "0"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value": {"value": {"id": {"$nat": "1"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value": {"value": {"id": {"$nat": "2"}}, "_tag": "Inl"}, "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value": {"value": {"id": {"$nat": "9007199254740991"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "2"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value": {"value": {"id": {"$nat": "9007199254740992"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "1"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value": {"value": {"id": {"$nat": "9007199254740993"}}, "_tag": "Inl"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "1"}, "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "1"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "2"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "2"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740993"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "1"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "2"}, "start": {"$nat": "0"}, "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "1"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740993"},
+       "start": {"$nat": "9007199254740991"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740991"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740992"},
+       "start": {"$nat": "2"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "1"},
+      "start": {"$nat": "9007199254740992"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "9007199254740991"},
+       "start": {"$nat": "0"},
+       "id": {"$nat": "9007199254740992"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "2"},
+      "stop": {"$nat": "0"},
+      "start": {"$nat": "9007199254740991"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "1"},
+       "start": {"$nat": "9007199254740993"},
+       "id": {"$nat": "2"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "0"},
+      "stop": {"$nat": "9007199254740993"},
+      "start": {"$nat": "2"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]},
+  {"fn": "Booking_replay",
+   "expected": {"slots": []},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"value":
+      {"stop": {"$nat": "0"},
+       "start": {"$nat": "9007199254740992"},
+       "id": {"$nat": "0"}},
+      "_tag": "Inr"},
+     "_tag": "Inr"}]},
+  {"fn": "Booking_replay",
+   "expected":
+   {"slots":
+    [{"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}}]},
+   "decl": "Booking.replay",
+   "arg":
+   [{"value":
+     {"user": {"$nat": "9007199254740992"},
+      "stop": {"$nat": "9007199254740992"},
+      "start": {"$nat": "0"},
+      "room": {"$nat": "0"},
+      "id": {"$nat": "0"}},
+     "_tag": "Inl"}]}]}

@@ -240,7 +240,7 @@ def reservedModulePrefixes : List String := ["DomainC", "Init", "Lean", "Std", "
 only when the project opted in with `[trust] run_project_lean = true`; the
 worker requires the flag again. The module must be compiled into the project
 library and must not collide with a registered entry or a compiler module. -/
-def projectEntry (entries : List Entry) (p : Json) : IO (Except String Entry) := do
+def projectEntry (entries : List Entry) (p : Json) (method : String) : IO (Except String Entry) := do
   unless (p.getObjValAs? Bool "trust").toOption == some true do
     return .error "project-side entries need `[trust] run_project_lean = true` in domainc.toml"
   let some d := (p.getObjVal? "entry").toOption | return .error "params.project.entry is required"
@@ -258,8 +258,13 @@ def projectEntry (entries : List Entry) (p : Json) : IO (Except String Entry) :=
       entries.any (·.module == module) then
     return .error s!"project module '{modS}' collides with a compiler module"
   let olean := module.components.foldl (fun q c => q / c.toString) (System.FilePath.mk lib) |>.withExtension "olean"
-  unless ← olean.pathExists do
-    return .error s!"project module '{modS}' is not compiled in {lib}"
+  -- #134: `verify` elaborates the source itself; the CLI sends the entry
+  -- even when compiling it failed (`compiled = false`), so the errors are
+  -- attributed to obligations. Every other method needs the compiled module.
+  let compiled := (p.getObjValAs? Bool "compiled").toOption.getD true
+  unless method == "verify" && !compiled do
+    unless ← olean.pathExists do
+      return .error s!"project module '{modS}' is not compiled in {lib}"
   let compilerLib := (← Verification.compilerDir) / ".lake" / "build" / "lib" / "lean"
   let shadow := module.components.foldl (fun q c => q / c.toString) compilerLib |>.withExtension "olean"
   if ← shadow.pathExists then
@@ -285,7 +290,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     | return errResp req.id .inputError "E_BAD_PARAMS" "params.entry (string) is required"
   let e ← match (req.params.getObjVal? "project").toOption with
     | some p =>
-      match ← projectEntry entries p with
+      match ← projectEntry entries p req.method with
       | .error m => return errResp req.id .inputError "E_PROJECT_ENTRY" m
       | .ok pe =>
         unless pe.name == entryName do

@@ -144,7 +144,7 @@ func (a *App) call(ctx context.Context, c common, method string, params map[stri
 	workDir := tc.CompilerDir
 	if name, ok := params["entry"].(string); ok {
 		if d, found := c.cfg.FindDomain(name); found {
-			proj, code := a.prepareProject(ctx, c, tc, d)
+			proj, code := a.prepareProject(ctx, c, tc, d, method)
 			if proj == nil {
 				return nil, code
 			}
