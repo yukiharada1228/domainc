@@ -88,6 +88,10 @@ def prodComponents : Ty → List Ty
   | .prod a b => a :: prodComponents b
   | t => [t]
 
+/-- Drop repeated samples, keeping the first occurrence. -/
+def dedupJson (xs : List Json) : List Json :=
+  xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
+
 /-- A tuple as the right-nested JSON pair it denotes. -/
 def nestJson : List Json → Json
   | [] => Json.null
@@ -101,7 +105,13 @@ partial def samples (cap : Nat) : Ty → List Json
   | .nat => natSamples.map fun n => Json.mkObj [("$nat", toString n)]
   | .int => intSamples.map fun i => Json.mkObj [("$int", toString i)]
   | .enum _ cs => cs.map Json.str
-  | t@(.prod _ _) => (tuples cap ((prodComponents t).map (samples cap))).map nestJson
+  | t@(.prod a b) =>
+    -- #140: nested pairwise picks keep correlated combinations (e.g. a
+    -- command naming the same key as the state); independent tuples vary
+    -- every pair of fields. Both, interleaved, deduplicated, capped.
+    let nested := (pairs cap (samples cap a) (samples cap b)).map fun (x, y) => Json.arr #[x, y]
+    let indep := (tuples cap ((prodComponents t).map (samples cap))).map nestJson
+    (dedupJson (interleave nested indep)).take cap
   | .sum a b =>
     (interleave ((samples cap a).map fun x => Json.mkObj [("_tag", "Inl"), ("value", x)])
       ((samples cap b).map fun y => Json.mkObj [("_tag", "Inr"), ("value", y)])).take cap

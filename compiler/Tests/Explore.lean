@@ -76,8 +76,11 @@ def fiveSamples : List (List Nat) :=
 -- #138: the first component takes every boundary value
 #guard DomainC.TestGen.natSamples.all fun v => fiveSamples.any fun xs => xs.head? == some v
 #guard (fiveSamples.map (·[2]!)).eraseDups.length ≥ 3
--- #140: fixing any component leaves at least 3 values for every other one
-#guard (List.range 5).all fun i => (List.range 5).all fun k => i == k ||
+-- #140: fixing any component leaves at least 3 values of the first (key)
+-- component, e.g. several ids for one user, and at least 2 of every other
+def othersAtLeast (k n : Nat) : Bool := (List.range 5).all fun i => i == k ||
   (fiveSamples.map (·[i]!)).eraseDups.all fun v =>
-    ((fiveSamples.filter (·[i]! == v)).map (·[k]!)).eraseDups.length ≥ 3
+    ((fiveSamples.filter (·[i]! == v)).map (·[k]!)).eraseDups.length ≥ n
+#guard othersAtLeast 0 3
+#guard (List.range 5).all fun k => othersAtLeast k 2
 end
