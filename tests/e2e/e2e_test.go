@@ -431,6 +431,72 @@ func runCLI(t *testing.T, worker string, args ...string) (int, string) {
 	return code, o.String() + e.String()
 }
 
+// #83 (ADR-0033): project-side domains. Without `[trust] run_project_lean`
+// nothing of the project's Lean code runs (a compile-time #eval would write
+// ran.marker); with it, the domain is verified and generated through the
+// same gate (ir=verified), and a `sorry` proof is rejected by the audit.
+func TestProjectDomains(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "tests", "e2e", "testdata", "project-domains")+"/.", ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	runIn := func(args ...string) (int, string) {
+		var o, e bytes.Buffer
+		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+		return a.Run(context.Background(), args), o.String() + e.String()
+	}
+	exists := func(p string) bool { _, err := os.Stat(p); return err == nil }
+
+	// no opt-in: refused, with guidance, before any Lean code runs
+	for _, args := range [][]string{{"verify", "--entry", "Counter"}, {"generate", "--entry", "Counter", "--out", "gen"}} {
+		code, log := runIn(args...)
+		if code != protocol.ExitInput || !strings.Contains(log, "E_PROJECT_LEAN_NOT_TRUSTED") || !strings.Contains(log, "run_project_lean = true") {
+			t.Errorf("%v without opt-in: %d\n%s", args, code, log)
+		}
+	}
+	if exists("ran.marker") || exists(".domainc") || exists("gen") {
+		t.Fatalf("project Lean code ran or outputs were written without the opt-in")
+	}
+
+	f, err := os.OpenFile("domainc.toml", os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("\n[trust]\nrun_project_lean = true\n")
+	f.Close()
+
+	// opt-in: verify and generate through the same gate
+	if code, log := runIn("verify", "--entry", "Counter"); code != 0 || !strings.Contains(log, "safety.Counter.step_preserves") || !strings.Contains(log, "model=verified") {
+		t.Fatalf("verify with opt-in: %d\n%s", code, log)
+	}
+	if !exists("ran.marker") {
+		t.Errorf("the project's Lean code should have been compiled with the opt-in")
+	}
+	if exists(filepath.Join(root, "compiler", "ran.marker")) {
+		t.Errorf("project Lean code wrote into the compiler directory")
+	}
+	if code, log := runIn("generate", "--entry", "Counter", "--backend", "verified", "--out", "gen"); code != 0 ||
+		!strings.Contains(log, "model=verified ir=verified backend=verified emission=not_verified") {
+		t.Fatalf("generate with opt-in: %d\n%s", code, log)
+	}
+	if !exists(filepath.Join("gen", "counter.ts")) {
+		t.Errorf("gen/counter.ts not written")
+	}
+	// a sorry proof is rejected by the audit, and nothing is generated
+	code, log := runIn("generate", "--entry", "Bad", "--out", "badgen")
+	if ts, _ := filepath.Glob(filepath.Join("badgen", "*.ts")); code != protocol.ExitProof || !strings.Contains(log, "E_PROOF_AXIOM") ||
+		!strings.Contains(log, "sorryAx") || len(ts) != 0 || exists(filepath.Join("badgen", "domainc-manifest.json")) {
+		t.Errorf("sorry in a project domain: %d\n%s", code, log)
+	}
+	// unknown entries are still unknown (project domains do not widen lookup)
+	if code, log := runIn("verify", "--entry", "Nope"); code != protocol.ExitInput || !strings.Contains(log, "E_UNKNOWN_ENTRY") {
+		t.Errorf("unknown entry: %d\n%s", code, log)
+	}
+}
+
 // D10: verify re-elaborates sources, reports obligation ids and unsolved goals.
 func TestVerifyReportsObligationAndGoal(t *testing.T) {
 	for _, entry := range []string{"Domain.Order", "Domain.Account"} {

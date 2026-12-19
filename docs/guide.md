@@ -6,7 +6,7 @@
 
 1. Lean でドメインを書く: 状態・コマンド・イベント・エラー、`decide` / `evolve`
 2. 不変条件を証明する（正当なすべての履歴で成り立つことを示す）
-3. 登録する（`compiler/Registry.lean` と `compiler/lakefile.toml`）
+3. 登録する（プロジェクトの `domainc.toml` の `[[domain]]`。または `compiler/Registry.lean`）
 4. `verify` / `generate` / `testgen` / `graph --abstract` を実行する
 5. 生成された TypeScript をアプリのドメイン層として呼ぶ
 
@@ -70,8 +70,35 @@ theorem replay_safe {h : List Event} (hv : decider.Valid h) : Inv (replay h) := 
 
 ## 3. 登録する
 
-現在は、コンパイラ側に登録する必要があります（プロジェクト側での登録は ADR-0033 で所有者の判断待ち）。
+### プロジェクト側で登録する（推奨。#83、ADR-0033）
+自分のリポジトリの `domainc.toml` に書きます。コンパイラ側のファイルは編集しません。
 
+```toml
+schema_version = 1
+
+[compiler]
+dir = "/path/to/domainc/compiler"   # ビルド済みの worker があるディレクトリ
+
+[trust]
+run_project_lean = true             # このリポジトリの Lean コードの実行を許可する
+
+[[domain]]
+name = "Booking"
+module = "Booking"
+source = "spec/Booking.lean"
+data_decider = true
+safety = ["Booking.no_overlap", "Booking.replay_safe"]
+ir_decls = ["Booking.initial", "Booking.decide", "Booking.evolve", "Booking.replay"]
+abstraction = ["Booking.absState", "Booking.decide", "Booking.evolve"]   # graph --abstract 用（任意）
+abstract_domain = "Booking.isValid"
+event_schemas = ["Booking.Event"]
+```
+
+- `[trust] run_project_lean = true` がないと、`E_PROJECT_LEAN_NOT_TRUSTED` で拒否されます。Lean のマクロや `#eval` はコンパイル時に任意のコードを実行できるので、信頼できるリポジトリでだけ許可してください。
+- domainc は、実行のたびに `.domainc/build` を作り直し、ソースをコンパイルします（`.gitignore` に `.domainc/` を加えてください）。
+- 項目の意味は、下の Registry のエントリと同じです。検証ゲートも同じものが適用されます。
+
+### コンパイラ側で登録する（組み込みのドメイン）
 - `compiler/lakefile.toml` に `[[lean_lib]]`（`srcDir = "../examples/<name>"`）を追加します。
 - `compiler/Registry.lean` にエントリを追加します。
   - `safety`: 検証ゲートで必須にする定理。
@@ -124,6 +151,7 @@ if (r._tag === "Ok") store.append(id, version, r.value);   // 永続化と並行
 
 | 症状 | 対処 |
 |---|---|
+| `E_PROJECT_LEAN_NOT_TRUSTED` | `domainc.toml` に `[trust] run_project_lean = true` を書く（信頼できるリポジトリでだけ） |
 | `E_NO_MACHINE`（explore / graph） | データ付き Decider では `graph --abstract`（`abstraction` を登録）と `testgen` を使う |
 | `W_IR_NOT_VALIDATED` | 翻訳検証が失敗し、`ir` は `not_verified` のまま。メッセージに未解決のゴールが出る。安全側の失敗なので、誤って verified と表示されることはない |
 | 証明が heartbeat の上限を超える | `decide` 全体を `repeat' split` しない（`docs/proof-recipe.md`） |

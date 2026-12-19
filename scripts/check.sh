@@ -22,7 +22,12 @@ echo "== proof audit self-test"
 compiler/.lake/build/bin/audit-selftest
 
 echo "== translation validation self-test (genuine lowering accepted, wrong lowering rejected)"
-compiler/.lake/build/bin/tv-selftest
+# one process per check (#130): memory is not reclaimed between environments
+tv_checks="$(compiler/.lake/build/bin/tv-selftest --list)"
+test -n "$tv_checks" || { echo "tv-selftest --list returned nothing"; exit 1; }
+for c in $tv_checks; do
+  compiler/.lake/build/bin/tv-selftest "$c" || { echo "translation validation self-test '$c' failed"; exit 1; }
+done
 
 echo "== no sorry/admit/native_decide in trusted sources"
 if grep -rnE '\b(sorry|admit|native_decide)\b' --include='*.lean' compiler/DomainC compiler/Main.lean compiler/Registry.lean examples \

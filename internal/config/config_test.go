@@ -50,3 +50,72 @@ func TestEscapedBackslashAndComment(t *testing.T) {
 		t.Fatalf("%q %v", c.CompilerDir, err)
 	}
 }
+
+// #83: project-side domains and the explicit trust opt-in.
+func TestParseDomains(t *testing.T) {
+	in := `schema_version = 1
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Booking.Rooms"
+module = "Booking"
+source = "spec/Booking.lean"
+data_decider = true
+safety = ["Booking.no_overlap", "Booking.replay_safe"]
+ir_decls = ["Booking.decide", "Booking.evolve"]
+abstraction = ["Booking.absState", "Booking.decide", "Booking.evolve"]
+
+[[domain]]
+name = "Other"
+module = "Spec.Other"
+source = "spec/Other.lean"
+safety = []
+`
+	c, err := Parse([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.TrustProjectLean || len(c.Domains) != 2 {
+		t.Fatalf("%+v", c)
+	}
+	d, ok := c.FindDomain("Booking.Rooms")
+	if !ok || d.Module != "Booking" || !d.DataDecider || len(d.Safety) != 2 || d.Safety[1] != "Booking.replay_safe" || len(d.Abstraction) != 3 {
+		t.Fatalf("%+v", d)
+	}
+	if o, _ := c.FindDomain("Other"); o.Safety == nil || len(o.Safety) != 0 || o.DataDecider {
+		t.Fatalf("%+v", o)
+	}
+}
+
+func TestTrustDefaultsOff(t *testing.T) {
+	c, err := Parse([]byte("[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nsafety = [\"A.t\"]\n"))
+	if err != nil || c.TrustProjectLean {
+		t.Fatalf("%+v %v", c, err)
+	}
+}
+
+func TestParseDomainRejects(t *testing.T) {
+	bad := map[string]string{
+		"missing module":  "[[domain]]\nname = \"A\"\nsource = \"A.lean\"\n",
+		"dup name":        "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\n[[domain]]\nname = \"A\"\nmodule = \"B\"\nsource = \"B.lean\"\n",
+		"escape source":   "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"../A.lean\"\n",
+		"absolute source": "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"/tmp/A.lean\"\n",
+		"not lean":        "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.txt\"\n",
+		"bad module":      "[[domain]]\nname = \"A\"\nmodule = \"A-B\"\nsource = \"A.lean\"\n",
+		"bad name":        "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nsafety = [\"x y\"]\n",
+		"abstraction":     "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nabstraction = [\"a\"]\n",
+		"trust string":    "[trust]\nrun_project_lean = \"yes\"\n",
+		"trust unknown":   "[trust]\nrun_anything = true\n",
+		"multi-line arr":  "[[domain]]\nsafety = [\n",
+		"int array":       "[[domain]]\nsafety = [1]\n",
+		"other table":     "[[project]]\n",
+		"dup key":         "[[domain]]\nname = \"A\"\nname = \"B\"\n",
+		"bool elsewhere":  "[project]\nentry = true\n",
+	}
+	for name, in := range bad {
+		if _, err := Parse([]byte(in)); !errors.Is(err, ErrConfig) {
+			t.Errorf("%s: expected ErrConfig, got %v", name, err)
+		}
+	}
+}
