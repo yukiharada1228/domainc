@@ -42,9 +42,22 @@ def diagonals {α β : Type} (xs : List α) (ys : List β) : List (α × β) :=
   (List.range m).flatMap fun k =>
     (xs.zipIdx).filterMap fun (x, i) => (ys[(i + k) % m]?).map (x, ·)
 
-/-- Cartesian combination, sampled evenly down to `cap` elements. -/
+/-- Cartesian combination, sampled down to `cap` elements. The j-th pick
+takes column `j mod n` of diagonal `⌊j·m / cap⌋` (#138): every value of the
+first component recurs, and the diagonals (the relation between the
+components, #129) are spread over the whole product. Picking evenly spaced
+elements of the diagonal order instead would fix the first component when
+the stride equals `n`. -/
 def pairs {α β : Type} (cap : Nat) (xs : List α) (ys : List β) : List (α × β) :=
-  spread cap (diagonals xs ys)
+  let n := xs.length
+  let m := ys.length
+  if n * m ≤ cap || cap == 0 then diagonals xs ys else
+    (List.range cap).filterMap fun j =>
+      let k := j * m / cap
+      let i := j % n
+      match xs[i]?, ys[(i + k) % m]? with
+      | some x, some y => some (x, y)
+      | _, _ => none
 
 /-- Boundary samples of a type as JSON values (`cap` bounds the size). -/
 partial def samples (cap : Nat) : Ty → List Json

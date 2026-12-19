@@ -1221,7 +1221,9 @@ func TestLedgerLists(t *testing.T) {
 	for _, mod := range []string{"gen", "vgen"} {
 		out := run(t, ws, "node", filepath.Join(root, "tests", "differential", "fixture_runner.mjs"),
 			filepath.Join(ws, "js", mod, "ledger.js"), filepath.Join(ws, "fixtures", "ledger.fixtures.json"))
-		if !strings.Contains(string(out), `"failures":[]`) || !strings.Contains(string(out), `"total":202`) {
+		// 214 since #138: product samples now take exactly `cap` picks (the
+		// evenly spaced picks of the old sampler could fall short of it)
+		if !strings.Contains(string(out), `"failures":[]`) || !strings.Contains(string(out), `"total":214`) {
 			t.Errorf("%s: %s", mod, out)
 		}
 	}
