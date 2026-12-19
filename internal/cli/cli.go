@@ -138,8 +138,24 @@ func (a *App) call(ctx context.Context, c common, method string, params map[stri
 		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
 		return nil, protocol.ExitToolchain
 	}
+	// #83: a project-side entry (domainc.toml [[domain]]) is compiled from the
+	// project's sources and sent with the request, only with the explicit
+	// opt-in; otherwise no project Lean code runs at all (ADR-0033).
+	workDir := tc.CompilerDir
+	if name, ok := params["entry"].(string); ok {
+		if d, found := c.cfg.FindDomain(name); found {
+			proj, code := a.prepareProject(ctx, c, tc, d)
+			if proj == nil {
+				return nil, code
+			}
+			params["project"] = proj
+			// side effects of the project's Lean code (re-elaborated by
+			// `verify`) stay in the project, never in the compiler directory
+			workDir = proj["root"].(string)
+		}
+	}
 	req := protocol.Request{Version: protocol.Version, ID: fmt.Sprintf("req-%d", reqCounter.Add(1)), Method: method, Params: params}
-	res, err := runner.Run(ctx, runner.Config{WorkerPath: tc.WorkerPath, Dir: tc.CompilerDir, Timeout: c.timeout}, req)
+	res, err := runner.Run(ctx, runner.Config{WorkerPath: tc.WorkerPath, Dir: workDir, Timeout: c.timeout}, req)
 	if res != nil && len(res.Stderr) > 0 {
 		a.Stderr.Write(res.Stderr)
 	}
@@ -249,6 +265,9 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	}
 	if c.cfgErr != nil {
 		return protocol.ExitInput
+	}
+	if a.untrusted(c, *entry) {
+		return protocol.ExitInput // before creating any output directory
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -393,7 +412,7 @@ func (a *App) initCmd(args []string) int {
 	}
 	fmt.Fprintf(a.Stdout, "wrote %s\n", config.FileName)
 	fmt.Fprintln(a.Stdout, "next: build the compiler (cd "+*dir+" && lake build), then run `domainc doctor` and `domainc check`.")
-	fmt.Fprintln(a.Stdout, "note: domain entry points must be registered in "+*dir+"/Registry.lean (no dynamic project loading yet).")
+	fmt.Fprintln(a.Stdout, "note: register domains in domainc.toml ([[domain]] with [trust] run_project_lean = true; see the commented template) or in "+*dir+"/Registry.lean.")
 	return protocol.ExitOK
 }
 

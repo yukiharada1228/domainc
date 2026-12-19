@@ -8,3 +8,6 @@ tests/ts/node_modules/
 # example apps: generated code and build output are produced by tests
 examples/*/app/generated/
 examples/*/app/dist/
+
+# project-side domain builds (domainc, ADR-0033)
+.domainc/
