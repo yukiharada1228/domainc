@@ -11,7 +11,12 @@ tar -xzf "$archive" -C "$tmp"
 inst="$(echo "$tmp"/domainc-*)"
 unset DOMAINC_COMPILER_DIR DOMAINC_WORKER_NAME
 mkdir "$tmp/project" && cd "$tmp/project"
-"$inst/bin/domainc" init --entry Domain.Account --compiler-dir "$inst/compiler"
+# No --compiler-dir: the CLI finds compiler/ beside its real executable
+# (ADR-0039), also when invoked through a symlink on PATH.
+mkdir "$tmp/path" && ln -s "$inst/bin/domainc" "$tmp/path/domainc"
+PATH="$tmp/path:$PATH" domainc init --entry Domain.Account
+! grep -q '^dir = ".*compiler' domainc.toml || { echo "init must not pin compiler.dir"; cat domainc.toml; exit 1; }
+PATH="$tmp/path:$PATH" domainc doctor
 "$inst/bin/domainc" doctor
 "$inst/bin/domainc" check
 "$inst/bin/domainc" verify
