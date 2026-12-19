@@ -111,12 +111,17 @@ def leanSysroot (compilerDir : System.FilePath) : IO System.FilePath := do
     throw <| IO.userError s!"cannot locate Lean sysroot (lean --print-prefix in {compilerDir}): {out.stderr}"
   return out.stdout.trimRight
 
+/-- Extra `.olean` directories searched after the compiler's own build:
+the project's `.domainc/build/lib/lean` when the request carries a trusted
+project-side entry (#83, ADR-0033). Empty otherwise. -/
+initialize projectLibPath : IO.Ref (List System.FilePath) ← IO.mkRef []
+
 /-- Load the compiled `.olean`s of `modules` into a fresh environment. -/
 def loadEnv (modules : Array Name) : IO Environment := do
   let app ← IO.appPath
   let buildDir := (app.parent.bind (·.parent)).getD "."
   let compilerDir := ((buildDir.parent).bind (·.parent)).getD "."
-  initSearchPath (← leanSysroot compilerDir) [buildDir / "lib" / "lean"]
+  initSearchPath (← leanSysroot compilerDir) ([buildDir / "lib" / "lean"] ++ (← projectLibPath.get))
   importModules (modules.map ({ module := · })) {}
 
 end DomainC.Verification
