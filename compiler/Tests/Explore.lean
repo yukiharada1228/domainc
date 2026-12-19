@@ -45,3 +45,32 @@ def inr (v : Json) : Json := Json.mkObj [("_tag", "Inr"), ("value", v)]
 #guard cmdLabelOf (.named "R" ["kind", "day"] (.prod (.enum "K" ["a", "b"]) .nat))
   (Json.mkObj [("kind", "b"), ("day", natJ 1)]) == "b"
 end
+
+/-! #129: product samples vary the relation between components. -/
+open Lean in
+section
+def natOf (j : Json) : Option Nat := (j.getObjValAs? String "$nat").toOption.bind String.toNat?
+
+/-- Components of a right-nested product sample `[a, [b, [c, …]]]`. -/
+partial def flatTuple (j : Json) : List Json :=
+  match j.getArr? with
+  | .ok #[a, b] => a :: flatTuple b
+  | _ => [j]
+
+def pairSamples : List (Nat × Nat) :=
+  (DomainC.TestGen.samples 64 (.prod .nat .nat)).filterMap fun j =>
+    match flatTuple j with
+    | [a, b] => do pure (← natOf a, ← natOf b)
+    | _ => none
+
+#guard pairSamples.any fun (a, b) => a < b
+#guard pairSamples.any fun (a, b) => b < a
+
+/-- A record of five naturals (like `book id room user start stop`). -/
+def five : DomainC.IR.Ty := .prod .nat (.prod .nat (.prod .nat (.prod .nat .nat)))
+def fiveSamples : List (List Nat) :=
+  (DomainC.TestGen.samples 64 five).filterMap fun j => (flatTuple j).mapM natOf
+
+#guard fiveSamples.any fun xs => xs.length == 5 && xs[3]! < xs[4]!
+#guard fiveSamples.any fun xs => xs.length == 5 && xs[4]! < xs[3]!
+end
