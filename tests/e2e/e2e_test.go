@@ -1787,6 +1787,17 @@ func TestBookingApp(t *testing.T) {
 	if code != 0 || !strings.Contains(g, "free --> booked : book") || !strings.Contains(g, "booked --> free : cancel") {
 		t.Errorf("abstract graph: %d\n%s", code, g)
 	}
+	// #135 / #140: a user at the limit needs several bookings, so it is
+	// observed only by exploring states reached by accepted commands
+	if !strings.Contains(g, "booked --> userAtLimit : book") {
+		t.Errorf("default exploration should reach userAtLimit:\n%s", g)
+	}
+	if code, g0 := runCLIHere(t, "graph", "--entry", "Booking", "--abstract", "--depth", "0"); code != 0 || strings.Contains(g0, "--> userAtLimit") {
+		t.Errorf("--depth 0 explores sampled states only: %d\n%s", code, g0)
+	}
+	if code, _ := runCLIHere(t, "graph", "--entry", "Booking", "--abstract", "--depth", "9"); code != protocol.ExitInput {
+		t.Errorf("--depth 9 should be refused: %d", code)
+	}
 }
 
 // runCLIHere runs the CLI in the current directory (runCLI uses a fresh one).

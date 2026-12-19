@@ -55,9 +55,11 @@ commands:
                                 bounded reachability from the initial state; shortest
                                 counterexample for the entry's invariant checker
                                 (exit 5 when the bound is reached: inconclusive)
-  graph    --entry NAME [--abstract]
+  graph    --entry NAME [--abstract [--depth N] [--max-states M]]
                                 Mermaid state diagram (exact for finite machines; with
-                                --abstract: observed transitions only, no reachability claim)
+                                --abstract: observed transitions only, no reachability claim;
+                                states reached by accepted commands are explored N rounds,
+                                default 2, at most M states, default 256)
   testgen  --entry NAME [--out fixtures]
                                 fixtures (decimal-string bigints) with expected results
                                 from the Lean reference semantics
