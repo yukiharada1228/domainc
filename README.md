@@ -14,7 +14,7 @@ Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の T
 Go バイナリだけでは動作しません。ビルド済みの Lean worker が必要です。
 
 ## 必要なもの
-Go バイナリだけでは動作しません。ビルド済みの Lean worker と、固定した Lean toolchain が必要です。ドメインのエントリポイントは `compiler/Registry.lean` に登録します（ユーザープロジェクトの動的な読み込みは未対応）。
+Go バイナリだけでは動作しません。ビルド済みの Lean worker と、固定した Lean toolchain が必要です。ドメインのエントリポイントは、自分のプロジェクトの `domainc.toml` の `[[domain]]` で登録できます（`[trust] run_project_lean = true` による明示的な許可が必要。ADR-0033）。組み込みのドメインは `compiler/Registry.lean` に登録されています。
 
 - [elan](https://github.com/leanprover/elan)（`compiler/lean-toolchain` の Lean 4.24.0 を使用）
 - Go 1.26

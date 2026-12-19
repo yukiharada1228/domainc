@@ -66,6 +66,9 @@ structure Entry where
   upcasts : List Name := []
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
+  /-- Project-side entries (#83): the project root that `source` is relative
+  to. `none` for the entries of compiler/Registry.lean. -/
+  projectRoot : Option System.FilePath := none
 
 /-- Guidance for commands that need a finite state machine (#85): say what
 kind of entry this is and what to register or run instead. -/
@@ -202,7 +205,7 @@ def lowerEntry (e : Entry) : IO (Except (Array Diagnostic) Json) := do
 def verifySource (e : Entry) (src : String) : IO (Array Obligation × Array Diagnostic × Bool) := do
   let dir ← Verification.compilerDir
   let _ ← Verification.loadEnv #[]   -- initialises the search path
-  let path := dir / src
+  let path := (e.projectRoot.getD dir) / src
   unless ← path.pathExists do
     return (#[], #[{ code := "E_SOURCE", message := s!"source file {src} not found" }], false)
   let r ← Verification.elabFile path src e.module
@@ -229,6 +232,50 @@ def rowJson (r : (String × String × Bool × String) × List String) : Json :=
   Json.mkObj [("state", src), ("command", cmd), ("result", res),
     ("events", Json.arr (evs.toArray.map Json.str))]
 
+/-- Module prefixes a project-side module may not use: they would shadow
+the compiler's own modules or Lean's. -/
+def reservedModulePrefixes : List String := ["DomainC", "Init", "Lean", "Std", "Lake", "Registry", "Main", "Tests"]
+
+/-- A project-side entry from the request (#83, ADR-0033). The CLI sends it
+only when the project opted in with `[trust] run_project_lean = true`; the
+worker requires the flag again. The module must be compiled into the project
+library and must not collide with a registered entry or a compiler module. -/
+def projectEntry (entries : List Entry) (p : Json) : IO (Except String Entry) := do
+  unless (p.getObjValAs? Bool "trust").toOption == some true do
+    return .error "project-side entries need `[trust] run_project_lean = true` in domainc.toml"
+  let some d := (p.getObjVal? "entry").toOption | return .error "params.project.entry is required"
+  let some lib := (p.getObjValAs? String "lib").toOption | return .error "params.project.lib is required"
+  let some root := (p.getObjValAs? String "root").toOption | return .error "params.project.root is required"
+  let dstr (k : String) : Option String := (d.getObjValAs? String k).toOption
+  let dnames (k : String) : List Name := ((d.getObjValAs? (Array String) k).toOption.getD #[]).toList.map (·.toName)
+  let some name := dstr "name" | return .error "project entry: name is required"
+  let some modS := dstr "module" | return .error "project entry: module is required"
+  let some src := dstr "source" | return .error "project entry: source is required"
+  if entries.any (·.name == name) then
+    return .error s!"project entry '{name}' has the same name as a registered entry"
+  let module := modS.toName
+  if reservedModulePrefixes.any (fun r => modS == r || modS.startsWith (r ++ ".")) ||
+      entries.any (·.module == module) then
+    return .error s!"project module '{modS}' collides with a compiler module"
+  let olean := module.components.foldl (fun q c => q / c.toString) (System.FilePath.mk lib) |>.withExtension "olean"
+  unless ← olean.pathExists do
+    return .error s!"project module '{modS}' is not compiled in {lib}"
+  let compilerLib := (← Verification.compilerDir) / ".lake" / "build" / "lib" / "lean"
+  let shadow := module.components.foldl (fun q c => q / c.toString) compilerLib |>.withExtension "olean"
+  if ← shadow.pathExists then
+    return .error s!"project module '{modS}' collides with a compiler module"
+  let abs := match dnames "abstraction" with
+    | [a, b, c] => some (a, b, c)
+    | _ => none
+  Verification.projectLibPath.set [System.FilePath.mk lib]
+  return .ok { name, module, safety := dnames "safety", fileStem := (name.splitOn ".").getLast!.decapitalize,
+               source := some src, machine := (dstr "machine").map (·.toName),
+               invariantCheck := (dstr "invariantCheck").map (·.toName), decider := (dstr "decider").map (·.toName),
+               dataDecider := (d.getObjValAs? Bool "dataDecider").toOption.getD false,
+               abstraction := abs, abstractDomain := (dstr "abstractDomain").map (·.toName),
+               eventSchemas := dnames "eventSchemas", upcasts := dnames "upcasts", irDecls := dnames "irDecls",
+               projectRoot := some (System.FilePath.mk root) }
+
 def handle (entries : List Entry) (req : Request) : IO Response := do
   if req.method == "version" then
     return { id := req.id, status := .ok, result := Json.mkObj [
@@ -236,8 +283,18 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       ("lean", Lean.versionString)] }
   let some entryName := (req.params.getObjValAs? String "entry").toOption
     | return errResp req.id .inputError "E_BAD_PARAMS" "params.entry (string) is required"
-  let some e := entries.find? (·.name == entryName)
-    | return errResp req.id .inputError "E_UNKNOWN_ENTRY" s!"entry '{entryName}' is not registered"
+  let e ← match (req.params.getObjVal? "project").toOption with
+    | some p =>
+      match ← projectEntry entries p with
+      | .error m => return errResp req.id .inputError "E_PROJECT_ENTRY" m
+      | .ok pe =>
+        unless pe.name == entryName do
+          return errResp req.id .inputError "E_PROJECT_ENTRY" s!"params.entry '{entryName}' differs from the project entry '{pe.name}'"
+        pure pe
+    | none =>
+      match entries.find? (·.name == entryName) with
+      | some e => pure e
+      | none => return errResp req.id .inputError "E_UNKNOWN_ENTRY" s!"entry '{entryName}' is not registered"
   if req.method == "verify" then
     let some src := e.source
       | return errResp req.id .inputError "E_NO_SOURCE" s!"entry '{e.name}' has no registered source file"
@@ -249,7 +306,8 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
   let (obs, diags1) ← audit e
   let mut diags0 := diags1
   if let some src := e.source then
-    if ← Verification.isStale src e.module then
+    -- project-side modules are compiled from source by the CLI on every call
+    if e.projectRoot.isNone && (← Verification.isStale src e.module) then
       diags0 := diags0.push { code := "E_STALE_BUILD", message := s!"{src} is newer than the compiled {e.module}; run `lake build` (generation audits the build)" }
   -- Machine data comes from reducing the audited environment, not from the
   -- worker binary, so audit and generation see the same definitions (#46).

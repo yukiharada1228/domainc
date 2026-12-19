@@ -1,6 +1,8 @@
 // Package config reads domainc.toml. Only the subset of TOML used by
 // domainc is accepted (sections, `key = "string"` and `key = integer`);
-// anything else, including unknown keys, is an error.
+// anything else, including unknown keys, is an error. Project-side domains
+// (#83, ADR-0033) add `[trust]`, `[[domain]]` tables, booleans and one-line
+// arrays of strings.
 package config
 
 import (
@@ -25,6 +27,41 @@ type Config struct {
 	Verification  string
 	Target        string
 	OutputDir     string
+	// TrustProjectLean is the explicit opt-in (`[trust] run_project_lean =
+	// true`) that lets domainc compile and load the project's Lean files.
+	// Without it no project Lean code is ever run (ADR-0033).
+	TrustProjectLean bool
+	// Domains are project-side entry points (`[[domain]]`), registered like
+	// the entries of compiler/Registry.lean.
+	Domains []Domain
+}
+
+// Domain mirrors DomainC.Worker.Entry. Names are fully qualified Lean names;
+// Source is a .lean file relative to the project root.
+type Domain struct {
+	Name           string   `json:"name"`
+	Module         string   `json:"module"`
+	Source         string   `json:"source"`
+	Safety         []string `json:"safety"`
+	IRDecls        []string `json:"irDecls,omitempty"`
+	DataDecider    bool     `json:"dataDecider,omitempty"`
+	Machine        string   `json:"machine,omitempty"`
+	Decider        string   `json:"decider,omitempty"`
+	InvariantCheck string   `json:"invariantCheck,omitempty"`
+	Abstraction    []string `json:"abstraction,omitempty"`
+	AbstractDomain string   `json:"abstractDomain,omitempty"`
+	EventSchemas   []string `json:"eventSchemas,omitempty"`
+	Upcasts        []string `json:"upcasts,omitempty"`
+}
+
+// FindDomain returns the project-side domain called name.
+func (c Config) FindDomain(name string) (Domain, bool) {
+	for _, d := range c.Domains {
+		if d.Name == name {
+			return d, true
+		}
+	}
+	return Domain{}, false
 }
 
 func Default() Config {
@@ -37,13 +74,22 @@ func errf(line int, format string, a ...any) error {
 	return fmt.Errorf("%w: line %d: %s", ErrConfig, line, fmt.Sprintf(format, a...))
 }
 
+// value is a parsed right-hand side: exactly one of the fields is used.
+type value struct {
+	kind string // "string" | "int" | "bool" | "array"
+	s    string
+	n    int
+	b    bool
+	arr  []string
+}
+
 // known keys per section and how to set them
-var setters = map[string]func(*Config, string, int, bool) error{
-	".schema_version": func(c *Config, _ string, n int, isInt bool) error {
-		if !isInt {
+var setters = map[string]func(*Config, value) error{
+	".schema_version": func(c *Config, v value) error {
+		if v.kind != "int" {
 			return errors.New("schema_version must be an integer")
 		}
-		c.SchemaVersion = n
+		c.SchemaVersion = v.n
 		return nil
 	},
 	"project.root":          str(func(c *Config, v string) { c.ProjectRoot = v }),
@@ -52,16 +98,129 @@ var setters = map[string]func(*Config, string, int, bool) error{
 	"compiler.verification": str(func(c *Config, v string) { c.Verification = v }),
 	"output.target":         str(func(c *Config, v string) { c.Target = v }),
 	"output.dir":            str(func(c *Config, v string) { c.OutputDir = v }),
+	"trust.run_project_lean": func(c *Config, v value) error {
+		if v.kind != "bool" {
+			return errors.New("expected true or false")
+		}
+		c.TrustProjectLean = v.b
+		return nil
+	},
+	"domain.name":            dstr(func(d *Domain, v string) { d.Name = v }),
+	"domain.module":          dstr(func(d *Domain, v string) { d.Module = v }),
+	"domain.source":          dstr(func(d *Domain, v string) { d.Source = v }),
+	"domain.machine":         dstr(func(d *Domain, v string) { d.Machine = v }),
+	"domain.decider":         dstr(func(d *Domain, v string) { d.Decider = v }),
+	"domain.invariant_check": dstr(func(d *Domain, v string) { d.InvariantCheck = v }),
+	"domain.abstract_domain": dstr(func(d *Domain, v string) { d.AbstractDomain = v }),
+	"domain.safety":          darr(func(d *Domain, v []string) { d.Safety = v }),
+	"domain.ir_decls":        darr(func(d *Domain, v []string) { d.IRDecls = v }),
+	"domain.abstraction":     darr(func(d *Domain, v []string) { d.Abstraction = v }),
+	"domain.event_schemas":   darr(func(d *Domain, v []string) { d.EventSchemas = v }),
+	"domain.upcasts":         darr(func(d *Domain, v []string) { d.Upcasts = v }),
+	"domain.data_decider": func(c *Config, v value) error {
+		if v.kind != "bool" {
+			return errors.New("expected true or false")
+		}
+		c.Domains[len(c.Domains)-1].DataDecider = v.b
+		return nil
+	},
 }
 
-func str(f func(*Config, string)) func(*Config, string, int, bool) error {
-	return func(c *Config, s string, _ int, isInt bool) error {
-		if isInt {
+func str(f func(*Config, string)) func(*Config, value) error {
+	return func(c *Config, v value) error {
+		if v.kind != "string" {
 			return errors.New("expected a string")
 		}
-		f(c, s)
+		f(c, v.s)
 		return nil
 	}
+}
+
+func dstr(f func(*Domain, string)) func(*Config, value) error {
+	return func(c *Config, v value) error {
+		if v.kind != "string" {
+			return errors.New("expected a string")
+		}
+		f(&c.Domains[len(c.Domains)-1], v.s)
+		return nil
+	}
+}
+
+func darr(f func(*Domain, []string)) func(*Config, value) error {
+	return func(c *Config, v value) error {
+		if v.kind != "array" {
+			return errors.New("expected an array of strings")
+		}
+		f(&c.Domains[len(c.Domains)-1], v.arr)
+		return nil
+	}
+}
+
+// parseValue parses a string, a decimal integer, true/false, or a one-line
+// array of strings.
+func parseValue(v string) (value, error) {
+	switch {
+	case strings.HasPrefix(v, "\""):
+		s, ok := parseBasicString(v)
+		if !ok {
+			return value{}, fmt.Errorf("bad string %s (only \\\" and \\\\ escapes are supported)", v)
+		}
+		return value{kind: "string", s: s}, nil
+	case v == "true" || v == "false":
+		return value{kind: "bool", b: v == "true"}, nil
+	case strings.HasPrefix(v, "["):
+		if !strings.HasSuffix(v, "]") {
+			return value{}, fmt.Errorf("arrays must be written on one line: %s", v)
+		}
+		inner := strings.TrimSpace(v[1 : len(v)-1])
+		arr := []string{}
+		for inner != "" {
+			if !strings.HasPrefix(inner, "\"") {
+				return value{}, fmt.Errorf("only arrays of strings are supported: %s", v)
+			}
+			end := closingQuote(inner)
+			if end < 0 {
+				return value{}, fmt.Errorf("unterminated string in %s", v)
+			}
+			s, ok := parseBasicString(inner[:end+1])
+			if !ok {
+				return value{}, fmt.Errorf("bad string in %s", v)
+			}
+			arr = append(arr, s)
+			inner = strings.TrimSpace(inner[end+1:])
+			if inner == "" {
+				break
+			}
+			if !strings.HasPrefix(inner, ",") {
+				return value{}, fmt.Errorf("expected ',' in %s", v)
+			}
+			inner = strings.TrimSpace(inner[1:])
+		}
+		return value{kind: "array", arr: arr}, nil
+	default:
+		if !decimalRe.MatchString(v) {
+			return value{}, fmt.Errorf("unsupported value %s (only strings, decimal integers, true/false and arrays of strings)", v)
+		}
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return value{}, fmt.Errorf("integer out of range: %s", v)
+		}
+		return value{kind: "int", n: n}, nil
+	}
+}
+
+// closingQuote returns the index of the quote closing the string that starts
+// at s[0] (escape-aware), or -1.
+func closingQuote(s string) int {
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			return i
+		}
+	}
+	return -1
 }
 
 // Parse parses the restricted TOML subset.
@@ -78,12 +237,25 @@ func Parse(data []byte) (Config, error) {
 		if line == "" {
 			continue
 		}
+		if strings.HasPrefix(line, "[[") {
+			if !strings.HasSuffix(line, "]]") || strings.TrimSpace(line[2:len(line)-2]) != "domain" {
+				return c, errf(ln, "only [[domain]] tables are supported")
+			}
+			section = "domain"
+			c.Domains = append(c.Domains, Domain{})
+			for k := range seen {
+				if strings.HasPrefix(k, "domain.") {
+					delete(seen, k)
+				}
+			}
+			continue
+		}
 		if strings.HasPrefix(line, "[") {
-			if !strings.HasSuffix(line, "]") || strings.HasPrefix(line, "[[") {
+			if !strings.HasSuffix(line, "]") {
 				return c, errf(ln, "malformed section header")
 			}
 			section = strings.TrimSpace(line[1 : len(line)-1])
-			if section != "project" && section != "compiler" && section != "output" {
+			if section != "project" && section != "compiler" && section != "output" && section != "trust" {
 				return c, errf(ln, "unknown section [%s]", section)
 			}
 			if seenSection[section] {
@@ -106,23 +278,11 @@ func Parse(data []byte) (Config, error) {
 		}
 		seen[key] = true
 		v = strings.TrimSpace(v)
-		var err error
-		if strings.HasPrefix(v, "\"") {
-			s, ok := parseBasicString(v)
-			if !ok {
-				return c, errf(ln, "bad string %s (only \\\" and \\\\ escapes are supported)", v)
-			}
-			err = set(&c, s, 0, false)
-		} else {
-			if !decimalRe.MatchString(v) {
-				return c, errf(ln, "unsupported value %s (only strings and decimal integers)", v)
-			}
-			n, perr := strconv.Atoi(v)
-			if perr != nil {
-				return c, errf(ln, "integer out of range: %s", v)
-			}
-			err = set(&c, "", n, true)
+		val, perr := parseValue(v)
+		if perr != nil {
+			return c, errf(ln, "%v", perr)
 		}
+		err := set(&c, val)
 		if err != nil {
 			return c, errf(ln, "%s: %v", key, err)
 		}
@@ -142,7 +302,69 @@ func Parse(data []byte) (Config, error) {
 	if c.Target != "typescript" {
 		return c, fmt.Errorf("%w: output.target must be \"typescript\"", ErrConfig)
 	}
+	if err := validateDomains(c.Domains); err != nil {
+		return c, fmt.Errorf("%w: %v", ErrConfig, err)
+	}
 	return c, nil
+}
+
+var leanNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*$`)
+
+// validateDomains checks [[domain]] tables: required keys, Lean names, and a
+// source path that stays inside the project.
+func validateDomains(ds []Domain) error {
+	names := map[string]bool{}
+	for i, d := range ds {
+		where := fmt.Sprintf("[[domain]] #%d", i+1)
+		if d.Name == "" || d.Module == "" || d.Source == "" {
+			return fmt.Errorf("%s: name, module and source are required", where)
+		}
+		if names[d.Name] {
+			return fmt.Errorf("%s: duplicate domain name %q", where, d.Name)
+		}
+		names[d.Name] = true
+		if !leanNameRe.MatchString(d.Module) {
+			return fmt.Errorf("%s: module %q is not a Lean module name", where, d.Module)
+		}
+		for _, n := range append(append(append(append([]string{}, d.Safety...), d.IRDecls...), d.EventSchemas...), d.Upcasts...) {
+			if !leanNameRe.MatchString(n) {
+				return fmt.Errorf("%s: %q is not a Lean name", where, n)
+			}
+		}
+		for _, n := range []string{d.Machine, d.Decider, d.InvariantCheck, d.AbstractDomain} {
+			if n != "" && !leanNameRe.MatchString(n) {
+				return fmt.Errorf("%s: %q is not a Lean name", where, n)
+			}
+		}
+		if len(d.Abstraction) != 0 && len(d.Abstraction) != 3 {
+			return fmt.Errorf("%s: abstraction must be [absState, decide, evolve]", where)
+		}
+		for _, n := range d.Abstraction {
+			if !leanNameRe.MatchString(n) {
+				return fmt.Errorf("%s: %q is not a Lean name", where, n)
+			}
+		}
+		if err := checkSource(d.Source); err != nil {
+			return fmt.Errorf("%s: source %q: %v", where, d.Source, err)
+		}
+	}
+	return nil
+}
+
+// checkSource accepts a relative path to a .lean file inside the project.
+func checkSource(p string) error {
+	if !strings.HasSuffix(p, ".lean") {
+		return errors.New("must be a .lean file")
+	}
+	if strings.HasPrefix(p, "/") || strings.Contains(p, "\\") || strings.Contains(p, ":") {
+		return errors.New("must be a relative path with '/' separators")
+	}
+	for _, part := range strings.Split(p, "/") {
+		if part == ".." || part == "" {
+			return errors.New("must stay inside the project (no '..' or empty components)")
+		}
+	}
+	return nil
 }
 
 var decimalRe = regexp.MustCompile(`^(0|-?[1-9][0-9]*)$`)
@@ -210,7 +432,7 @@ func Template(entry, compilerDir string) string {
 
 [project]
 root = "."
-entry = %q        # a registered entry point (see compiler/Registry.lean)
+entry = %q        # an entry point: compiler/Registry.lean, or a [[domain]] below
 
 [compiler]
 dir = %q          # Lean compiler project (lean-toolchain, built worker)
@@ -219,5 +441,17 @@ verification = "strict"
 [output]
 target = "typescript"
 dir = "generated"
+
+# Project-side domains (ADR-0033). Running them compiles this repository's
+# Lean files, which can execute arbitrary code: opt in only if you trust it.
+# [trust]
+# run_project_lean = true
+#
+# [[domain]]
+# name = "MyDomain"
+# module = "MyDomain"
+# source = "spec/MyDomain.lean"
+# safety = ["MyDomain.some_theorem"]
+# ir_decls = ["MyDomain.decide", "MyDomain.evolve"]
 `, entry, compilerDir)
 }
