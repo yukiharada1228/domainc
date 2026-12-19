@@ -1692,6 +1692,98 @@ func TestInventoryApp(t *testing.T) {
 	}
 }
 
+// #83: the third dogfooding example is a user project: examples/booking
+// registers its domain in its own domainc.toml (no compiler edits). Copied to
+// a temporary directory, it is verified, generated (ir=verified), its app
+// passes under strict tsc, and the Go and Rust outputs compile cleanly.
+func TestBookingApp(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "examples", "booking")+"/.", ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(filepath.Join(ws, ".domainc"))
+	os.RemoveAll(filepath.Join(ws, "app", "generated"))
+	os.RemoveAll(filepath.Join(ws, "app", "dist"))
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	for _, c := range [][]string{
+		{"verify", "--entry", "Booking"},
+		{"generate", "--entry", "Booking", "--out", "app/generated/default"},
+		{"generate", "--entry", "Booking", "--backend", "verified", "--out", "app/generated/verified"},
+		{"generate", "--entry", "Booking", "--target", "go", "--out", "gogen"},
+		{"generate", "--entry", "Booking", "--target", "rust", "--out", "rsgen"},
+		{"testgen", "--entry", "Booking", "--out", "fixtures"},
+	} {
+		if code := a.Run(context.Background(), c); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", c, code, o.String(), e.String())
+		}
+	}
+	var vm struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	vb, _ := os.ReadFile(filepath.Join(ws, "app", "generated", "verified", "domainc-manifest.json"))
+	json.Unmarshal(vb, &vm)
+	if vm.Verification.Model != "verified" || vm.Verification.IR != "verified" ||
+		vm.Verification.Backend != "verified" || vm.Verification.Emission != "not_verified" {
+		t.Errorf("Booking verified backend: %+v", vm.Verification)
+	}
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	run(t, ws, tsc, "-p", filepath.Join(ws, "app", "tsconfig.json"))
+	out := string(run(t, ws, "node", filepath.Join(ws, "app", "dist", "test", "app.test.js")))
+	if !strings.Contains(out, `"failures":[]`) {
+		t.Errorf("app tests: %s", out)
+	}
+	// Go and Rust outputs compile without warnings
+	gm := filepath.Join(ws, "gogen")
+	os.WriteFile(filepath.Join(gm, "go.mod"), []byte("module booking\n\ngo 1.26\n"), 0o644)
+	run(t, gm, "go", "vet", "./...")
+	if _, err := exec.LookPath("rustc"); err == nil {
+		run(t, ws, "rustc", "--edition", "2021", "--crate-type", "lib", "-D", "warnings",
+			filepath.Join(ws, "rsgen", "booking.rs"), "-o", filepath.Join(ws, "libbooking.rlib"))
+	}
+	// #129: samples pass relational guards (start < stop), so some decisions
+	// succeed and the abstract graph has edges
+	fb, err := os.ReadFile(filepath.Join(ws, "fixtures", "booking.fixtures.json"))
+	if err != nil {
+		t.Fatalf("testgen fixtures: %v", err)
+	}
+	var fx struct {
+		Cases []struct {
+			Fn       string          `json:"fn"`
+			Expected json.RawMessage `json:"expected"`
+		} `json:"cases"`
+	}
+	json.Unmarshal(fb, &fx)
+	okDecisions := 0
+	for _, c := range fx.Cases {
+		var exp struct {
+			Tag string `json:"_tag"`
+		}
+		if c.Fn == "Booking_decide" && json.Unmarshal(c.Expected, &exp) == nil && exp.Tag == "Ok" {
+			okDecisions++
+		}
+	}
+	if okDecisions == 0 {
+		t.Errorf("no successful decide among the testgen fixtures")
+	}
+	code, g := runCLIHere(t, "graph", "--entry", "Booking", "--abstract")
+	if code != 0 || !strings.Contains(g, "free --> booked : book") || !strings.Contains(g, "booked --> free : cancel") {
+		t.Errorf("abstract graph: %d\n%s", code, g)
+	}
+}
+
+// runCLIHere runs the CLI in the current directory (runCLI uses a fresh one).
+func runCLIHere(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	code := a.Run(context.Background(), args)
+	return code, o.String() + e.String()
+}
+
 // #82: variants (constructors with data) and pattern matching, end to end on
 // the test worker: both TS backends compile, agree with Lean on the testgen
 // fixtures, ir is verified, and the façade exposes discriminated unions.
