@@ -59,6 +59,41 @@ def pairs {α β : Type} (cap : Nat) (xs : List α) (ys : List β) : List (α ×
       | some x, some y => some (x, y)
       | _, _ => none
 
+/-- A deterministic 64-bit mix (the splitmix64 finaliser). -/
+def mix64 (x : UInt64) : UInt64 :=
+  let z := x + 0x9E3779B97F4A7C15
+  let z := (z ^^^ (z >>> 30)) * 0xBF58476D1CE4E5B9
+  let z := (z ^^^ (z >>> 27)) * 0x94D049BB133111EB
+  z ^^^ (z >>> 31)
+
+/-- `cap` tuples from per-component samples `comps` (#140). Component 0
+cycles through all its values; every other component's index is a
+deterministic hash of the pick number and the component position, so any
+two components vary nearly independently (nested pairwise sampling tied the
+inner fields to the outer ones). Small products are used whole. -/
+def tuples (cap : Nat) (comps : List (List Json)) : List (List Json) :=
+  let total := comps.foldl (fun acc c => acc * c.length) 1
+  if comps.any (·.isEmpty) then [] else
+  if total ≤ cap || cap == 0 then
+    comps.foldr (fun c acc => c.flatMap fun x => acc.map (x :: ·)) [[]]
+  else
+    (List.range cap).map fun j =>
+      (comps.zipIdx).map fun (c, i) =>
+        let k := if i == 0 then j % c.length
+          else (mix64 (UInt64.ofNat (j * 1000003 + i * 7919))).toNat % c.length
+        c[k]!
+
+/-- The components of a right-nested product `a × (b × …)`. -/
+def prodComponents : Ty → List Ty
+  | .prod a b => a :: prodComponents b
+  | t => [t]
+
+/-- A tuple as the right-nested JSON pair it denotes. -/
+def nestJson : List Json → Json
+  | [] => Json.null
+  | [x] => x
+  | x :: rest => Json.arr #[x, nestJson rest]
+
 /-- Boundary samples of a type as JSON values (`cap` bounds the size). -/
 partial def samples (cap : Nat) : Ty → List Json
   | .bool => [Json.bool false, Json.bool true]
@@ -66,7 +101,7 @@ partial def samples (cap : Nat) : Ty → List Json
   | .nat => natSamples.map fun n => Json.mkObj [("$nat", toString n)]
   | .int => intSamples.map fun i => Json.mkObj [("$int", toString i)]
   | .enum _ cs => cs.map Json.str
-  | .prod a b => (pairs cap (samples cap a) (samples cap b)).map fun (x, y) => Json.arr #[x, y]
+  | t@(.prod _ _) => (tuples cap ((prodComponents t).map (samples cap))).map nestJson
   | .sum a b =>
     (interleave ((samples cap a).map fun x => Json.mkObj [("_tag", "Inl"), ("value", x)])
       ((samples cap b).map fun y => Json.mkObj [("_tag", "Inr"), ("value", y)])).take cap
