@@ -30,7 +30,7 @@ domainc.toml:
 // pinned toolchain and returns the request's "project" parameter. Without
 // the opt-in it refuses before running anything. The build directory is
 // recreated on every call, so no pre-existing .olean is ever loaded.
-func (a *App) prepareProject(ctx context.Context, c common, tc *toolchain.Toolchain, d config.Domain) (map[string]any, int) {
+func (a *App) prepareProject(ctx context.Context, c common, tc *toolchain.Toolchain, d config.Domain, method string) (map[string]any, int) {
 	if a.untrusted(c, d.Name) {
 		return nil, protocol.ExitInput
 	}
@@ -55,7 +55,8 @@ func (a *App) prepareProject(ctx context.Context, c common, tc *toolchain.Toolch
 		return nil, protocol.ExitToolchain
 	}
 	leanPath := filepath.Join(tc.CompilerDir, ".lake", "build", "lib", "lean") + string(os.PathListSeparator) + lib
-	// every configured domain, in order (a domain may import an earlier one)
+	// configured domains in order, up to the requested one (a domain may
+	// import an earlier one; a broken later domain does not block it)
 	for _, dd := range c.cfg.Domains {
 		src := filepath.Join(root, filepath.FromSlash(dd.Source))
 		if _, err := os.Stat(src); err != nil {
@@ -72,9 +73,17 @@ func (a *App) prepareProject(ctx context.Context, c common, tc *toolchain.Toolch
 		cmd.Env = append(os.Environ(), "LEAN_PATH="+leanPath)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
+			// #134: `verify` of the requested domain re-elaborates its source in
+			// the worker, which attributes the errors to obligations
+			if method == "verify" && dd.Name == d.Name {
+				return map[string]any{"trust": true, "entry": d, "lib": lib, "root": root, "compiled": false}, protocol.ExitOK
+			}
 			fmt.Fprintf(a.Stderr, "%s", out)
 			fmt.Fprintf(a.Stderr, "error E_PROJECT_BUILD: compiling %s failed: %v\n", dd.Source, err)
 			return nil, protocol.ExitInput
+		}
+		if dd.Name == d.Name {
+			break
 		}
 	}
 	return map[string]any{"trust": true, "entry": d, "lib": lib, "root": root}, protocol.ExitOK
