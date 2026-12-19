@@ -73,4 +73,7 @@ def fiveSamples : List (List Nat) :=
 
 #guard fiveSamples.any fun xs => xs.length == 5 && xs[3]! < xs[4]!
 #guard fiveSamples.any fun xs => xs.length == 5 && xs[4]! < xs[3]!
+-- #138: the first component takes every boundary value
+#guard DomainC.TestGen.natSamples.all fun v => fiveSamples.any fun xs => xs.head? == some v
+#guard (fiveSamples.map (·[2]!)).eraseDups.length ≥ 3
 end
