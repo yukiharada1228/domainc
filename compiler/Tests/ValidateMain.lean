@@ -8,6 +8,7 @@ import Tests.Fixtures.Variants
 import Tests.Fixtures.Options
 import Tests.Fixtures.ListOps
 import Tests.Fixtures.Helpers
+import Tests.Fixtures.SingleField
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -168,4 +169,25 @@ def main : IO UInt32 := do
   let .ok mutP := IR.checkModule mutPU | IO.eprintln "callee mutation does not type-check"; return 1
   let (okMP, _) ← Verified.validateLowering `Tests.Fixtures.Options mutP sigsO
   IO.println s!"{if okMP then "FAIL" else "PASS"} wrong callee lowering is rejected"
-  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV && okO && !okMO && okL && !okML && okH && !okMH && !okMP then 0 else 1
+  -- #127: records with a single field
+  let envS ← Verification.loadEnv #[`Tests.Fixtures.SingleField, `DomainC]
+  let nsS := [``SingleFieldFix.add, ``SingleFieldFix.total, ``SingleFieldFix.bump, ``SingleFieldFix.unwrapAdd]
+  let (resS, _, _) ← (Frontend.lowerDeclsWithSigs nsS).toIO ctx { env := envS }
+  let (defsS, sigsS) ← match resS with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"SingleField lowering failed: {d.render}"; return 1
+  let (okS, msgsS) ← Verified.validateLowering `Tests.Fixtures.SingleField defsS sigsS
+  IO.println s!"{if okS then "PASS" else "FAIL"} single-field records validate {msgsS.take 2}"
+  -- mutation: bump adds 2
+  let mutSU := defsS.map fun d =>
+    if d.id == "SingleFieldFix.bump" then
+      match d.erase.body with
+      | .wrap t (.bin op x (.litNat 1)) => { d.erase with body := .wrap t (.bin op x (.litNat 2)) }
+      | b => { d.erase with body := b }
+    else d.erase
+  unless (mutSU.zip (defsS.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "SingleFieldFix.bump" && !(a.body == b.body)) do
+    IO.eprintln s!"single-field mutation did not apply: {(defsS.find? (·.id == "SingleFieldFix.bump")).map (fun d => repr d.erase.body)}"; return 1
+  let .ok mutS := IR.checkModule mutSU | IO.eprintln "single-field mutation does not type-check"; return 1
+  let (okMS, _) ← Verified.validateLowering `Tests.Fixtures.SingleField mutS sigsS
+  IO.println s!"{if okMS then "FAIL" else "PASS"} wrong single-field lowering is rejected"
+  return if ok && !okM && okB && !okMB && okD && !okMD && okT && !okMT && okE && okV && !okMV && okO && !okMO && okL && !okML && okH && !okMH && !okMP && okS && !okMS then 0 else 1
