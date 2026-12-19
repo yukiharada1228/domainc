@@ -8,6 +8,7 @@ import Tests.Fixtures.Variants
 import Tests.Fixtures.Options
 import Tests.Fixtures.ListOps
 import Tests.Fixtures.Helpers
+import Tests.Fixtures.SingleField
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -195,6 +196,30 @@ def check_helpers : IO Bool := do
   IO.println s!"{if okMH then "FAIL" else "PASS"} wrong helper lowering is rejected"
   return okH && !okMH
 
+def check_singleField : IO Bool := do
+  -- #127: records with a single field
+  let envS ← Verification.loadEnv #[`Tests.Fixtures.SingleField, `DomainC]
+  let nsS := [``SingleFieldFix.add, ``SingleFieldFix.total, ``SingleFieldFix.bump, ``SingleFieldFix.unwrapAdd]
+  let (resS, _, _) ← (Frontend.lowerDeclsWithSigs nsS).toIO ctx { env := envS }
+  let (defsS, sigsS) ← match resS with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"SingleField lowering failed: {d.render}"; return false
+  let (okS, msgsS) ← Verified.validateLowering `Tests.Fixtures.SingleField defsS sigsS
+  IO.println s!"{if okS then "PASS" else "FAIL"} single-field records validate {msgsS.take 2}"
+  -- mutation: bump adds 2
+  let mutSU := defsS.map fun d =>
+    if d.id == "SingleFieldFix.bump" then
+      match d.erase.body with
+      | .wrap t (.bin op x (.litNat 1)) => { d.erase with body := .wrap t (.bin op x (.litNat 2)) }
+      | b => { d.erase with body := b }
+    else d.erase
+  unless (mutSU.zip (defsS.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "SingleFieldFix.bump" && !(a.body == b.body)) do
+    IO.eprintln s!"single-field mutation did not apply: {(defsS.find? (·.id == "SingleFieldFix.bump")).map (fun d => repr d.erase.body)}"; return false
+  let .ok mutS := IR.checkModule mutSU | IO.eprintln "single-field mutation does not type-check"; return false
+  let (okMS, _) ← Verified.validateLowering `Tests.Fixtures.SingleField mutS sigsS
+  IO.println s!"{if okMS then "FAIL" else "PASS"} wrong single-field lowering is rejected"
+  return okS && !okMS
+
 /-- Every check: genuine lowering validates and every mutation is rejected.
 #130: `scripts/check.sh` runs each in its own process (memory is not
 reclaimed between environments within one process). -/
@@ -207,7 +232,8 @@ def checks : List (String × IO Bool) := [
   ("variants", check_variants),
   ("options", check_options),
   ("listOps", check_listOps),
-  ("helpers", check_helpers)
+  ("helpers", check_helpers),
+  ("singleField", check_singleField)
 ]
 
 def main (args : List String) : IO UInt32 := do

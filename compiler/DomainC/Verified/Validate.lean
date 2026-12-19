@@ -144,7 +144,11 @@ def instanceSrc (k : Nat) : Ty → String
 ".intercalate lemmas
     else
     let fs := cs
-    let body := nestConv (fs.map fun f => s!"DomainC.Verified.ToIR.conv a.{f}")
+    -- #127: ascribe each field's IR type. With one field there is no tuple
+    -- to propagate the expected type, and the instance's outParam cannot be
+    -- matched against the `named` wrapper.
+    let comps := (inner.components fs.length).getD []
+    let body := nestConv ((fs.zip comps).map fun (f, c) => s!"(DomainC.Verified.ToIR.conv a.{f} : DomainC.IR.Ty.denote {tySrc c})")
     s!"instance inst_{k} : DomainC.Verified.ToIR @{n} {tySrc t} where\n  conv a := {body}\n" ++
     s!"@[simp] theorem inst_{k}_s (a : @{n}) : (DomainC.Verified.ToIR.conv a : DomainC.IR.Ty.denote {tySrc t}) = {body} := rfl"
   | _ => ""
@@ -204,12 +208,30 @@ partial def recordPattern (v : String) : Ty → String × List String
     | none => (v, [v])
   | _ => (v, [v])
 
+/-- The user types a type depends on (strictly inside it). -/
+def innerUserTypes (t : Ty) : List Ty := (userTypes t).filter (· != t)
+
+/-- Order types so that every type comes after the types it contains
+(#127). Terminates: each round emits at least one type, or the rest is
+emitted as is (no dependency cycles arise from non-recursive types). -/
+def depOrder (ts : List Ty) : List Ty := Id.run do
+  let mut done : List Ty := []
+  let mut rest := ts
+  for _ in [0:ts.length] do
+    let (ready, later) := rest.partition fun t => (innerUserTypes t).all fun u => !rest.contains u || u == t
+    if ready.isEmpty then break
+    done := done ++ ready
+    rest := later
+  return done ++ rest
+
 /-- Generate the validation file for an entry. -/
 def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
   let found := (defs.flatMap fun d => userTypes d.param ++ userTypes d.result).eraseDups
   -- dependencies first: enums, then records innermost-first
   let isEnum : Ty → Bool := fun | .enum _ _ => true | _ => false
-  let tys := found.filter isEnum ++ (found.filter (!isEnum ·)).reverse
+  -- #127: a record's instance needs those of the types it contains, so
+  -- records are emitted in dependency order (not discovery order)
+  let tys := found.filter isEnum ++ depOrder (found.filter (!isEnum ·))
   let insts := (List.range tys.length).zip tys |>.map fun (k, t) => instanceSrc k t
   -- the generated `@[simp]` lemmas of the instances (#114)
   let instLemmas := String.join (((List.range tys.length).zip tys).map fun (k, t) => match t with
