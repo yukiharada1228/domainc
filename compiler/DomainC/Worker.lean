@@ -407,7 +407,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       unless (match a.result with | .enum _ _ => true | _ => false) do
         return errResp req.id .inputError "E_ABSTRACT" "the abstraction must return a finite enumeration"
       let dom := e.abstractDomain.bind find
-      match Explore.abstractGraph dd ev a dom with
+      -- #135: exploration bounds from the CLI (validated there; clamped here)
+      let depth := min 8 ((req.params.getObjValAs? Nat "depth").toOption.getD 2)
+      let maxStates := max 1 (min 4096 ((req.params.getObjValAs? Nat "maxStates").toOption.getD 256))
+      match Explore.abstractGraph dd ev a dom (depth := depth) (maxStates := maxStates) with
       | .error m => return errResp req.id .internalError "E_ABSTRACT" m
       | .ok (edges, nodes) =>
         let mmd := Explore.abstractMermaid edges nodes

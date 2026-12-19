@@ -55,9 +55,11 @@ commands:
                                 bounded reachability from the initial state; shortest
                                 counterexample for the entry's invariant checker
                                 (exit 5 when the bound is reached: inconclusive)
-  graph    --entry NAME [--abstract]
+  graph    --entry NAME [--abstract [--depth N] [--max-states M]]
                                 Mermaid state diagram (exact for finite machines; with
-                                --abstract: observed transitions only, no reachability claim)
+                                --abstract: observed transitions only, no reachability claim;
+                                states reached by accepted commands are explored N rounds,
+                                default 2, at most M states, default 256)
   testgen  --entry NAME [--out fixtures]
                                 fixtures (decimal-string bigints) with expected results
                                 from the Lean reference semantics
@@ -522,10 +524,17 @@ func (a *App) graph(ctx context.Context, args []string) int {
 	fs := a.flags("graph", &c)
 	entry := fs.String("entry", c.cfg.Entry, "registered entry point")
 	abstract := fs.Bool("abstract", false, "abstract graph of observed transitions (data deciders)")
+	depth := fs.Int("depth", 2, "--abstract: rounds of exploring states reached by accepted commands (0-8)")
+	maxStates := fs.Int("max-states", 256, "--abstract: at most this many explored states (1-4096)")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *entry == "" || c.cfgErr != nil {
 		return protocol.ExitInput
 	}
-	r, code := a.call(ctx, c, "graph", map[string]any{"entry": *entry, "abstract": *abstract})
+	// #135: bounded so a graph stays a quick, observational tool
+	if *depth < 0 || *depth > 8 || *maxStates < 1 || *maxStates > 4096 {
+		fmt.Fprintln(a.Stderr, "domainc graph: --depth must be 0-8 and --max-states 1-4096")
+		return protocol.ExitInput
+	}
+	r, code := a.call(ctx, c, "graph", map[string]any{"entry": *entry, "abstract": *abstract, "depth": *depth, "maxStates": *maxStates})
 	if r == nil {
 		return code
 	}
