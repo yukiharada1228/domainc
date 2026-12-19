@@ -33,9 +33,18 @@ def interleave {α : Type} : List α → List α → List α
   | xs, [] => xs
   | x :: xs, y :: ys => x :: y :: interleave xs ys
 
+/-- The Cartesian product ordered by diagonals: `(xᵢ, y₍ᵢ₊ₖ₎ mod m)` for
+k = 0, 1, … (#129). Same pairs as the lexicographic product, but evenly
+spaced picks from it vary the relation between the components (e.g. both
+`start < stop` and `start > stop`) instead of only the first one. -/
+def diagonals {α β : Type} (xs : List α) (ys : List β) : List (α × β) :=
+  let m := ys.length
+  (List.range m).flatMap fun k =>
+    (xs.zipIdx).filterMap fun (x, i) => (ys[(i + k) % m]?).map (x, ·)
+
 /-- Cartesian combination, sampled evenly down to `cap` elements. -/
 def pairs {α β : Type} (cap : Nat) (xs : List α) (ys : List β) : List (α × β) :=
-  spread cap (xs.flatMap fun x => ys.map fun y => (x, y))
+  spread cap (diagonals xs ys)
 
 /-- Boundary samples of a type as JSON values (`cap` bounds the size). -/
 partial def samples (cap : Nat) : Ty → List Json
