@@ -1,0 +1,4 @@
+.domainc/
+app/generated/
+app/dist/
+fixtures/

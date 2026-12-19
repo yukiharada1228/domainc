@@ -71,7 +71,7 @@ theorem replay_safe {h : List Event} (hv : decider.Valid h) : Inv (replay h) := 
 ## 3. 登録する
 
 ### プロジェクト側で登録する（推奨。#83、ADR-0033）
-自分のリポジトリの `domainc.toml` に書きます。コンパイラ側のファイルは編集しません。
+自分のリポジトリの `domainc.toml` に書きます。コンパイラ側のファイルは編集しません。動く例は `examples/booking/`（会議室予約。利用者のリポジトリを想定）です。
 
 ```toml
 schema_version = 1

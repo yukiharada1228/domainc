@@ -1,0 +1,6 @@
+{
+  "name": "domainc-booking-app-example",
+  "private": true,
+  "type": "module",
+  "description": "Example application using domainc-generated code from a project-side domain. No dependencies."
+}

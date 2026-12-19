@@ -1,0 +1,19 @@
+# A user project with a project-side domain (#83, ADR-0033). Nothing in the
+# compiler is edited: the domain is registered here. Point domainc at a built
+# compiler with --compiler-dir or DOMAINC_COMPILER_DIR.
+schema_version = 1
+
+# This repository's Lean files are compiled and run by domainc.
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Booking"
+module = "Booking"
+source = "spec/Booking.lean"
+data_decider = true
+safety = ["Booking.step_preserves", "Booking.replay_safe", "Booking.no_overlap", "Booking.ids_unique", "Booking.within_limit", "Booking.ranges_valid", "Booking.replay_isValid", "Booking.replay_eq"]
+ir_decls = ["Booking.initial", "Booking.decide", "Booking.evolve", "Booking.replay"]
+abstraction = ["Booking.absState", "Booking.decide", "Booking.evolve"]
+abstract_domain = "Booking.isValid"
+event_schemas = ["Booking.Event"]
