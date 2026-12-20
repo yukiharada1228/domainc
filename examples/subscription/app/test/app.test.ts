@@ -84,10 +84,18 @@ for (const { name, svc } of backends) {
 // Pseudo-random walks: both backends agree on every decision, and the
 // proved money invariant holds on every reachable state.
 test("random walks: backends agree; refunds never exceed charges", () => {
+  // #149: mulberry32 (32-bit integer arithmetic; the former float LCG lost
+  // precision and got stuck at 0, so every walk repeated one command)
   let seed = 12345;
-  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+  const rnd = (k: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % k;
+  };
   const kinds: D.CommandKind[] = ["startTrial", "activate", "paymentFailed", "paymentSucceeded", "expireGrace", "changePlan", "cancel"];
   const plans: D.Plan[] = ["basic", "pro"];
+  const accepted = new Map<string, number>();
   for (let run = 0; run < 200; run++) {
     const sd = new SubscriptionService(D, new EventStore<D.Event>());
     const sv = new SubscriptionService(V, new EventStore<V.Event>());
@@ -98,11 +106,14 @@ test("random walks: backends agree; refunds never exceed charges", () => {
       const a = sd.handle("x", c);
       const b = sv.handle("x", c);
       eq(a, b as unknown as typeof a, `run ${run} step ${i}`);
+      if (a.ok) accepted.set(c.kind, (accepted.get(c.kind) ?? 0) + 1);
       const st = sd.state("x");
       ok(st.refunded + st.lastCharge <= st.charged, `invariant violated at run ${run} step ${i}`);
       ok(!(st.status === "trial" || st.status === "none") || st.charged === 0n, "charged before activation");
     }
   }
+  // #149: the walks really vary: every command kind is accepted many times
+  for (const k of kinds) ok((accepted.get(k) ?? 0) >= 20, `${k} accepted ${accepted.get(k) ?? 0} times`);
 });
 
 test("initial state is exported", () => {
