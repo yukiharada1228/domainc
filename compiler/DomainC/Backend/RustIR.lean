@@ -399,8 +399,12 @@ def emitFacade (defs : List Def) : M (List String) := do
       if okName n && (names.filter (· == n)).length == 1 && n != short then n else s!"a{i}"
     let wireArg ← if cs.isEmpty then pure "()" else buildTuple al d.param cs ids
     let res ← fromW al d.result "&r"
-    let ps := ", ".intercalate ((ids.zip pts).map fun (x, t) => s!"{x}: &{t}")
-    out := out ++ [s!"/// `{d.id}` with named types (façade over `{fn}`; not verified, ADR-0030).\npub fn {short}({ps}) -> {r} \{\n    let r = {fn}({wireArg});\n    {res}\n}"]
+    -- #164: list parameters are taken as slices
+    let isList := fun (t : Ty) => match t with | .list _ => true | _ => false
+    let ps := ", ".intercalate (((ids.zip pts).zip cs).map fun ((x, t), c) =>
+      if isList c then s!"{x}: &[{(t.drop 4).dropRight 1}]" else s!"{x}: &{t}")
+    let owned := String.join ((ids.zip cs).filterMap fun (x, c) => if isList c then some s!"    let {x} = &{x}.to_vec();\n" else none)
+    out := out ++ [s!"/// `{d.id}` with named types (façade over `{fn}`; not verified, ADR-0030).\npub fn {short}({ps}) -> {r} \{\n{owned}    let r = {fn}({wireArg});\n    {res}\n}"]
     let ip ← codecIdx d.param
     let ir ← codecIdx d.result
     let args ← (cs.zip (List.range cs.length)).mapM fun (c, j) => do pure s!"&{← fromW al c (compRef "a" cs.length j)}"

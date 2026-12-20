@@ -189,7 +189,7 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 ```
 
 - レコードは struct（フィールド名は Lean のまま）、Lean の enum と variant は Rust の enum です。
-- Nat / Int は、生成コードに同梱した `BigInt` です（外部依存なし）。
+- Nat / Int は、生成コードに同梱した `BigInt` です（外部依存なし）。`BigInt::from(5)`、`{}` での表示、`<` / `==` などの比較が使えます（#164）。リストの引数はスライス（`&[Event]`）で受け取ります。
 
 ## よくあるつまずき
 
