@@ -9,6 +9,7 @@ import Tests.Fixtures.Options
 import Tests.Fixtures.ListOps
 import Tests.Fixtures.Helpers
 import Tests.Fixtures.SingleField
+import Tests.Fixtures.EnumWildcard
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -220,6 +221,35 @@ def check_singleField : IO Bool := do
   IO.println s!"{if okMS then "FAIL" else "PASS"} wrong single-field lowering is rejected"
   return okS && !okMS
 
+/-- Swap the branches of the first `if` on an enum comparison (#146 mutation). -/
+partial def swapEnumIte : IR.UExpr → Option IR.UExpr
+  | .ite c@(.enumEq _ _) t f => some (.ite c f t)
+  | .ite c t f => (swapEnumIte c).map (.ite · t f) <|> (swapEnumIte t).map (.ite c · f) <|> (swapEnumIte f).map (.ite c t ·)
+  | .let_ e b => (swapEnumIte e).map (.let_ · b) <|> (swapEnumIte b).map (.let_ e ·)
+  | .caseOption o n sm => (swapEnumIte o).map (.caseOption · n sm) <|> (swapEnumIte n).map (.caseOption o · sm) <|> (swapEnumIte sm).map (.caseOption o n ·)
+  | .wrap t x => (swapEnumIte x).map (.wrap t ·)
+  | _ => none
+
+def check_enumWildcard : IO Bool := do
+  -- #146: wildcard match on an enum field of a record found by a lookup
+  let envW ← Verification.loadEnv #[`Tests.Fixtures.EnumWildcard, `DomainC]
+  let nsW := [``EnumWildcardFix.find, ``EnumWildcardFix.pick]
+  let (resW, _, _) ← (Frontend.lowerDeclsWithSigs nsW).toIO ctx { env := envW }
+  let (defsW, sigsW) ← match resW with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"EnumWildcard lowering failed: {d.render}"; return false
+  let (okW, msgsW) ← Verified.validateLowering `Tests.Fixtures.EnumWildcard defsW sigsW
+  IO.println s!"{if okW then "PASS" else "FAIL"} enum wildcard match on a looked-up record validates {msgsW.take 2}"
+  -- mutation: the matching branch and the wildcard branch swapped
+  let mutU := defsW.map fun d =>
+    if d.id == "EnumWildcardFix.pick" then { d.erase with body := (swapEnumIte d.erase.body).getD d.erase.body } else d.erase
+  unless (mutU.zip (defsW.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "EnumWildcardFix.pick" && !(a.body == b.body)) do
+    IO.eprintln s!"enum-wildcard mutation did not apply: {(defsW.find? (·.id == "EnumWildcardFix.pick")).map (fun d => repr d.erase.body)}"; return false
+  let .ok mutW := IR.checkModule mutU | IO.eprintln "enum-wildcard mutation does not type-check"; return false
+  let (okMW, _) ← Verified.validateLowering `Tests.Fixtures.EnumWildcard mutW sigsW
+  IO.println s!"{if okMW then "FAIL" else "PASS"} swapped enum-wildcard branches are rejected"
+  return okW && !okMW
+
 /-- Every check: genuine lowering validates and every mutation is rejected.
 #130: `scripts/check.sh` runs each in its own process (memory is not
 reclaimed between environments within one process). -/
@@ -233,7 +263,8 @@ def checks : List (String × IO Bool) := [
   ("options", check_options),
   ("listOps", check_listOps),
   ("helpers", check_helpers),
-  ("singleField", check_singleField)
+  ("singleField", check_singleField),
+  ("enumWildcard", check_enumWildcard)
 ]
 
 def main (args : List String) : IO UInt32 := do

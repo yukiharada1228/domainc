@@ -111,7 +111,10 @@ def instanceSrc (k : Nat) : Ty → String
     let lemmas := (List.range cs.length).zip cs |>.map fun (i, c) =>
       s!"@[simp] theorem inst_{k}_c{i} : (DomainC.Verified.ToIR.conv @{n}.{c} : DomainC.IR.Ty.denote {tySrc t}) = ⟨{i}, by decide⟩ := rfl\n" ++
       s!"@[simp] theorem inst_{k}_eq{i} (x : @{n}) : ((DomainC.Verified.ToIR.conv x : DomainC.IR.Ty.denote {tySrc t}) = ⟨{i}, by decide⟩) ↔ x = @{n}.{c} := by\n  cases x <;> decide\n" ++
-      s!"@[simp] theorem inst_{k}_eqn{i} (x : @{n}) : ((DomainC.Verified.ToIR.conv x : Fin {cs.length}) = ({i} : Fin {cs.length})) ↔ x = @{n}.{c} := by\n  cases x <;> decide"
+      s!"@[simp] theorem inst_{k}_eqn{i} (x : @{n}) : ((DomainC.Verified.ToIR.conv x : Fin {cs.length}) = ({i} : Fin {cs.length})) ↔ x = @{n}.{c} := by\n  cases x <;> decide\n" ++
+      -- #146: the same by value, for literals whose `Fin` bound is not in
+      -- normal form (`Fin (2 + 2)`), reached via `Fin.ext_iff`
+      s!"@[simp] theorem inst_{k}_val{i} (x : @{n}) : ((DomainC.Verified.ToIR.conv x : Fin {cs.length}).val = {i}) ↔ x = @{n}.{c} := by\n  cases x <;> decide"
     s!"instance inst_{k} : DomainC.Verified.ToIR @{n} {tySrc t} where\n  conv\n" ++ "\n".intercalate arms ++ "\n" ++ "\n".intercalate lemmas
   | t@(.named n cs inner) =>
     if t.isVariant then
@@ -315,8 +318,10 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     let desugarS := ", ".intercalate (["foldl_cons_map", "foldl_cons_filter", "foldl_or_any", "foldl_and_all", "foldl_find_rev",
       "foldl_cons_filter_prop", "foldl_cons_filter_not", "foldl_find_rev_prop", "foldr_find", "foldr_find_prop", "foldl_cons_filter_map_prop", "foldl_cons_filter_map_not"].flatMap fun l => [s!"DomainC.Verified.{l}", s!"DomainC.Verified.{l}_ir"]) ++
       ", List.map_reverse, List.reverse_reverse, List.map_map, List.filter_map, List.any_map, List.all_map, List.find?_map, Function.comp_def, Option.or_none, DomainC.Verified.conv_option_map"
-    let part4 := foldStep ++ s!"  all_goals try dsimp only [{simpS}]\n  all_goals try simp only [{desugarS}]\n  all_goals try simp [{desugarS}{hcList}]\n  all_goals try ((intros; (repeat' split) <;> simp_all <;> try omega); done)\n  all_goals first | done | ((repeat' split) <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | (split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | skip\n  all_goals try ((repeat' split) <;> (try subst_vars) <;> simp_all <;> try omega)\n  all_goals ((repeat' (first | (split at *) | done)) <;> (try subst_vars) <;> (try dsimp only [DomainC.IR.Ty.denote] at *) <;> (try omega) <;> (try simp_all) <;> (try omega))\n  all_goals try ((intros; split <;> simp_all); done)\n\n"
-    -- (last line: a value split out of an `Option` is substituted, and its
+    let part4 := foldStep ++ s!"  all_goals try dsimp only [{simpS}]\n  all_goals try simp only [{desugarS}]\n  all_goals try simp [{desugarS}{hcList}]\n  all_goals try ((intros; (repeat' split) <;> simp_all <;> try omega); done)\n  all_goals first | done | ((repeat' split) <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | (split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | skip\n  all_goals try ((repeat' split) <;> (try subst_vars) <;> simp_all <;> try omega)\n  all_goals ((repeat' (first | (split at *) | done)) <;> (try subst_vars) <;> (try dsimp only [DomainC.IR.Ty.denote] at *) <;> (try omega) <;> (try simp_all) <;> (try omega))\n  all_goals try ((intros; split <;> simp_all); done)\n  all_goals (try simp only [Fin.ext_iff] at *) <;> (try simp_all)\n\n"
+    -- (#146, last line: an enum compared with a literal whose `Fin` bound is
+    -- unnormalised, e.g. `conv r.st = (1 : Fin (2 + 2))`, is compared by value)
+    -- (previous line: a value split out of an `Option` is substituted, and its
     -- IR-typed projections unfolded, so `omega` sees plain `Nat` facts)
     -- composition with the verified backend: Lean definition ↦ JExpr semantics
     let part5 := s!"theorem e2e_{i} : {quant}DomainC.Verified.evalJ (DomainC.Verified.encEnv {envS}) (DomainC.Verified.compile (ir_{i})) = some (DomainC.Verified.encode _ (DomainC.Verified.ToIR.conv {app})) := by\n"
