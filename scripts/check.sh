@@ -56,4 +56,7 @@ echo "== package + install smoke (relocated install, no repo paths)"
 archive="$(scripts/package.sh | tail -1)"
 scripts/install-smoke.sh "$archive" | tail -1
 
+echo "== user project from the package (examples/approval)"
+scripts/user-smoke.sh "$archive" | tail -1
+
 echo "ALL CHECKS PASSED"

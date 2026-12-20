@@ -1,0 +1,6 @@
+{
+  "name": "domainc-approval-app-example",
+  "private": true,
+  "type": "module",
+  "description": "Expense approval workflow using domainc-generated code, written as a user project against an unpacked package. No dependencies."
+}
