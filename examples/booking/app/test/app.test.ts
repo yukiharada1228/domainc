@@ -84,8 +84,16 @@ eq(roomsBooked(V.replay([])), 0, "both backends share types");
 // Random walks: the proved invariants hold on every reachable state, and both
 // backends compute the same decisions and states.
 test("random walks: no overlap, unique ids, limit, valid ranges, backend agreement", () => {
+  // #149: mulberry32 (32-bit integer arithmetic; the former float LCG lost
+  // precision and got stuck at 0, so every walk repeated one command)
   let seed = 20261219;
-  const rnd = (k: number) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % k; };
+  const rnd = (k: number) => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % k;
+  };
+  const accepted = new Map<string, number>();
   for (let walk = 0; walk < 200; walk++) {
     let hist: D.Event[] = [];
     for (let step = 0; step < 40; step++) {
@@ -95,7 +103,7 @@ test("random walks: no overlap, unique ids, limit, valid ranges, backend agreeme
       eq(sd, sv, "states agree");
       const rd = D.decide(sd, c), rv = V.decide(sv, c);
       eq(rd, rv, "decisions agree");
-      if (rd._tag === "Ok") hist = [...hist, ...rd.value];
+      if (rd._tag === "Ok") { hist = [...hist, ...rd.value]; accepted.set(c.kind, (accepted.get(c.kind) ?? 0) + 1); }
       const xs = D.replay(hist).slots;
       for (let i = 0; i < xs.length; i++) {
         const a = xs[i]!;
@@ -109,6 +117,8 @@ test("random walks: no overlap, unique ids, limit, valid ranges, backend agreeme
       for (const u of [0, 1, 2]) ok(xs.filter((x) => x.user === n(u)).length <= 3, `limit for user ${u}`);
     }
   }
+  // #149: the walks really vary: every command kind is accepted many times
+  for (const k of ["book", "cancel", "reschedule"]) ok((accepted.get(k) ?? 0) >= 20, `${k} accepted ${accepted.get(k) ?? 0} times`);
 });
 
 console.log(JSON.stringify({ passed, failures }));
