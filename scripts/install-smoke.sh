@@ -32,4 +32,15 @@ printf '{"extends": "%s/tests/ts/tsconfig.json", "compilerOptions": {"outDir": "
 out="$(node "$root/tests/differential/fixture_runner.mjs" js/account.js fixtures/account.fixtures.json)"
 echo "$out" | grep -q '"failures":\[\]' || { echo "fixtures failed: $out"; exit 1; }
 grep -q '"model": "verified"' generated/domainc-manifest.json
+# #150: relative links in the packaged README resolve inside the package
+grep -oE '\]\([^)]+\)' "$inst/README.md" | sed 's/^](//; s/)$//; s/#.*//' | grep -v '://' | grep -v '^$' | sort -u | while read -r f; do
+  [ -e "$inst/$f" ] || { echo "README link missing from the package: $f"; exit 1; }
+done
+# #150: "start from an installed package": a project-side domain in a fresh
+# directory, from the packaged example only (no repository paths)
+mkdir "$tmp/userproj" && cd "$tmp/userproj"
+cp -R "$inst/examples/booking/spec" "$inst/examples/booking/domainc.toml" .
+PATH="$tmp/path:$PATH" domainc verify --entry Booking >/dev/null
+PATH="$tmp/path:$PATH" domainc generate --entry Booking --backend verified --out gen >/dev/null
+grep -q '"ir": "verified"' gen/domainc-manifest.json || { echo "project-side domain from the package: ir not verified"; cat gen/domainc-manifest.json; exit 1; }
 echo "INSTALL SMOKE OK ($(basename "$archive"))"

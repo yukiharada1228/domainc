@@ -28,7 +28,8 @@ git ls-files -co --exclude-standard -- examples | while read -r f; do mkdir -p "
 cp LICENSE README.md SECURITY.md "$stage/"
 # third-party notices of the Lean toolchain (GMP, libuv, mimalloc, LLVM, ...)
 cp "$(cd compiler && lean --print-prefix)/LICENSES" "$stage/THIRD_PARTY_LICENSES"
-mkdir -p "$stage/docs" && cp -R docs/security docs/spec "$stage/docs/"
+# #150: every tracked document (README links into guide, proof recipe, ADRs)
+git ls-files -co --exclude-standard -- docs | while read -r f; do mkdir -p "$stage/$(dirname "$f")"; cp "$f" "$stage/$f"; done
 
 # SBOM (CycloneDX 1.5, no timestamps)
 gover="$(go env GOVERSION)"
