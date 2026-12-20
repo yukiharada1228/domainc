@@ -1,0 +1,30 @@
+# The fourth dogfooding domain, written as a user project against an unpacked
+# domainc package. Started with `domainc init`; no compiler path is written: domainc
+# finds the compiler beside its executable (ADR-0039).
+schema_version = 1
+
+[project]
+root = "."
+entry = "Approval"
+
+[compiler]
+verification = "strict"
+
+[output]
+target = "typescript"
+dir = "generated"
+
+# This repository's Lean files are compiled and run by domainc (ADR-0033).
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Approval"
+module = "Approval"
+source = "spec/Approval.lean"
+data_decider = true
+safety = ["Approval.step_preserves", "Approval.replay_safe", "Approval.no_double_approval", "Approval.no_self_approval", "Approval.finalized_has_quorum", "Approval.ids_unique", "Approval.finalize_requires_quorum", "Approval.sendBack_voids", "Approval.finalized_frozen", "Approval.replay_eq", "Approval.replay_isValid"]
+ir_decls = ["Approval.initial", "Approval.decide", "Approval.evolve", "Approval.replay"]
+abstraction = ["Approval.absState", "Approval.decide", "Approval.evolve"]
+abstract_domain = "Approval.isValid"
+event_schemas = ["Approval.Event"]
