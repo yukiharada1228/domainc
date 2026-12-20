@@ -213,7 +213,7 @@ def rsKeywords : List String :=
    "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self",
    "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract",
    "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try",
-   "union", "a", "r", "j", "v", "x", "e"]
+   "union"]
 
 def isRsIdent (n : String) : Bool :=
   match n.toList with
@@ -389,8 +389,10 @@ def emitFacade (defs : List Def) : M (List String) := do
     let some cs := comps | continue
     let some r := apiRs al d.result | continue
     let some pts := cs.mapM (apiRs al) | continue
-    if !okName short || preludeFns.contains short || short.startsWith "f_" || short.startsWith "dec" || short.startsWith "enc" ||
-        short.startsWith "to_w" || short.startsWith "from_w" || (shorts.filter (· == short)).length > 1 then
+    -- generated helpers are f_*, dec<N>, enc<N>, to_w<N>, from_w<N>
+    let helper := short.startsWith "f_" || ["dec", "enc", "to_w", "from_w"].any fun p =>
+      short.startsWith p && (short.drop p.length).length > 0 && (short.drop p.length).all Char.isDigit
+    if !okName short || preludeFns.contains short || helper || (shorts.filter (· == short)).length > 1 then
       out := out ++ [s!"// API: no short name for {d.id}; use {fn}."]
       continue
     let ids := (names.zip (List.range names.length)).map fun (n, i) =>

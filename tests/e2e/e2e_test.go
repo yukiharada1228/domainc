@@ -1594,6 +1594,11 @@ func TestRustIRBackend(t *testing.T) {
 		if en.entry == "Domain.Inventory" {
 			src := filepath.Join(ws, "gen", en.stem+".rs")
 			b, _ := os.ReadFile(src)
+			for _, f := range []string{"pub fn decide(", "pub fn evolve(", "pub fn replay("} {
+				if !bytes.Contains(b, []byte(f)) {
+					t.Errorf("façade lacks %q", f)
+				}
+			}
 			re := regexp.MustCompile(`(\w+: )(\(&\(\*v\)\.0\)\.clone\(\))(, \w+: )(\(&\(\*v\)\.1\.0\)\.clone\(\))`)
 			mut := re.ReplaceAll(b, []byte("${1}${4}${3}${2}"))
 			if bytes.Equal(mut, b) {
