@@ -41,6 +41,26 @@ rm -rf demo && mkdir demo && cd demo
 `--compiler-dir` は不要です。CLI は、実行ファイルの実体から見た `../compiler` を探します（ADR-0039）。この探し方は、リポジトリ内の `bin/domainc` でも、`scripts/package.sh` のパッケージを展開した場所でも同じです。`PATH` 上のシンボリックリンクから起動しても見つかります。
 `demo/generated/account.ts` は依存のない純粋関数の TypeScript、`domainc-manifest.json` は証明義務ごとの状態と検証ステータス（`model` 以外は `not_verified`）、`demo/fixtures/` は Lean の参照意味論から作った fixture です。`--backend verified` で生成した `generated-bank` は、lowering の翻訳検証と `compile_correct` が通ると `ir=verified backend=verified` になります（`emission` は常に `not_verified`）。
 
+## インストールしたパッケージで始める
+`scripts/package.sh` が作るパッケージ（`domainc-<version>-<os>-<arch>.tar.gz`）を展開した場合の手順です。Go は不要です。Lean の固定バージョン（`compiler/lean-toolchain`）を elan で入れておきます。
+
+```sh
+tar -xzf domainc-0.1.0-darwin-arm64.tar.gz -C ~/opt
+ln -s ~/opt/domainc-0.1.0-darwin-arm64/bin/domainc ~/bin/domainc   # PATH 上のどこでもよい
+mkdir my-domain && cd my-domain
+domainc init            # domainc.toml を作る。コンパイラの場所は書かなくてよい（ADR-0039）
+domainc doctor          # どの worker を使うかを表示する
+```
+
+続けて、自分のドメインを Lean で書き（`spec/MyDomain.lean`）、`domainc.toml` に `[trust] run_project_lean = true` と `[[domain]]` を書きます。手順は [docs/guide.md](docs/guide.md)、動く例はパッケージの中の `examples/booking/`（`spec/` と `domainc.toml`）にあります。
+
+```sh
+domainc verify   --entry MyDomain
+domainc generate --entry MyDomain --out generated
+domainc generate --entry MyDomain --backend verified --out generated-verified
+domainc testgen  --entry MyDomain
+```
+
 生成 TS は、アプリからそのまま呼べる API も公開します（ADR-0032）。
 
 ```ts
