@@ -144,6 +144,21 @@ if (r._tag === "Ok") store.append(id, version, r.value);   // 永続化と並行
 - JSON の境界には `decode_…` / `encode_…`（ワイヤ形式）を使います。
 - アプリの例: `examples/subscription/app/`（イベントストア、アプリケーションサービス、両 backend でのテスト）。
 
+### Go から使う（#155、ADR-0040）
+`--target go` の出力には、TS と同じく名前付きの型と位置引数の façade があります。
+
+```go
+import "example.com/app/approval" // 生成した approval.go を置いたパッケージ
+
+s := approval.Replay(history)                                    // State
+r := approval.Decide(s, approval.CommandApprove{Id: big.NewInt(1), Approver: big.NewInt(20)})
+if r.Ok { /* r.V は []approval.Event。approval.EventApproved などで type switch */ } else { /* r.Err は approval.Error（"selfApproval" など） */ }
+```
+
+- レコードは struct（フィールド名の先頭は大文字）、enum は `string` の型と定数（`approval.StatusPending`）、variant は interface とコンストラクタごとの struct です。
+- Nat / Int は `*big.Int` です。外部依存はありません（標準ライブラリだけ）。
+- façade は変換だけで意味を持たず、検証の対象外です（`emission` と同じく not_verified）。domainc の CI では、testgen の fixture の全ケースを façade 経由でも照合しています。
+
 ## よくあるつまずき
 
 | 症状 | 対処 |

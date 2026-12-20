@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -1409,7 +1410,7 @@ func main() {
 			panic(err)
 		}
 	}
-	fails, rejected := 0, 0
+	fails, rejected, api := 0, 0, 0
 	for _, c := range f.Cases {
 		var arg any
 		json.Unmarshal(c.Arg, &arg)
@@ -1442,8 +1443,20 @@ func main() {
 			fails++
 			fmt.Fprintln(os.Stderr, "mismatch", c.Fn, string(c.Arg), string(gb), string(c.Expected))
 		}
+		// #155: the same case through the façade (named types)
+		if fa, ok := m.API[c.Fn]; ok {
+			api++
+			ga, err := fa(arg)
+			ab, _ := json.Marshal(ga)
+			var a any
+			json.Unmarshal(ab, &a)
+			if err != nil || !reflect.DeepEqual(a, want) {
+				fails++
+				fmt.Fprintln(os.Stderr, "facade mismatch", c.Fn, string(c.Arg), string(ab), err)
+			}
+		}
 	}
-	fmt.Printf("{\"total\":%%d,\"failures\":%%d,\"rejected\":%%d}\n", len(f.Cases), fails, rejected)
+	fmt.Printf("{\"total\":%%d,\"failures\":%%d,\"rejected\":%%d,\"api\":%%d}\n", len(f.Cases), fails, rejected, api)
 }
 `
 
@@ -1475,8 +1488,26 @@ func TestGoIRBackend(t *testing.T) {
 		os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module h\n\ngo 1.26\n"), 0o644)
 		os.WriteFile(filepath.Join(ws, "main.go"), []byte(fmt.Sprintf(goFixtureHarness, en.stem)), 0o644)
 		out := string(run(t, ws, "go", "run", ".", filepath.Join(ws, "fixtures", en.stem+".fixtures.json")))
-		if !strings.Contains(out, `"failures":0`) || strings.Contains(out, `"total":0`) {
-			t.Errorf("%s: %s", en.entry, out)
+		if !strings.Contains(out, `"failures":0`) || strings.Contains(out, `"total":0`) || strings.Contains(out, `"api":0}`) {
+			t.Errorf("%s (every entry also runs through the façade, #155): %s", en.entry, out)
+		}
+		// #155: a conversion error in the façade is caught by the fixtures:
+		// swap the first two fields of the first record converted from the wire
+		if en.entry == "Domain.Inventory" {
+			src := filepath.Join(ws, en.stem, en.stem+".go")
+			b, _ := os.ReadFile(src)
+			re := regexp.MustCompile(`(return [A-Z]\w*\{(\w+): )(v\.Fst)(, (\w+): )(v\.Snd\.Fst)`)
+			mut := re.ReplaceAll(b, []byte("${1}${6}${4}${3}"))
+			if bytes.Equal(mut, b) {
+				t.Fatalf("façade mutation did not apply")
+			}
+			os.WriteFile(src, mut, 0o644)
+			cmd := exec.Command("go", "run", ".", filepath.Join(ws, "fixtures", en.stem+".fixtures.json"))
+			cmd.Dir = ws
+			mo, _ := cmd.CombinedOutput()
+			if !strings.Contains(string(mo), "facade mismatch") || strings.Contains(string(mo), `"failures":0`) {
+				t.Errorf("swapped façade fields were not detected: %s", mo)
+			}
 		}
 	}
 	// coverage of every IR construct (+ malformed-input rejection)
