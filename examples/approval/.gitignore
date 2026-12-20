@@ -2,3 +2,6 @@
 app/generated/
 app/dist/
 fixtures/
+goapp/approval/
+rsapp/gen/
+rsapp/app
