@@ -34,6 +34,15 @@ Go と同じ方針で、生成ファイルの末尾に次を出力する。
 - **名前の衝突**: 名前が Rust の予約語、生成コードの補助関数名、または重複する場合は、façade を出さない。`f_…` の関数は常に残る。
 - **検証の範囲**: Go と同じ。e2e で、fixture の全ケースを `call_entry` と `call_api` の両方で照合する。変換で最初の 2 つのフィールドを入れ替えた変異が、照合で失敗することも確かめる。
 
+## 追記: façade の型の JSON（#163）
+façade に名前を付けた型ごとに、fixture と同じワイヤ形式の JSON との変換を生成する（イベントストアへの保存、fixture の読み込み、言語間の比較のため）。
+- Go: `Encode<型名>(v) any` / `Decode<型名>(j any) (型, error)`。`encoding/json` の `json.Marshal` / `json.Unmarshal`（`any` への読み込み）と組み合わせて使う。
+- Rust: `encode_<型名の snake_case>(&v) -> Json` / `decode_<…>(&Json) -> Result<型, String>`。テキストとの変換は `Json::dump` / `Json::parse`。
+- 中身は、既存のワイヤのコーデックと façade の変換を合成するだけ。名前が façade の関数と衝突する場合は出力しない。not_verified。
+- e2e `TestFacadeJSON`（承認ワークフロー）で、次を確かめる。
+  - testgen の decide / evolve / replay の全ケースが、Decode → façade → Encode で期待値と一致する
+  - 不正な JSON（余分なキー、負の Nat、未知のコンストラクタ）は Decode でエラーになる
+
 ## 追記: TS の façade の型の JSON（#165）
 TS の façade（ADR-0032）にも、型ごとの `encode<型名>(v): unknown` / `decode<型名>(j: unknown): Result<型, string>` を生成する。形式は Go / Rust と同じワイヤ形式。
 - façade の型は両 backend で同じ（#115）なので、façade の型の記述子で動く小さな実行時の関数（`jsonEnc` / `jsonDec`）を、両 backend に共通で出力する。
