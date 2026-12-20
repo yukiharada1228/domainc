@@ -7,10 +7,9 @@
 - `src/service.ts`: 履歴を `replay` して `decide` を呼び、イベントを追記するアプリケーションサービス
 - `test/app.test.ts`: シナリオ、両 backend の一致、ランダム操作（200 本 × 40 ステップ）での不変条件
 
-実行方法（`examples/booking` で。`DOMAINC_COMPILER_DIR` はビルド済みのコンパイラのディレクトリ）:
+実行方法（`examples/booking` で）。`domainc` は、展開したパッケージ、またはリポジトリの `bin/domainc` です。どちらも、隣の `compiler/` を自動で見つけます（ADR-0039）。
 
 ```sh
-export DOMAINC_COMPILER_DIR=/path/to/domainc/compiler
 domainc verify   --entry Booking
 domainc generate --entry Booking --out app/generated/default
 domainc generate --entry Booking --backend verified --out app/generated/verified

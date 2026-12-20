@@ -9,6 +9,9 @@ Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の T
 - `cmd/domainc`, `internal/` — Go CLI（worker の起動・プロトコル検査・成果物の公開のみ）
 - `examples/order/` — Order ドメイン
 - `examples/subscription/` — サブスクリプション課金（データ付き Decider、イベントは variant、日割り返金、不変条件「返金総額 ≤ 課金総額」の証明、抽象化）と、生成コードを外部依存なしで使う利用側アプリ（`app/`）
+- `examples/inventory/` — 在庫引当（コレクションを持つ集約）
+- `examples/booking/` — 会議室予約（プロジェクト側でのドメイン登録。ADR-0033）
+- `examples/approval/` — 承認ワークフロー（パッケージを展開した domainc だけで書いた利用者のプロジェクト）
 - `protocol/v1.schema.json` — worker プロトコル（正本）
 
 Go バイナリだけでは動作しません。ビルド済みの Lean worker が必要です。

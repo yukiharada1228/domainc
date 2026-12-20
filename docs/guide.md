@@ -65,7 +65,16 @@ theorem replay_safe {h : List Event} (hv : decider.Valid h) : Inv (replay h) := 
   exact decider.replay_safe Inv (by simp [Inv, decider, initial]) step_preserves hv
 ```
 
+- `replay_eq` は自分で定義します。`replay` と `decider.replay` が定義上等しいことを示す 1 行です。
+
+  ```lean
+  theorem replay_eq (h : List Event) : replay h = decider.replay h := rfl
+  ```
 - 乗算や除算を含む不等式は、先に補題にします（例: `prorate_le`）。
+- 証明で使えるのは、Lean の標準ライブラリ（`List.Nodup`、`List.Pairwise`、`List.mem_map` など）だけです。Mathlib はありません。たとえば `List.inj_on_of_nodup_map` はないので、`examples/approval` の `eq_of_id` のように帰納法で書きます。
+- レコードのリストを ID で更新する集約では、次の 2 つの補題を用意すると、コマンドごとの証明が短くなります（`examples/approval/spec/Approval.lean`）。
+  - 更新の補題（`inv_upd`）: ID を変えず、更新後の要素が条件を満たすなら、不変条件が保たれる
+  - ID の一意性の補題（`eq_found`）: 検索で見つけた要素が、その ID を持つ唯一の要素である
 - `sorry`、`admit`、`native_decide`、独自の `axiom` は、公理監査で拒否されます。
 
 ## 3. 登録する
@@ -94,6 +103,8 @@ event_schemas = ["Booking.Event"]
 - `[trust] run_project_lean = true` がないと、`E_PROJECT_LEAN_NOT_TRUSTED` で拒否されます。Lean のマクロや `#eval` はコンパイル時に任意のコードを実行できるので、信頼できるリポジトリでだけ許可してください。
 - domainc は、実行のたびに `.domainc/build` を作り直し、ソースをコンパイルします（`.gitignore` に `.domainc/` を加えてください）。
 - 項目の意味は、下の Registry のエントリと同じです。検証ゲートも同じものが適用されます。
+- `abstraction = [抽象化, decide, evolve]`: 具体的な状態を、有限の抽象状態に写す関数です（`graph --abstract` 用。任意）。
+- `abstract_domain`: 標本の状態を絞る `State → Bool` の関数です（任意）。不変条件を満たさない標本の状態から出る辺を、図から除きます。`replay` の結果で `true` になることを証明して（例: `replay_isValid`）`safety` に入れておくと、正当な状態を取りこぼさないことも保証されます。
 
 ### コンパイラ側で登録する（組み込みのドメイン）
 - `compiler/lakefile.toml` に `[[lean_lib]]`（`srcDir = "../examples/<name>"`）を追加します。
@@ -116,6 +127,12 @@ domainc generate --entry Domain.Subscription --target rust --out rgen
 domainc testgen  --entry Domain.Subscription            # Lean の参照意味論から fixture を作る
 domainc graph    --entry Domain.Subscription --abstract # 観測した遷移の図（到達可能性は主張しない）
 ```
+
+Go と Rust の出力について:
+- Go（`--target go`）は、`package <ドメイン名の小文字>` の 1 ファイルです。自分のモジュールの中のディレクトリに置けば、そのまま import できます。
+- Rust（`--target rust`）は、1 つのモジュールのファイルです。`#[path = "gen/approval.rs"] mod approval;` として取り込むか、`rustc --crate-type lib` でライブラリにします。
+- どちらも外部依存はありません（標準ライブラリだけ）。
+- Go / Rust の出力は証明の対象外です（`backend` / `emission` は `not_verified`）。`domainc testgen` の fixture（Lean の参照意味論での期待値）と照合して確かめます。Go の `Entries`、Rust の `call_entry` は、fixture と同じ JSON 形式で関数を呼べます。domainc の CI では、TS / Go / Rust のすべての出力を fixture と照合しています。
 
 `domainc-manifest.json` の `verification` が、何が証明済みかを示します。
 
