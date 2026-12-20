@@ -22,5 +22,14 @@
 - e2e では、Go の出力を使うすべての例について、testgen の fixture の各ケースを `Entries`（ワイヤ）と `API`（façade）の両方で実行し、期待値と照合する。
 - 変換の誤りが照合で検出されることも確かめる: 変換で最初の 2 つのフィールドを入れ替えた変異が、照合で失敗する。
 
-## Rust（#156）
-同じ方針で別に実装し、この ADR に追記する。
+## 決定（Rust。#156）
+Go と同じ方針で、生成ファイルの末尾に次を出力する。
+- **型**:
+  - レコード: `pub struct Request { pub id: BigInt, … }`（フィールド名は Lean のまま）
+  - Lean の enum: `pub enum Status { Pending, … }`
+  - variant: `pub enum Command { Submit { id, applicant, amount }, … }`
+  - どれも `Clone`、`Debug`、`PartialEq` を derive する
+- **関数**: 引数は参照で受け取る（`pub fn decide(s: &State, c: &Command) -> Result<Vec<Event>, Error>`）。
+- **変換と `call_api`**: 変換は `to_w{i}` / `from_w{i}`（参照から所有値へ）。`call_api` は JSON → façade → JSON。
+- **名前の衝突**: 名前が Rust の予約語、生成コードの補助関数名、または重複する場合は、façade を出さない。`f_…` の関数は常に残る。
+- **検証の範囲**: Go と同じ。e2e で、fixture の全ケースを `call_entry` と `call_api` の両方で照合する。変換で最初の 2 つのフィールドを入れ替えた変異が、照合で失敗することも確かめる。

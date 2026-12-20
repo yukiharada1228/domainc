@@ -1530,7 +1530,7 @@ fn main() {
     let text = std::fs::read_to_string(path).unwrap();
     let fx = m::Json::parse(&text).unwrap();
     let cases = match &fx { m::Json::Arr(xs) => xs.clone(), _ => match fx.get("cases") { Some(m::Json::Arr(xs)) => xs.clone(), _ => panic!("bad fixtures") } };
-    let (mut fails, mut rejected) = (0, 0);
+    let (mut fails, mut rejected, mut api) = (0, 0, 0);
     for c in &cases {
         let fname = match c.get("fn") { Some(m::Json::Str(s)) => s.clone(), _ => panic!("fn") };
         let arg = c.get("arg").unwrap();
@@ -1542,8 +1542,16 @@ fn main() {
             (Ok(g), Some(w)) if g.same(&w) => {}
             (g, w) => { fails += 1; eprintln!("mismatch {} {} got {:?} want {:?}", fname, arg.dump(), g.map(|x| x.dump()), w.map(|x| x.dump())); }
         }
+        // #156: the same case through the façade (named types)
+        if let Some(Some(w)) = exp.get("rejected").map(|_| None).or(Some(Some(exp))) {
+            if let Some(ga) = m::call_api(&fname, arg) {
+                api += 1;
+                let w = match w.get("result") { Some(r) if w.exact(&["result"]) => r.clone(), _ => w.clone() };
+                match ga { Ok(g) if g.same(&w) => {}, g => { fails += 1; eprintln!("facade mismatch {} {} got {:?}", fname, arg.dump(), g.map(|x| x.dump())); } }
+            }
+        }
     }
-    println!("{{\"total\":{},\"failures\":{},\"rejected\":{}}}", cases.len(), fails, rejected);
+    println!("{{\"total\":{},\"failures\":{},\"rejected\":{},\"api\":{}}}", cases.len(), fails, rejected, api);
 }
 `
 
@@ -1578,6 +1586,33 @@ func TestRustIRBackend(t *testing.T) {
 			t.Fatalf("testgen %s", en.entry)
 		}
 		check(ws, "gen/"+en.stem+".rs", filepath.Join(ws, "fixtures", en.stem+".fixtures.json"), 0)
+		// #156: every case also ran through the façade
+		if out := string(run(t, ws, "./h", filepath.Join(ws, "fixtures", en.stem+".fixtures.json"))); strings.Contains(out, `"api":0}`) {
+			t.Errorf("%s: no case ran through the façade: %s", en.entry, out)
+		}
+		// #156: a conversion error in the façade is caught by the fixtures
+		if en.entry == "Domain.Inventory" {
+			src := filepath.Join(ws, "gen", en.stem+".rs")
+			b, _ := os.ReadFile(src)
+			for _, f := range []string{"pub fn decide(", "pub fn evolve(", "pub fn replay("} {
+				if !bytes.Contains(b, []byte(f)) {
+					t.Errorf("façade lacks %q", f)
+				}
+			}
+			re := regexp.MustCompile(`(\w+: )(\(&\(\*v\)\.0\)\.clone\(\))(, \w+: )(\(&\(\*v\)\.1\.0\)\.clone\(\))`)
+			mut := re.ReplaceAll(b, []byte("${1}${4}${3}${2}"))
+			if bytes.Equal(mut, b) {
+				t.Fatalf("façade mutation did not apply")
+			}
+			os.WriteFile(src, mut, 0o644)
+			run(t, ws, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
+			cmd := exec.Command("./h", filepath.Join(ws, "fixtures", en.stem+".fixtures.json"))
+			cmd.Dir = ws
+			mo, _ := cmd.CombinedOutput()
+			if !strings.Contains(string(mo), "facade mismatch") || strings.Contains(string(mo), `"failures":0,`) {
+				t.Errorf("swapped façade fields were not detected: %s", mo)
+			}
+		}
 	}
 	ws := t.TempDir()
 	run(t, ws, filepath.Join(root, "compiler", ".lake", "build", "bin", "irts-selftest"), filepath.Join(ws, "gen"))
