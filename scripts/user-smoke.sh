@@ -52,4 +52,22 @@ done
 "$root/tests/ts/node_modules/.bin/tsc" -p app/tsconfig.json
 out="$(node app/dist/test/app.test.js)"
 echo "$out" | grep -q '"failures":\[\]' || { echo "approval app tests: $out"; exit 1; }
-echo "USER SMOKE OK (approval from $(basename "$archive"): $out)"
+# Go app (standard library only) and Rust app (rustc, std only) on the façade
+domainc generate --target go --out goapp/approval >/dev/null
+domainc generate --target rust --out rsapp/gen >/dev/null
+[ -z "$(cd goapp && gofmt -l .)" ] || { echo "goapp: not gofmt-clean"; (cd goapp && gofmt -l .); exit 1; }
+(cd goapp && go vet ./... && go test -count=1 ./... >/dev/null)
+(cd rsapp && rustc --edition 2021 -D warnings -o app main.rs && ./app >/dev/null)
+# the same walks in TS, Go and Rust: identical decisions and final states
+node app/dist/test/trace.js > "$tmp/trace-ts.json"
+(cd goapp && go run ./cmd/trace) > "$tmp/trace-go.json"
+(cd rsapp && ./app trace) > "$tmp/trace-rs.json"
+node -e '
+const fs = require("fs");
+const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
+const [ts, go, rs] = process.argv.slice(1).map((f) => JSON.stringify(canon(JSON.parse(fs.readFileSync(f, "utf8")))));
+const walks = JSON.parse(ts);
+if (walks.length !== 200 || walks.some((w) => w.steps.length !== 40)) { console.error("trace shape"); process.exit(1); }
+if (ts !== go || ts !== rs) { console.error("TS / Go / Rust traces differ:", ts === go ? "" : "go", ts === rs ? "" : "rust"); process.exit(1); }
+' "$tmp/trace-ts.json" "$tmp/trace-go.json" "$tmp/trace-rs.json"
+echo "USER SMOKE OK (approval from $(basename "$archive"): TS $out; Go and Rust apps; TS = Go = Rust on 200 walks)"

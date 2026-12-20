@@ -25,3 +25,21 @@ node app/dist/test/app.test.js
 ```
 
 CI では `scripts/user-smoke.sh` が、ビルドしたパッケージを一時ディレクトリに展開し、このディレクトリのコピーで同じ手順（Go / Rust の生成、testgen、`graph --abstract` を含む）を実行します。リポジトリのパスは使いません（例外は、テスト用に固定した `tsc` だけです）。
+
+## Go と Rust のアプリ（#166）
+同じワークフローを、生成した Go / Rust の façade（ADR-0040）で書いたアプリです。どちらも外部依存はありません（Go は標準ライブラリだけ、Rust は `rustc` と std だけ）。
+
+- `../goapp/`: `store.go`（イベントストア）、`service.go`（replay → Decide → 追記）
+  - テスト: シナリオ、ランダムウォーク、fixture との照合（`DecodeState` / `DecodeCommand` → `Decide` → `EncodeEvent`）
+  - `cmd/trace`: 3 言語の比較用の出力
+- `../rsapp/`: `store.rs`、`main.rs`（テスト。`./app trace` で比較用の出力）
+
+```sh
+domainc generate --target go   --out goapp/approval
+domainc generate --target rust --out rsapp/gen
+domainc testgen --out fixtures
+(cd goapp && go test ./...)
+(cd rsapp && rustc --edition 2021 -D warnings -o app main.rs && ./app)
+```
+
+`app/test/trace.ts`、`goapp/cmd/trace`、`rsapp`（`trace`）は、同じ乱数（mulberry32）と同じコマンドの形で 200 本 × 40 ステップを実行します。各ステップの判定と最終状態をワイヤ形式の JSON で出力するので、user smoke で 3 つが一致することを確かめます。
