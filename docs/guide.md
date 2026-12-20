@@ -158,7 +158,8 @@ if (r._tag === "Ok") store.append(id, version, r.value);   // 永続化と並行
 ```
 
 - レコードと enum は `export type`、関数は Lean の引数名を使った位置引数になります。variant は `kind` で判別する共用体になります。
-- JSON の境界には `decode_…` / `encode_…`（ワイヤ形式）を使います。
+- façade の型と JSON の変換は `encodeEvent(e)` / `decodeEvent(j)` などです（型ごとに生成されます。#165）。値は bigint を含むので、`JSON.stringify(encodeEvent(e))` で保存し、`decodeEvent(JSON.parse(text))` で読み込みます。形式は fixture と同じワイヤ形式で、Go / Rust とも共通です。
+- `decode_…` / `encode_…` は、関数の引数と結果の全体をワイヤ形式で扱う低水準の関数です。
 - アプリの例: `examples/subscription/app/`（イベントストア、アプリケーションサービス、両 backend でのテスト）。
 
 ### Go から使う（#155、ADR-0040）

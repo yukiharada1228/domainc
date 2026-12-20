@@ -33,3 +33,11 @@ Go と同じ方針で、生成ファイルの末尾に次を出力する。
 - **変換と `call_api`**: 変換は `to_w{i}` / `from_w{i}`（参照から所有値へ）。`call_api` は JSON → façade → JSON。
 - **名前の衝突**: 名前が Rust の予約語、生成コードの補助関数名、または重複する場合は、façade を出さない。`f_…` の関数は常に残る。
 - **検証の範囲**: Go と同じ。e2e で、fixture の全ケースを `call_entry` と `call_api` の両方で照合する。変換で最初の 2 つのフィールドを入れ替えた変異が、照合で失敗することも確かめる。
+
+## 追記: TS の façade の型の JSON（#165）
+TS の façade（ADR-0032）にも、型ごとの `encode<型名>(v): unknown` / `decode<型名>(j: unknown): Result<型, string>` を生成する。形式は Go / Rust と同じワイヤ形式。
+- façade の型は両 backend で同じ（#115）なので、façade の型の記述子で動く小さな実行時の関数（`jsonEnc` / `jsonDec`）を、両 backend に共通で出力する。
+- not_verified。e2e `TestTSFacadeJSON` で次を確かめる。
+  - 両 backend で、fixture の decide / evolve / replay の全ケースが、decode → façade → encode で期待値と一致する
+  - 不正な JSON は decode でエラーになる
+  - テキストを経由した往復で、元の値に戻る
