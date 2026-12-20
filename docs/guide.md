@@ -158,7 +158,8 @@ if (r._tag === "Ok") store.append(id, version, r.value);   // 永続化と並行
 ```
 
 - レコードと enum は `export type`、関数は Lean の引数名を使った位置引数になります。variant は `kind` で判別する共用体になります。
-- JSON の境界には `decode_…` / `encode_…`（ワイヤ形式）を使います。
+- façade の型と JSON の変換は `encodeEvent(e)` / `decodeEvent(j)` などです（型ごとに生成されます。#165）。値は bigint を含むので、`JSON.stringify(encodeEvent(e))` で保存し、`decodeEvent(JSON.parse(text))` で読み込みます。形式は fixture と同じワイヤ形式で、Go / Rust とも共通です。
+- `decode_…` / `encode_…` は、関数の引数と結果の全体をワイヤ形式で扱う低水準の関数です。
 - アプリの例: `examples/subscription/app/`（イベントストア、アプリケーションサービス、両 backend でのテスト）。
 
 ### Go から使う（#155、ADR-0040）
@@ -176,6 +177,8 @@ if r.Ok { /* r.V は []approval.Event。approval.EventApproved などで type sw
 - Nat / Int は `*big.Int` です。外部依存はありません（標準ライブラリだけ）。
 - façade は変換だけで意味を持たず、検証の対象外です（`emission` と同じく not_verified）。domainc の CI では、testgen の fixture の全ケースを façade 経由でも照合しています。
 
+- イベントを JSON で保存するには `approval.EncodeEvent(e)` と `json.Marshal` を使い、読み込むには `json.Unmarshal`（`any` へ）と `approval.DecodeEvent(j)` を使います（#163）。形式は fixture と同じワイヤ形式で、TS / Rust とも共通です。
+
 ### Rust から使う（#156、ADR-0040）
 `--target rust` の出力にも façade があります。引数は参照で渡します。
 
@@ -189,7 +192,8 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 ```
 
 - レコードは struct（フィールド名は Lean のまま）、Lean の enum と variant は Rust の enum です。
-- Nat / Int は、生成コードに同梱した `BigInt` です（外部依存なし）。
+- Nat / Int は、生成コードに同梱した `BigInt` です（外部依存なし）。`BigInt::from(5)`、`{}` での表示、`<` / `==` などの比較が使えます（#164）。リストの引数はスライス（`&[Event]`）で受け取ります。
+- JSON との変換は `approval::encode_event(&e).dump()` と `approval::decode_event(&Json::parse(text)?)` です（#163）。
 
 ## よくあるつまずき
 

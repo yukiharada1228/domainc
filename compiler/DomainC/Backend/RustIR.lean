@@ -399,16 +399,40 @@ def emitFacade (defs : List Def) : M (List String) := do
       if okName n && (names.filter (· == n)).length == 1 && n != short then n else s!"a{i}"
     let wireArg ← if cs.isEmpty then pure "()" else buildTuple al d.param cs ids
     let res ← fromW al d.result "&r"
-    let ps := ", ".intercalate ((ids.zip pts).map fun (x, t) => s!"{x}: &{t}")
-    out := out ++ [s!"/// `{d.id}` with named types (façade over `{fn}`; not verified, ADR-0030).\npub fn {short}({ps}) -> {r} \{\n    let r = {fn}({wireArg});\n    {res}\n}"]
+    -- #164: list parameters are taken as slices
+    let isList := fun (t : Ty) => match t with | .list _ => true | _ => false
+    let ps := ", ".intercalate (((ids.zip pts).zip cs).map fun ((x, t), c) =>
+      if isList c then s!"{x}: &[{(t.drop 4).dropRight 1}]" else s!"{x}: &{t}")
+    let owned := String.join ((ids.zip cs).filterMap fun (x, c) => if isList c then some s!"    let {x} = &{x}.to_vec();\n" else none)
+    out := out ++ [s!"/// `{d.id}` with named types (façade over `{fn}`; not verified, ADR-0030).\npub fn {short}({ps}) -> {r} \{\n{owned}    let r = {fn}({wireArg});\n    {res}\n}"]
     let ip ← codecIdx d.param
     let ir ← codecIdx d.result
     let args ← (cs.zip (List.range cs.length)).mapM fun (c, j) => do pure s!"&{← fromW al c (compRef "a" cs.length j)}"
     let back ← toW al d.result "&r"
     let tsn := d.id.map fun c => if c == '.' then '_' else c
     arms := arms ++ [s!"        {q tsn} => Some(dec{ip}(j).map(|a| \{ let a = &a; let r = {short}({", ".intercalate args}); enc{ir}(&{back}) })),"]
+  -- #163: JSON (wire format, as in the fixtures) for every named type
+  let snake := fun (a : String) => String.mk (a.toList.zipIdx.flatMap fun (c, i) =>
+    if c.isUpper then (if i == 0 then [c.toLower] else ['_', c.toLower]) else [c])
+  let taken := preludeFns ++ shorts
+  let mut codecs : List String := []
+  for (t, a) in al do
+    let (enc, dec) := (s!"encode_{snake a}", s!"decode_{snake a}")
+    if taken.contains enc || taken.contains dec then continue
+    let c ← codecIdx t
+    let toE ← toW al t "v"
+    let fromE ← fromW al t "&w"
+    codecs := codecs ++ [s!"/// `{a}` to the JSON value format of the fixtures (`Json::dump` gives the text).
+pub fn {enc}(v: &{a}) -> Json \{
+    enc{c}(&{toE})
+}
+/// `{a}` from the JSON value format (`Json::parse` reads the text).
+pub fn {dec}(j: &Json) -> Result<{a}, String> \{
+    let w = dec{c}(j)?;
+    Ok({fromE})
+}"]
   let table := "/// Run an entry through its façade: decode, convert to the named types, call,\n/// convert back and encode (for tests and tooling).\npub fn call_api(name: &str, j: &Json) -> Option<Result<Json, String>> {\n    match name {\n" ++ "\n".intercalate arms ++ (if arms.isEmpty then "" else "\n") ++ "        _ => None,\n    }\n}"
-  return apiTypeDecls al ++ out ++ [table]
+  return apiTypeDecls al ++ out ++ codecs ++ [table]
 
 def prelude : String := (include_str "rs_prelude.rs").trimRight
 

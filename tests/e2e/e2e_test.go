@@ -1890,6 +1890,97 @@ func decideOutcomes(t *testing.T, fixtures []byte, fn string, n int) map[string]
 	return got
 }
 
+// #164: Rust façade takes list parameters as slices; the bundled BigInt
+// implements From<i64>, Display and Ord consistently with its methods.
+func TestRustFacadeErgonomics(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "examples", "approval", "spec"), filepath.Join(root, "examples", "approval", "domainc.toml"), ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	if code, out := runCLIHere(t, "generate", "--target", "rust", "--out", "gen"); code != 0 {
+		t.Fatalf("generate: %d\n%s", code, out)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "rust-ergonomics", "main.rs"))
+	os.WriteFile(filepath.Join(ws, "main.rs"), b, 0o644)
+	run(t, ws, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
+	if out := string(run(t, ws, "./h")); !strings.Contains(out, "RUST ERGONOMICS OK") {
+		t.Errorf("rust ergonomics: %s", out)
+	}
+}
+
+// #163: façade JSON codecs for Go and Rust, on the approval workflow: every
+// fixture case through Decode → façade → Encode, malformed JSON rejected.
+func TestFacadeJSON(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "examples", "approval")+"/.", ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{".domainc", "app/generated", "app/dist", "fixtures"} {
+		os.RemoveAll(filepath.Join(ws, d))
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	for _, c := range [][]string{
+		{"generate", "--target", "go", "--out", "gomod/approval"},
+		{"generate", "--target", "rust", "--out", "rs/gen"},
+		{"testgen", "--out", "fixtures"},
+	} {
+		if code, out := runCLIHere(t, c...); code != 0 {
+			t.Fatalf("%v: %d\n%s", c, code, out)
+		}
+	}
+	td := filepath.Join(root, "tests", "e2e", "testdata", "facade-json")
+	gm := filepath.Join(ws, "gomod")
+	os.WriteFile(filepath.Join(gm, "go.mod"), []byte("module facadejson\n\ngo 1.26\n"), 0o644)
+	os.MkdirAll(filepath.Join(gm, "h"), 0o755)
+	b, _ := os.ReadFile(filepath.Join(td, "facade_json_test.go"))
+	os.WriteFile(filepath.Join(gm, "h", "facade_json_test.go"), b, 0o644)
+	// the harness reads ../fixtures relative to its package directory
+	os.Symlink(filepath.Join(ws, "fixtures"), filepath.Join(gm, "fixtures"))
+	run(t, gm, "go", "vet", "./...")
+	run(t, gm, "go", "test", "./...")
+	rs := filepath.Join(ws, "rs")
+	b, _ = os.ReadFile(filepath.Join(td, "main.rs"))
+	os.WriteFile(filepath.Join(rs, "main.rs"), b, 0o644)
+	run(t, rs, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
+	if out := string(run(t, rs, "./h", filepath.Join(ws, "fixtures", "approval.fixtures.json"))); !strings.Contains(out, "FACADE JSON OK") {
+		t.Errorf("rust façade JSON: %s", out)
+	}
+}
+
+// #165: TS façade JSON codecs (both backends), on the approval workflow:
+// every fixture case through decode → façade → encode, malformed rejected.
+func TestTSFacadeJSON(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "examples", "approval", "spec"), filepath.Join(root, "examples", "approval", "domainc.toml"), ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	for _, c := range [][]string{
+		{"generate", "--out", "gen/default"},
+		{"generate", "--backend", "verified", "--out", "gen/verified"},
+		{"testgen", "--out", "fixtures"},
+	} {
+		if code, out := runCLIHere(t, c...); code != 0 {
+			t.Fatalf("%v: %d\n%s", c, code, out)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "ts-facade-json", "harness.ts"))
+	os.WriteFile(filepath.Join(ws, "harness.ts"), b, 0o644)
+	os.WriteFile(filepath.Join(ws, "package.json"), []byte(`{"type":"module"}`), 0o644)
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(`{"compilerOptions":{"target":"ES2022","module":"NodeNext","moduleResolution":"NodeNext","strict":true,"exactOptionalPropertyTypes":true,"noUncheckedIndexedAccess":true,"types":[],"lib":["ES2022"],"outDir":"js","rootDir":"."},"include":["harness.ts","gen/**/*.ts"]}`), 0o644)
+	run(t, ws, filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	if out := string(run(t, ws, "node", "js/harness.js", "fixtures/approval.fixtures.json")); !strings.Contains(out, `"fails":0`) {
+		t.Errorf("ts façade JSON: %s", out)
+	}
+}
+
 // runCLIHere runs the CLI in the current directory (runCLI uses a fresh one).
 func runCLIHere(t *testing.T, args ...string) (int, string) {
 	t.Helper()

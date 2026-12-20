@@ -225,6 +225,119 @@ export function netChange(deposits: Nat, withdrawals: Nat): bigint {
   return Domain_Account_netChange([deposits, withdrawals]);
 }
 
+type JsonDesc =
+  | { readonly k: "nat" | "int" | "bool" | "unit" } | { readonly k: "enum"; readonly cs: ReadonlyArray<string> }
+  | { readonly k: "prod" | "sum"; readonly a: JsonDesc; readonly b: JsonDesc } | { readonly k: "option" | "list"; readonly a: JsonDesc }
+  | { readonly k: "result"; readonly e: JsonDesc; readonly a: JsonDesc }
+  | { readonly k: "rec"; readonly fs: ReadonlyArray<string>; readonly cs: ReadonlyArray<JsonDesc> }
+  | { readonly k: "var"; readonly tag: string; readonly cs: ReadonlyArray<string>; readonly alts: ReadonlyArray<JsonDesc> };
+const JSON_DECIMAL = /^(0|-?[1-9][0-9]*)$/;
+function jsonObj(j: unknown, keys: ReadonlyArray<string>): Record<string, unknown> | undefined {
+  if (typeof j !== "object" || j === null || Array.isArray(j)) return undefined;
+  const o = j as Record<string, unknown>;
+  const ks = Object.keys(o);
+  return ks.length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(o, k)) ? o : undefined;
+}
+/** Façade value -> wire JSON (the fixtures' format). Not verified. */
+function jsonEnc(d: JsonDesc, v: unknown): unknown {
+  switch (d.k) {
+    case "nat": return { $nat: String(v) };
+    case "int": return { $int: String(v) };
+    case "bool": case "enum": return v;
+    case "unit": return null;
+    case "prod": { const t = v as readonly [unknown, unknown]; return [jsonEnc(d.a, t[0]), jsonEnc(d.b, t[1])]; }
+    case "sum": { const o = v as { _tag: string; value: unknown }; return { _tag: o._tag, value: jsonEnc(o._tag === "Inl" ? d.a : d.b, o.value) }; }
+    case "option": { const o = v as { _tag: string; value?: unknown }; return o._tag === "None" ? { _tag: "None" } : { _tag: "Some", value: jsonEnc(d.a, o.value) }; }
+    case "result": { const o = v as { _tag: string; value?: unknown; error?: unknown }; return o._tag === "Ok" ? { _tag: "Ok", value: jsonEnc(d.a, o.value) } : { _tag: "Error", error: jsonEnc(d.e, o.error) }; }
+    case "list": return (v as readonly unknown[]).map((x) => jsonEnc(d.a, x));
+    case "rec": { const o = v as Record<string, unknown>; const out: Record<string, unknown> = {}; d.fs.forEach((f, i) => { out[f] = jsonEnc(d.cs[i] as JsonDesc, o[f]); }); return out; }
+    case "var": {
+      const o = v as Record<string, unknown>;
+      const i = d.cs.indexOf(o[d.tag] as string);
+      const leaf = jsonEnc(d.alts[i] as JsonDesc, o);
+      const inj = (j: number, n: number, x: unknown): unknown => n === 1 ? x : j === 0 ? { _tag: "Inl", value: x } : { _tag: "Inr", value: inj(j - 1, n - 1, x) };
+      return inj(i, d.cs.length, leaf);
+    }
+  }
+}
+/** Wire JSON -> façade value; malformed input (extra keys, negative Nat, unknown tags) is an error. Not verified. */
+function jsonDec(d: JsonDesc, j: unknown): Result<unknown, string> {
+  const tagged = (field: string): [string, unknown] | undefined => { const o = jsonObj(j, ["_tag", field]); return o && typeof o._tag === "string" ? [o._tag, o[field]] : undefined; };
+  switch (d.k) {
+    case "nat": case "int": {
+      const key = d.k === "nat" ? "$nat" : "$int";
+      const o = jsonObj(j, [key]); const s = o?.[key];
+      if (typeof s !== "string" || !JSON_DECIMAL.test(s) || (d.k === "nat" && s.startsWith("-"))) return err(`expected {"${key}": decimal string}`);
+      return ok(BigInt(s));
+    }
+    case "bool": return typeof j === "boolean" ? ok(j) : err("expected boolean");
+    case "unit": return j === null ? ok(null) : err("expected null");
+    case "enum": return typeof j === "string" && d.cs.includes(j) ? ok(j) : err("bad enum value");
+    case "prod": {
+      if (!Array.isArray(j) || j.length !== 2) return err("expected pair");
+      const a = jsonDec(d.a, j[0]); if (a._tag === "Error") return a;
+      const b = jsonDec(d.b, j[1]); if (b._tag === "Error") return b;
+      return ok([a.value, b.value]);
+    }
+    case "sum": {
+      const t = tagged("value"); if (!t || (t[0] !== "Inl" && t[0] !== "Inr")) return err("bad sum");
+      const x = jsonDec(t[0] === "Inl" ? d.a : d.b, t[1]); return x._tag === "Error" ? x : ok({ _tag: t[0], value: x.value });
+    }
+    case "option": {
+      const none = jsonObj(j, ["_tag"]); if (none && none._tag === "None") return ok({ _tag: "None" });
+      const t = tagged("value"); if (!t || t[0] !== "Some") return err("bad option");
+      const x = jsonDec(d.a, t[1]); return x._tag === "Error" ? x : ok({ _tag: "Some", value: x.value });
+    }
+    case "result": {
+      const okv = tagged("value"); if (okv && okv[0] === "Ok") { const x = jsonDec(d.a, okv[1]); return x._tag === "Error" ? x : ok({ _tag: "Ok", value: x.value }); }
+      const e = tagged("error"); if (e && e[0] === "Error") { const x = jsonDec(d.e, e[1]); return x._tag === "Error" ? x : ok({ _tag: "Error", error: x.value }); }
+      return err("bad result");
+    }
+    case "list": {
+      if (!Array.isArray(j)) return err("expected array");
+      const out: unknown[] = [];
+      for (const x of j) { const r = jsonDec(d.a, x); if (r._tag === "Error") return r; out.push(r.value); }
+      return ok(out);
+    }
+    case "rec": {
+      const o = jsonObj(j, d.fs); if (!o) return err("bad record");
+      const out: Record<string, unknown> = {};
+      for (let i = 0; i < d.fs.length; i++) { const f = d.fs[i] as string; const r = jsonDec(d.cs[i] as JsonDesc, o[f]); if (r._tag === "Error") return r; out[f] = r.value; }
+      return ok(out);
+    }
+    case "var": {
+      let i = 0, n = d.cs.length, cur: unknown = j;
+      while (n > 1) {
+        const o = jsonObj(cur, ["_tag", "value"]);
+        if (!o || (o._tag !== "Inl" && o._tag !== "Inr")) return err("bad variant");
+        cur = o.value; if (o._tag === "Inl") break; i++; n--;
+      }
+      const leaf = jsonDec(d.alts[i] as JsonDesc, cur); if (leaf._tag === "Error") return leaf;
+      return ok({ [d.tag]: d.cs[i], ...(leaf.value as Record<string, unknown>) });
+    }
+  }
+}
+
+const J_Account: JsonDesc = { k: "rec", fs: ["balance", "frozen"], cs: [{ k: "nat" }, { k: "bool" }] };
+/** Account -> the JSON value format of the fixtures (JSON.stringify gives the text). Not verified. */
+export function encodeAccount(v: Account): unknown {
+  return jsonEnc(J_Account, v);
+}
+/** Account from the JSON value format (from JSON.parse). Not verified. */
+export function decodeAccount(j: unknown): Result<Account, string> {
+  return jsonDec(J_Account, j) as Result<Account, string>;
+}
+
+const J_AccountError: JsonDesc = { k: "enum", cs: ["insufficientFunds", "frozen"] };
+/** AccountError -> the JSON value format of the fixtures (JSON.stringify gives the text). Not verified. */
+export function encodeAccountError(v: AccountError): unknown {
+  return jsonEnc(J_AccountError, v);
+}
+/** AccountError from the JSON value format (from JSON.parse). Not verified. */
+export function decodeAccountError(j: unknown): Result<AccountError, string> {
+  return jsonDec(J_AccountError, j) as Result<AccountError, string>;
+}
+
 /** Wire name ↦ positional API function (for tooling and tests). */
 export const domaincApi: Readonly<Record<string, { readonly fn: string; readonly arity: number }>> = {
   Domain_Account_deposit: { fn: "deposit", arity: 2 },

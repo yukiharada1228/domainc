@@ -107,6 +107,15 @@ impl BigInt {
     }
 }
 /// Lean Nat subtraction (saturating).
+// #164: standard traits for application code (same semantics as the
+// inherent methods: from_i64, to_decimal, cmp_big).
+impl From<i64> for BigInt { fn from(v: i64) -> Self { BigInt::from_i64(v) } }
+impl std::fmt::Display for BigInt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.to_decimal()) }
+}
+impl PartialOrd for BigInt { fn partial_cmp(&self, o: &BigInt) -> Option<Ordering> { Some(self.cmp_big(o)) } }
+impl Ord for BigInt { fn cmp(&self, o: &BigInt) -> Ordering { self.cmp_big(o) } }
+
 pub fn nat_sub(a: &BigInt, b: &BigInt) -> BigInt { if a.lt(b) { BigInt::zero() } else { a.sub(b) } }
 fn shl1_mag(v: &[u32]) -> Vec<u32> {
     let mut out = Vec::with_capacity(v.len() + 1);

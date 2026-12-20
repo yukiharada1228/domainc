@@ -511,8 +511,31 @@ def emitFacade (defs : List Def) (fnNames : List String) : M (List String) := do
     let use := if cs.isEmpty then "\t\t_ = a\n" else ""
     let call ← toW al d.result s!"{short}({", ".intercalate args})"
     table := table ++ [s!"\t{q fn}: func(j any) (any, error) \{\n\t\ta, err := dec{ip}(j)\n\t\tif err != nil \{\n\t\t\treturn nil, err\n\t\t}\n{use}\t\treturn enc{ir}({call}), nil\n\t},"]
+  -- #163: JSON (wire format, as in the fixtures) for every named type
+  let taken := reserved ++ al.map (·.2)
+  let mut codecs : List String := []
+  for (t, a) in al do
+    let (enc, dec) := (s!"Encode{a}", s!"Decode{a}")
+    if taken.contains enc || taken.contains dec then continue
+    let c ← codecIdx t
+    let toE ← toW al t "v"
+    let fromE ← fromW al t "w"
+    codecs := codecs ++ [s!"// {enc} converts a {a} to the JSON value format of the fixtures (use json.Marshal).
+func {enc}(v {a}) any \{
+	return enc{c}({toE})
+}
+
+// {dec} reads a {a} from the JSON value format (from json.Unmarshal into any).
+func {dec}(j any) ({a}, error) \{
+	w, err := dec{c}(j)
+	if err != nil \{
+		var z {a}
+		return z, err
+	}
+	return {fromE}, nil
+}"]
   let tableSrc := "// API runs a function through its façade: the JSON argument is decoded,\n// converted to the named types, passed to the façade function, and the\n// result converted back and encoded (for tests and tooling).\nvar API = map[string]func(any) (any, error){\n" ++ "\n".intercalate table ++ (if table.isEmpty then "" else "\n") ++ "}"
-  return apiTypeDecls al ++ out ++ [tableSrc]
+  return apiTypeDecls al ++ out ++ codecs ++ [tableSrc]
 
 def prelude : String := (include_str "go_prelude.go.txt").trimRight
 
