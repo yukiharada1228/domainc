@@ -159,6 +159,21 @@ if r.Ok { /* r.V は []approval.Event。approval.EventApproved などで type sw
 - Nat / Int は `*big.Int` です。外部依存はありません（標準ライブラリだけ）。
 - façade は変換だけで意味を持たず、検証の対象外です（`emission` と同じく not_verified）。domainc の CI では、testgen の fixture の全ケースを façade 経由でも照合しています。
 
+### Rust から使う（#156、ADR-0040）
+`--target rust` の出力にも façade があります。引数は参照で渡します。
+
+```rust
+#[path = "gen/approval.rs"] mod approval;
+use approval::{decide, replay, BigInt, Command};
+
+let s = replay(&history);                                         // approval::State
+let r = decide(&s, &Command::Approve { id: BigInt::from_i64(1), approver: BigInt::from_i64(20) });
+match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::Error::SelfApproval など */ } }
+```
+
+- レコードは struct（フィールド名は Lean のまま）、Lean の enum と variant は Rust の enum です。
+- Nat / Int は、生成コードに同梱した `BigInt` です（外部依存なし）。
+
 ## よくあるつまずき
 
 | 症状 | 対処 |
