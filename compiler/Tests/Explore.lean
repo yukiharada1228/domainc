@@ -40,7 +40,7 @@ def inr (v : Json) : Json := Json.mkObj [("_tag", "Inr"), ("value", v)]
 #guard cmdLabelOf cmdTy (inl (Json.mkObj [("sku", natJ 1), ("qty", natJ 2)])) == "receive"
 #guard cmdLabelOf cmdTy (inl (Json.mkObj [("sku", natJ 9), ("qty", natJ 0)])) == "receive"   -- payload ignored
 #guard cmdLabelOf cmdTy (inr (inl (Json.mkObj [("order", natJ 3)]))) == "ship"
-#guard cmdLabelOf cmdTy (inr (inr Json.null)) == "close"
+#guard cmdLabelOf cmdTy (inr (inr Lean.Json.null)) == "close"
 -- records with a `kind` field keep their label
 #guard cmdLabelOf (.named "R" ["kind", "day"] (.prod (.enum "K" ["a", "b"]) .nat))
   (Json.mkObj [("kind", "b"), ("day", natJ 1)]) == "b"
@@ -84,3 +84,18 @@ def othersAtLeast (k n : Nat) : Bool := (List.range 5).all fun i => i == k ||
 #guard othersAtLeast 0 3
 #guard (List.range 5).all fun k => othersAtLeast k 2
 end
+
+/-! #148: every alternative of a variant gets a fair share of the samples
+(previously the k-th of n alternatives got about 1/2^(k+1)). -/
+#guard DomainC.TestGen.roundRobin [[1, 2, 3], [4], [5, 6]] == [1, 4, 5, 2, 6, 3]
+def sixTy : DomainC.IR.Ty :=
+  .named "C" ["a", "b", "c", "d", "e", "f"]
+    (.sum (.named "C.a" ["x", "y", "z"] (.prod .nat (.prod .nat .nat)))
+      (.sum (.named "C.b" ["x", "y"] (.prod .nat .nat))
+        (.sum (.named "C.c" ["x"] .nat)
+          (.sum (.named "C.d" ["x", "y"] (.prod .nat .nat))
+            (.sum (.named "C.e" ["x"] .nat) (.named "C.f" ["x"] .nat))))))
+def sixLabels : List String := (DomainC.TestGen.samples 64 sixTy).map (cmdLabelOf sixTy)
+#guard ["a", "b", "c", "d", "e", "f"].all fun l => (sixLabels.filter (· == l)).length ≥ min 6 DomainC.TestGen.natSamples.length
+#guard DomainC.TestGen.altIndex 6 (inr (inr (inr (inr (inr Lean.Json.null))))) == 5
+#guard DomainC.TestGen.altIndex 6 (inr (inl Lean.Json.null)) == 1

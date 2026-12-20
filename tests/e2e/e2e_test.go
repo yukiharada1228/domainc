@@ -1764,24 +1764,11 @@ func TestBookingApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("testgen fixtures: %v", err)
 	}
-	var fx struct {
-		Cases []struct {
-			Fn       string          `json:"fn"`
-			Expected json.RawMessage `json:"expected"`
-		} `json:"cases"`
-	}
-	json.Unmarshal(fb, &fx)
-	okDecisions := 0
-	for _, c := range fx.Cases {
-		var exp struct {
-			Tag string `json:"_tag"`
-		}
-		if c.Fn == "Booking_decide" && json.Unmarshal(c.Expected, &exp) == nil && exp.Tag == "Ok" {
-			okDecisions++
-		}
-	}
-	if okDecisions == 0 {
-		t.Errorf("no successful decide among the testgen fixtures")
+	// #148: every command (book, cancel, reschedule) has accepted and
+	// rejected decide fixtures; cancel/reschedule succeed only on states
+	// reached by accepted commands
+	if got := decideOutcomes(t, fb, "Booking_decide", 3); len(got) != 6 {
+		t.Errorf("decide fixtures per (command, outcome): %v", got)
 	}
 	code, g := runCLIHere(t, "graph", "--entry", "Booking", "--abstract")
 	if code != 0 || !strings.Contains(g, "free --> booked : book") || !strings.Contains(g, "booked --> free : cancel") {
@@ -1798,6 +1785,43 @@ func TestBookingApp(t *testing.T) {
 	if code, _ := runCLIHere(t, "graph", "--entry", "Booking", "--abstract", "--depth", "9"); code != protocol.ExitInput {
 		t.Errorf("--depth 9 should be refused: %d", code)
 	}
+}
+
+// decideOutcomes counts decide fixtures per (command alternative, outcome);
+// the alternative is the Inr depth of the command (n alternatives).
+func decideOutcomes(t *testing.T, fixtures []byte, fn string, n int) map[string]int {
+	t.Helper()
+	var fx struct {
+		Cases []struct {
+			Fn       string            `json:"fn"`
+			Arg      []json.RawMessage `json:"arg"`
+			Expected struct {
+				Tag string `json:"_tag"`
+			} `json:"expected"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(fixtures, &fx); err != nil {
+		t.Fatalf("fixtures: %v", err)
+	}
+	got := map[string]int{}
+	for _, c := range fx.Cases {
+		if c.Fn != fn || len(c.Arg) != 2 {
+			continue
+		}
+		depth, v := 0, c.Arg[1]
+		for depth < n-1 {
+			var w struct {
+				Tag   string          `json:"_tag"`
+				Value json.RawMessage `json:"value"`
+			}
+			if json.Unmarshal(v, &w) != nil || w.Tag != "Inr" {
+				break
+			}
+			depth, v = depth+1, w.Value
+		}
+		got[fmt.Sprintf("%d/%s", depth, c.Expected.Tag)]++
+	}
+	return got
 }
 
 // runCLIHere runs the CLI in the current directory (runCLI uses a fresh one).
