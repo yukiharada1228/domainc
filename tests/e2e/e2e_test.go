@@ -1890,6 +1890,27 @@ func decideOutcomes(t *testing.T, fixtures []byte, fn string, n int) map[string]
 	return got
 }
 
+// #164: Rust façade takes list parameters as slices; the bundled BigInt
+// implements From<i64>, Display and Ord consistently with its methods.
+func TestRustFacadeErgonomics(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "examples", "approval", "spec"), filepath.Join(root, "examples", "approval", "domainc.toml"), ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	if code, out := runCLIHere(t, "generate", "--target", "rust", "--out", "gen"); code != 0 {
+		t.Fatalf("generate: %d\n%s", code, out)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "rust-ergonomics", "main.rs"))
+	os.WriteFile(filepath.Join(ws, "main.rs"), b, 0o644)
+	run(t, ws, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
+	if out := string(run(t, ws, "./h")); !strings.Contains(out, "RUST ERGONOMICS OK") {
+		t.Errorf("rust ergonomics: %s", out)
+	}
+}
+
 // #163: façade JSON codecs for Go and Rust, on the approval workflow: every
 // fixture case through Decode → façade → Encode, malformed JSON rejected.
 func TestFacadeJSON(t *testing.T) {
