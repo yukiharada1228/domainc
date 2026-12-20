@@ -33,7 +33,7 @@ out="$(node "$root/tests/differential/fixture_runner.mjs" js/account.js fixtures
 echo "$out" | grep -q '"failures":\[\]' || { echo "fixtures failed: $out"; exit 1; }
 grep -q '"model": "verified"' generated/domainc-manifest.json
 # #150: relative links in the packaged README resolve inside the package
-grep -oE '\]\([^)#:]+' "$inst/README.md" | sed 's/^](//' | sort -u | while read -r f; do
+grep -oE '\]\([^)]+\)' "$inst/README.md" | sed 's/^](//; s/)$//; s/#.*//' | grep -v '://' | grep -v '^$' | sort -u | while read -r f; do
   [ -e "$inst/$f" ] || { echo "README link missing from the package: $f"; exit 1; }
 done
 # #150: "start from an installed package": a project-side domain in a fresh
