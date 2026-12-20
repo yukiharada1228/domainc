@@ -42,4 +42,11 @@ façade に名前を付けた型ごとに、fixture と同じワイヤ形式の 
 - e2e `TestFacadeJSON`（承認ワークフロー）で、次を確かめる。
   - testgen の decide / evolve / replay の全ケースが、Decode → façade → Encode で期待値と一致する
   - 不正な JSON（余分なキー、負の Nat、未知のコンストラクタ）は Decode でエラーになる
+
+## 追記: TS の façade の型の JSON（#165）
+TS の façade（ADR-0032）にも、型ごとの `encode<型名>(v): unknown` / `decode<型名>(j: unknown): Result<型, string>` を生成する。形式は Go / Rust と同じワイヤ形式。
+- façade の型は両 backend で同じ（#115）なので、façade の型の記述子で動く小さな実行時の関数（`jsonEnc` / `jsonDec`）を、両 backend に共通で出力する。
+- not_verified。e2e `TestTSFacadeJSON` で次を確かめる。
+  - 両 backend で、fixture の decide / evolve / replay の全ケースが、decode → façade → encode で期待値と一致する
+  - 不正な JSON は decode でエラーになる
   - テキストを経由した往復で、元の値に戻る

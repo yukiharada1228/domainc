@@ -1952,6 +1952,35 @@ func TestFacadeJSON(t *testing.T) {
 	}
 }
 
+// #165: TS façade JSON codecs (both backends), on the approval workflow:
+// every fixture case through decode → façade → encode, malformed rejected.
+func TestTSFacadeJSON(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "examples", "approval", "spec"), filepath.Join(root, "examples", "approval", "domainc.toml"), ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	for _, c := range [][]string{
+		{"generate", "--out", "gen/default"},
+		{"generate", "--backend", "verified", "--out", "gen/verified"},
+		{"testgen", "--out", "fixtures"},
+	} {
+		if code, out := runCLIHere(t, c...); code != 0 {
+			t.Fatalf("%v: %d\n%s", c, code, out)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "ts-facade-json", "harness.ts"))
+	os.WriteFile(filepath.Join(ws, "harness.ts"), b, 0o644)
+	os.WriteFile(filepath.Join(ws, "package.json"), []byte(`{"type":"module"}`), 0o644)
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(`{"compilerOptions":{"target":"ES2022","module":"NodeNext","moduleResolution":"NodeNext","strict":true,"exactOptionalPropertyTypes":true,"noUncheckedIndexedAccess":true,"types":[],"lib":["ES2022"],"outDir":"js","rootDir":"."},"include":["harness.ts","gen/**/*.ts"]}`), 0o644)
+	run(t, ws, filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc"), "-p", "tsconfig.json")
+	if out := string(run(t, ws, "node", "js/harness.js", "fixtures/approval.fixtures.json")); !strings.Contains(out, `"fails":0`) {
+		t.Errorf("ts façade JSON: %s", out)
+	}
+}
+
 // runCLIHere runs the CLI in the current directory (runCLI uses a fresh one).
 func runCLIHere(t *testing.T, args ...string) (int, string) {
 	t.Helper()
