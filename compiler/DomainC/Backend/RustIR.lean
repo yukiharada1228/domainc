@@ -1,5 +1,6 @@
 import DomainC.IR.Json
 import DomainC.Verification.Gate
+import DomainC.Backend.TSApi
 /-!
 # Rust backend for pure IR logic (#67)
 
@@ -31,6 +32,8 @@ structure St where
   owners : Array (String × (String × Ty × Ty × UExpr)) := #[]
   codecs : Array (Ty × Nat) := #[]
   codecSrc : Array String := #[]
+  apiConvs : Array (Ty × Nat) := #[]
+  apiSrc : Array String := #[]
 
 abbrev M := StateT St (Except String)
 
@@ -192,10 +195,223 @@ partial def codecIdx (τ : Ty) : M Nat := do
   modify fun st => { st with codecSrc := st.codecSrc.push src }
   return i
 
+/-! ## Application API façade (#156, ADR-0040)
+
+Named Rust types (structs for records, enums for Lean enums and variants)
+and one function per exported definition taking the Lean parameters by
+reference. A façade function converts to the wire representation, calls the
+generated function and converts back; it adds no semantics and is NOT
+verified (ADR-0030). -/
+
+def capFirst (s : String) : String :=
+  match s.toList with
+  | c :: cs => String.mk (c.toUpper :: cs)
+  | [] => s
+
+def rsKeywords : List String :=
+  ["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "false", "fn",
+   "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self",
+   "Self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use", "where", "while", "abstract",
+   "become", "box", "do", "final", "macro", "override", "priv", "typeof", "unsized", "virtual", "yield", "try",
+   "union", "a", "r", "j", "v", "x", "e"]
+
+def isRsIdent (n : String) : Bool :=
+  match n.toList with
+  | c :: cs => c.isAlpha && c.toNat < 128 && cs.all fun d => (d.isAlphanum || d == '_') && d.toNat < 128
+  | [] => false
+
+def okName (n : String) : Bool := isRsIdent n && !rsKeywords.contains n
+
+def ctorsOf (t : Ty) : List (String × List String × List Ty) :=
+  match t with
+  | .named _ cs inner =>
+    let leaves := (inner.alternatives cs.length).getD []
+    (cs.zip leaves).map fun (c, l) => match l with
+      | .named _ fs li => (c, fs, (li.components fs.length).getD [])
+      | _ => (c, [], [])
+  | _ => []
+
+def apiAliases (reserved : List String) (tys : List Ty) : List (Ty × String) := Id.run do
+  let found := tys.eraseDups
+  let mut out : List (Ty × String) := []
+  let mut taken := reserved
+  for t in found do
+    let some n := TSApi.tyName t | continue
+    if (found.filter fun u => TSApi.tyName u == some n).length != 1 then continue
+    let ok : Bool := match t with
+      | .named _ fs _ => if t.isVariant then
+          (ctorsOf t).all (fun (c, cfs, _) => okName (capFirst c) && cfs.all okName && cfs.eraseDups.length == cfs.length) &&
+            ((ctorsOf t).map fun (c, _, _) => capFirst c).eraseDups.length == (ctorsOf t).length
+        else fs.all okName && fs.eraseDups.length == fs.length
+      | .enum _ cs => cs.all (okName ∘ capFirst) && (cs.map capFirst).eraseDups.length == cs.length
+      | _ => true
+    if !ok then continue
+    match ([capFirst (TSApi.lastComp n), capFirst (TSApi.mangle n)].find? fun a => okName a && !taken.contains a) with
+    | some a => out := out ++ [(t, a)]; taken := taken ++ [a]
+    | none => pure ()
+  return out
+
+partial def apiRs (al : List (Ty × String)) : Ty → Option String
+  | .bool => some "bool"
+  | .unit => some "()"
+  | .nat | .int => some "BigInt"
+  | t@(.enum _ _) => some (((al.find? (·.1 == t)).map (·.2)).getD "&'static str")
+  | .prod a b => do return s!"({← apiRs al a}, {← apiRs al b})"
+  | .sum a b => do return s!"Sum<{← apiRs al a}, {← apiRs al b}>"
+  | .option a => do return s!"Option<{← apiRs al a}>"
+  | .result e a => do return s!"Result<{← apiRs al a}, {← apiRs al e}>"
+  | .list a => do return s!"Vec<{← apiRs al a}>"
+  | t@(.named _ _ _) => (al.find? (·.1 == t)).map (·.2)
+
+partial def plainTy (al : List (Ty × String)) : Ty → Bool
+  | t@(.enum _ _) => !(al.any (·.1 == t))
+  | .named _ _ _ => false
+  | .prod a b | .sum a b | .result a b => plainTy al a && plainTy al b
+  | .option a | .list a => plainTy al a
+  | _ => true
+
+/-- Reference to component `i` of `n` of the right-nested tuple behind the
+reference `base`. -/
+def compRef (base : String) (n i : Nat) : String :=
+  if n ≤ 1 then base else
+  "&(*" ++ base ++ ")" ++ String.join ((List.range (min i (n - 1))).map fun _ => ".1") ++ (if i < n - 1 then ".0" else "")
+
+mutual
+/-- Owned wire value from a reference `x : &apiRs t`. -/
+partial def toW (al : List (Ty × String)) (t : Ty) (x : String) : M String := do
+  if plainTy al t then return s!"({x}).clone()"
+  return s!"to_w{← apiConv al t}({x})"
+/-- Owned application value from a reference `x : &tyRs t`. -/
+partial def fromW (al : List (Ty × String)) (t : Ty) (x : String) : M String := do
+  if plainTy al t then return s!"({x}).clone()"
+  return s!"from_w{← apiConv al t}({x})"
+/-- Owned nested wire tuple (wire type `w`) from component references. -/
+partial def buildTuple (al : List (Ty × String)) (w : Ty) (cs : List Ty) (xs : List String) : M String := do
+  match cs, xs, w with
+  | [], _, _ => return "()"
+  | [c], [x], _ => toW al c x
+  | c :: cs', x :: xs', .prod _ b => return s!"({← toW al c x}, {← buildTuple al b cs' xs'})"
+  | _, _, _ => throw "façade: component count"
+partial def apiConv (al : List (Ty × String)) (t : Ty) : M Nat := do
+  if let some (_, i) := (← get).apiConvs.find? (·.1 == t) then return i
+  let i := (← get).apiConvs.size
+  modify fun st => { st with apiConvs := st.apiConvs.push (t, i) }
+  let some A := apiRs al t | throw "façade: unnamed type"
+  let W := tyRs t
+  let (toB, fromB) ← match t with
+    | .enum _ cs =>
+      pure ("match v { " ++ " ".intercalate (cs.map fun c => s!"{A}::{capFirst c} => {q c},") ++ " }",
+            "match *v { " ++ " ".intercalate (cs.map fun c => s!"{q c} => {A}::{capFirst c},") ++ s!" _ => unreachable!(\"domainc: bad {A} value\") }")
+    | .prod a b => do
+      pure (s!"({← toW al a "&v.0"}, {← toW al b "&v.1"})", s!"({← fromW al a "&v.0"}, {← fromW al b "&v.1"})")
+    | .sum a b => do
+      pure (s!"match v \{ Sum::L(x) => Sum::L({← toW al a "x"}), Sum::R(x) => Sum::R({← toW al b "x"}) }",
+            s!"match v \{ Sum::L(x) => Sum::L({← fromW al a "x"}), Sum::R(x) => Sum::R({← fromW al b "x"}) }")
+    | .option a => do
+      pure (s!"v.as_ref().map(|x| {← toW al a "x"})", s!"v.as_ref().map(|x| {← fromW al a "x"})")
+    | .result e a => do
+      pure (s!"match v \{ Ok(x) => Ok({← toW al a "x"}), Err(x) => Err({← toW al e "x"}) }",
+            s!"match v \{ Ok(x) => Ok({← fromW al a "x"}), Err(x) => Err({← fromW al e "x"}) }")
+    | .list a => do
+      pure (s!"v.iter().map(|x| {← toW al a "x"}).collect()", s!"v.iter().map(|x| {← fromW al a "x"}).collect()")
+    | t'@(.named _ fs inner) =>
+      if t'.isVariant then do
+        let ctors := ctorsOf t'
+        let n := ctors.length
+        let leaves := (inner.alternatives n).getD []
+        let leafW (k : Nat) : Ty := match leaves[k]? with
+          | some (.named _ _ li) => li
+          | some l => l
+          | none => .unit
+        let mut toArms : List String := []
+        let mut fromArms : List String := []
+        for ((c, cfs, cts), k) in ctors.zip (List.range n) do
+          let val ← buildTuple al (leafW k) cts cfs
+          let mut inj := if k + 1 == n then val else s!"Sum::L({val})"
+          for _ in List.range k do inj := s!"Sum::R({inj})"
+          toArms := toArms ++ [s!"        {A}::{capFirst c} \{ {", ".intercalate cfs} } => {inj},"]
+          let flds ← (cfs.zip cts |>.zip (List.range cfs.length)).mapM fun ((f, ct), j) => do
+            pure s!"{f}: {← fromW al ct (compRef "x" cfs.length j)}"
+          let flds := if cfs.isEmpty then "" else " " ++ ", ".intercalate flds ++ " "
+          fromArms := fromArms ++ [s!"{A}::{capFirst c} \{{flds}}"]
+        -- nested match over the sum: L at depth k is constructor k; the last is R^(n-1)
+        let rec nest : Nat → List String → String
+          | _, [] => "unreachable!()"
+          | _, [lit] => s!"\{ let x = x; {lit} }"
+          | d, lit :: rest => s!"match x \{ Sum::L(x) => {lit}, Sum::R(x) => {nest (d + 1) rest} }"
+        let fromE := if n == 1 then s!"\{ let x = v; {fromArms.headD ""} }" else s!"\{ let x = v; {nest 0 fromArms} }"
+        pure ("match v {\n" ++ "\n".intercalate toArms ++ "\n    }", fromE)
+      else do
+        let cs := (inner.components fs.length).getD []
+        let toE ← buildTuple al inner cs (fs.map fun f => s!"&v.{f}")
+        let flds ← (fs.zip cs |>.zip (List.range fs.length)).mapM fun ((f, c), j) => do
+          pure s!"{f}: {← fromW al c (compRef "v" fs.length j)}"
+        pure (toE, s!"{A} \{ {", ".intercalate flds} }")
+    | _ => throw "façade: unexpected type"
+  let src := s!"fn to_w{i}(v: &{A}) -> {W} \{\n    {toB}\n}\nfn from_w{i}(v: &{W}) -> {A} \{\n    {fromB}\n}"
+  modify fun st => { st with apiSrc := st.apiSrc.push src }
+  return i
+end
+
+def apiTypeDecls (al : List (Ty × String)) : List String :=
+  al.filterMap fun (t, a) => match t with
+    | .enum n cs =>
+      some (s!"/// The Lean enum `{n}`.\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum {a} \{\n" ++
+        String.join (cs.map fun c => s!"    {capFirst c},\n") ++ "}")
+    | .named n fs inner =>
+      if t.isVariant then
+        some (s!"/// The Lean inductive `{n}`.\n#[derive(Clone, Debug, PartialEq)]\npub enum {a} \{\n" ++
+          String.join ((ctorsOf t).map fun (c, cfs, cts) =>
+            if cfs.isEmpty then s!"    {capFirst c} \{},\n"
+            else s!"    {capFirst c} \{ " ++ ", ".intercalate ((cfs.zip cts).map fun (f, ct) => s!"{f}: {(apiRs al ct).getD "()"}") ++ " },\n") ++ "}")
+      else
+        let cs := (inner.components fs.length).getD []
+        some (s!"/// The Lean structure `{n}`.\n#[derive(Clone, Debug, PartialEq)]\npub struct {a} \{\n" ++
+          String.join ((fs.zip cs).map fun (f, c) => s!"    pub {f}: {(apiRs al c).getD "()"},\n") ++ "}")
+    | _ => none
+
+def preludeFns : List String :=
+  ["trim", "cmp_mag", "add_mag", "sub_mag", "mul_mag", "nat_sub", "shl1_mag", "divmod_mag", "nat_div", "nat_mod",
+   "quote", "skip_ws", "parse_value", "parse_str", "dec_big", "tagged", "call_entry", "call_api", "main"]
+
+def emitFacade (defs : List Def) : M (List String) := do
+  let exported := defs.filter (·.export_)
+  let shorts := exported.map fun d => TSApi.lastComp d.id
+  let reserved := ["BigInt", "Sum", "Json", "Ordering", "Option", "Result", "Vec", "String", "Some", "None", "Ok", "Err", "Box"]
+  let al := apiAliases reserved (exported.flatMap fun d => TSApi.userTypes d.param ++ TSApi.userTypes d.result)
+  let mut out : List String := []
+  let mut arms : List String := []
+  for d in exported do
+    let some names := d.paramNames | continue
+    let short := TSApi.lastComp d.id
+    let fn ← StateT.lift (rsName d.id)
+    let comps := if names.isEmpty then (if d.param == .unit then some [] else none) else d.param.components names.length
+    let some cs := comps | continue
+    let some r := apiRs al d.result | continue
+    let some pts := cs.mapM (apiRs al) | continue
+    if !okName short || preludeFns.contains short || short.startsWith "f_" || short.startsWith "dec" || short.startsWith "enc" ||
+        short.startsWith "to_w" || short.startsWith "from_w" || (shorts.filter (· == short)).length > 1 then
+      out := out ++ [s!"// API: no short name for {d.id}; use {fn}."]
+      continue
+    let ids := (names.zip (List.range names.length)).map fun (n, i) =>
+      if okName n && (names.filter (· == n)).length == 1 && n != short then n else s!"a{i}"
+    let wireArg ← if cs.isEmpty then pure "()" else buildTuple al d.param cs ids
+    let res ← fromW al d.result "&r"
+    let ps := ", ".intercalate ((ids.zip pts).map fun (x, t) => s!"{x}: &{t}")
+    out := out ++ [s!"/// `{d.id}` with named types (façade over `{fn}`; not verified, ADR-0030).\npub fn {short}({ps}) -> {r} \{\n    let r = {fn}({wireArg});\n    {res}\n}"]
+    let ip ← codecIdx d.param
+    let ir ← codecIdx d.result
+    let args ← (cs.zip (List.range cs.length)).mapM fun (c, j) => do pure s!"&{← fromW al c (compRef "a" cs.length j)}"
+    let back ← toW al d.result "&r"
+    let tsn := d.id.map fun c => if c == '.' then '_' else c
+    arms := arms ++ [s!"        {q tsn} => Some(dec{ip}(j).map(|a| \{ let a = &a; let r = {short}({", ".intercalate args}); enc{ir}(&{back}) })),"]
+  let table := "/// Run an entry through its façade: decode, convert to the named types, call,\n/// convert back and encode (for tests and tooling).\npub fn call_api(name: &str, j: &Json) -> Option<Result<Json, String>> {\n    match name {\n" ++ "\n".intercalate arms ++ (if arms.isEmpty then "" else "\n") ++ "        _ => None,\n    }\n}"
+  return apiTypeDecls al ++ out ++ [table]
+
 def prelude : String := (include_str "rs_prelude.rs").trimRight
 
 def emitModule (v : DomainC.Verification.VerifiedIR) : Except String String := do
-  let act : M (List String) := do
+  let act : M (List String × List String) := do
     let mut arms := []
     for d in v.defs.filter (·.export_) do
       let fn ← StateT.lift (rsName d.id)
@@ -209,10 +425,11 @@ def emitModule (v : DomainC.Verification.VerifiedIR) : Except String String := d
       let ir ← codecIdx d.result
       let tsn := d.id.map fun c => if c == '.' then '_' else c
       arms := arms ++ [s!"        {q tsn} => Some(dec{ip}(j).map(|a| enc{ir}(&{fn}(a)))),"]
-    return arms
-  let (arms, st) ← act.run {}
+    let api ← emitFacade v.defs
+    return (arms, api)
+  let ((arms, api), st) ← act.run {}
   let header := s!"// Code generated by domainc from IR module {v.entry}. DO NOT EDIT.\n// Not formally verified (backend/emission not_verified); checked by fixtures."
   let table := "/// Decode a JSON argument (domainc value format), run the entry, encode the result.\n/// Malformed or negative-Nat input is an error; unknown names give None.\npub fn call_entry(name: &str, j: &Json) -> Option<Result<Json, String>> {\n    match name {\n" ++ "\n".intercalate arms ++ "\n        _ => None,\n    }\n}"
-  return "\n\n".intercalate ([header, prelude] ++ st.fns.toList.map (·.2) ++ st.codecSrc.toList ++ [table]) ++ "\n"
+  return "\n\n".intercalate ([header, prelude] ++ st.fns.toList.map (·.2) ++ st.codecSrc.toList ++ [table] ++ api ++ st.apiSrc.toList) ++ "\n"
 
 end DomainC.Backend.RustIR
