@@ -1911,6 +1911,47 @@ func TestRustFacadeErgonomics(t *testing.T) {
 	}
 }
 
+// #163: façade JSON codecs for Go and Rust, on the approval workflow: every
+// fixture case through Decode → façade → Encode, malformed JSON rejected.
+func TestFacadeJSON(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "examples", "approval")+"/.", ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{".domainc", "app/generated", "app/dist", "fixtures"} {
+		os.RemoveAll(filepath.Join(ws, d))
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	for _, c := range [][]string{
+		{"generate", "--target", "go", "--out", "gomod/approval"},
+		{"generate", "--target", "rust", "--out", "rs/gen"},
+		{"testgen", "--out", "fixtures"},
+	} {
+		if code, out := runCLIHere(t, c...); code != 0 {
+			t.Fatalf("%v: %d\n%s", c, code, out)
+		}
+	}
+	td := filepath.Join(root, "tests", "e2e", "testdata", "facade-json")
+	gm := filepath.Join(ws, "gomod")
+	os.WriteFile(filepath.Join(gm, "go.mod"), []byte("module facadejson\n\ngo 1.26\n"), 0o644)
+	os.MkdirAll(filepath.Join(gm, "h"), 0o755)
+	b, _ := os.ReadFile(filepath.Join(td, "facade_json_test.go"))
+	os.WriteFile(filepath.Join(gm, "h", "facade_json_test.go"), b, 0o644)
+	// the harness reads ../fixtures relative to its package directory
+	os.Symlink(filepath.Join(ws, "fixtures"), filepath.Join(gm, "fixtures"))
+	run(t, gm, "go", "vet", "./...")
+	run(t, gm, "go", "test", "./...")
+	rs := filepath.Join(ws, "rs")
+	b, _ = os.ReadFile(filepath.Join(td, "main.rs"))
+	os.WriteFile(filepath.Join(rs, "main.rs"), b, 0o644)
+	run(t, rs, "rustc", "--edition", "2021", "-D", "warnings", "-o", "h", "main.rs")
+	if out := string(run(t, rs, "./h", filepath.Join(ws, "fixtures", "approval.fixtures.json"))); !strings.Contains(out, "FACADE JSON OK") {
+		t.Errorf("rust façade JSON: %s", out)
+	}
+}
+
 // runCLIHere runs the CLI in the current directory (runCLI uses a fresh one).
 func runCLIHere(t *testing.T, args ...string) (int, string) {
 	t.Helper()
