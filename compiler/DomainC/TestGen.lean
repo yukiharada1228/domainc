@@ -98,6 +98,18 @@ def nestJson : List Json → Json
   | [x] => x
   | x :: rest => Json.arr #[x, nestJson rest]
 
+/-- Take one element from each list in turn (`a₁ b₁ c₁ a₂ b₂ c₂ …`). -/
+partial def roundRobin {α : Type} (xss : List (List α)) : List α :=
+  let xss := xss.filter (!·.isEmpty)
+  if xss.isEmpty then [] else xss.filterMap (·.head?) ++ roundRobin (xss.map (·.drop 1))
+
+/-- The alternatives of a right-nested sum, each with its JSON injection. -/
+def alternatives : Ty → List ((Json → Json) × Ty)
+  | .sum a b =>
+    ((fun x => Json.mkObj [("_tag", "Inl"), ("value", x)]), a) ::
+      (alternatives b).map fun (w, t) => ((fun y => Json.mkObj [("_tag", "Inr"), ("value", w y)]), t)
+  | t => [(id, t)]
+
 /-- Boundary samples of a type as JSON values (`cap` bounds the size). -/
 partial def samples (cap : Nat) : Ty → List Json
   | .bool => [Json.bool false, Json.bool true]
@@ -112,9 +124,11 @@ partial def samples (cap : Nat) : Ty → List Json
     let nested := (pairs cap (samples cap a) (samples cap b)).map fun (x, y) => Json.arr #[x, y]
     let indep := (tuples cap ((prodComponents t).map (samples cap))).map nestJson
     (dedupJson (interleave nested indep)).take cap
-  | .sum a b =>
-    (interleave ((samples cap a).map fun x => Json.mkObj [("_tag", "Inl"), ("value", x)])
-      ((samples cap b).map fun y => Json.mkObj [("_tag", "Inr"), ("value", y)])).take cap
+  | t@(.sum _ _) =>
+    -- #148: a right-nested sum (e.g. a variant's constructors) is one choice
+    -- among all its alternatives: take them in turn, so the k-th alternative
+    -- is not left with 1/2^(k+1) of the samples
+    (roundRobin ((alternatives t).map fun (wrap, a) => (samples cap a).map wrap)).take cap
   | .option a => (Json.mkObj [("_tag", "None")] :: (samples cap a).map fun x => Json.mkObj [("_tag", "Some"), ("value", x)]).take cap
   | .result e a =>
     (interleave ((samples cap a).map fun x => Json.mkObj [("_tag", "Ok"), ("value", x)])
@@ -142,14 +156,85 @@ where
 
 def tsName (id : String) : String := id.map fun c => if c == '.' then '_' else c
 
+/-- Index of the alternative a sum value takes (`Inr` nesting depth). -/
+partial def altIndex (nAlt : Nat) (v : Json) (i : Nat := 0) : Nat :=
+  if i + 1 ≥ nAlt then i else
+  match v.getObjValAs? String "_tag", v.getObjVal? "value" with
+  | .ok "Inr", .ok w => altIndex nAlt w (i + 1)
+  | _, _ => i
+
+/-- A decider among the exported definitions, recognised by its types:
+`decide : (S × C) → Result E (List Ev)`, `evolve : (S × Ev) → S`, and
+optionally `initial : Unit → S`. -/
+def findDecider (defs : List Def) : Option (Def × Def × Option Def) := do
+  let ex := defs.filter (·.export_)
+  let dec ← ex.find? fun d => match d.param, d.result with
+    | .prod s _, .result _ (.list ev) => ex.any fun e => e.param == .prod s ev && e.result == s
+    | _, _ => false
+  let .prod sTy _ := dec.param | none
+  let .result _ (.list evTy) := dec.result | none
+  let evo ← ex.find? fun e => e.param == .prod sTy evTy && e.result == sTy
+  let ini := ex.find? fun i => i.param == .unit && i.result == sTy
+  return (dec, evo, ini)
+
+/-- #148: `decide` arguments on states reached from `initial` and the sampled
+states by accepted commands (bounded breadth-first), paired with the sampled
+commands. Boundary samples alone rarely give a state where a later command
+(approve, finalize, …) succeeds. These are extra differential cases; their
+expected results come from the same evaluator, and nothing is claimed about
+reachability. -/
+def reachedDecideArgs (dec evo : Def) (ini : Option Def) (cap : Nat := 64) (depth : Nat := 3)
+    (maxStates : Nat := 128) : Except String (List Json) := do
+  let .prod sTy cTy := dec.param | return []
+  let cmds := samples cap cTy
+  let starts := (← match ini with
+    | some i => do pure [← i.evalJson Json.null]
+    | none => pure []) ++ (samples cap sTy)
+  let mut seen : List Json := starts
+  let mut reached : List Json := []
+  let mut frontier := starts
+  for _ in [0:depth] do
+    let mut next : List Json := []
+    for s in frontier do
+      for c in cmds do
+        let r ← dec.evalJson (Json.arr #[s, c])
+        if let .ok "Ok" := r.getObjValAs? String "_tag" then
+          let evs ← r.getObjValAs? (Array Json) "value"
+          let mut st := s
+          for ev in evs do st ← evo.evalJson (Json.arr #[st, ev])
+          if seen.length < maxStates && !seen.contains st then
+            seen := seen ++ [st]
+            reached := reached ++ [st]
+            next := next ++ [st]
+    frontier := next
+  -- every reached state against every command; keep a bounded number per
+  -- (command alternative, Ok/Error), so each command kind gets accepted and
+  -- rejected cases whenever the exploration produced any
+  let nAlt := (alternatives (match cTy with | .named _ _ t => t | t => t)).length
+  let per := max 1 (cap / (2 * nAlt))
+  let mut kept : List (Nat × Bool × Json) := []
+  for st in reached do
+    for c in cmds do
+      let k := altIndex nAlt c
+      let ok := match (← dec.evalJson (Json.arr #[st, c])).getObjValAs? String "_tag" with
+        | .ok "Ok" => true
+        | _ => false
+      if (kept.filter fun (k', ok', _) => k' == k && ok' == ok).length < per then
+        kept := kept ++ [(k, ok, Json.arr #[st, c])]
+  return kept.map (·.2.2)
+
 /-- Fixtures for exported IR definitions. A sample the Lean evaluator cannot
 decode/evaluate is an error (never silently dropped). -/
 def irFixtures (defs : List Def) (capPerDef : Nat := 64) : Except String Json := do
   let mut cases : Array Json := #[]
+  let extra : List (String × List Json) ← match findDecider defs with
+    | some (dec, evo, ini) => do pure [(dec.id, ← reachedDecideArgs dec evo ini capPerDef)]
+    | none => pure []
   for d in defs.filter (·.export_) do
     let ss := (samples capPerDef d.param).take capPerDef
     if ss.isEmpty then throw s!"no samples for {d.id}"
-    for arg in ss do
+    let more := ((extra.find? (·.1 == d.id)).map (·.2)).getD []
+    for arg in ss ++ more.filter (!ss.contains ·) do
       match d.evalJson arg with
       | .ok v => cases := cases.push (Json.mkObj [("fn", tsName d.id), ("decl", d.id), ("arg", arg), ("expected", v)])
       | .error m => throw s!"cannot evaluate {d.id} on generated sample {arg.compress}: {m}"
