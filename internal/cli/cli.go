@@ -258,6 +258,8 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	out := fs.String("out", defOut, "output directory (relative to the current directory)")
 	graphErrors := fs.Bool("graph-errors", false, "include failing transitions in the Mermaid graph")
 	backend := fs.String("backend", "default", "TypeScript backend: default | verified (pure IR logic; manifest backend=verified)")
+	timings := fs.Bool("timings", false, "print the duration of each phase (and each definition's translation validation) to stderr")
+	timingsJSON := fs.String("timings-json", "", "also write the durations as JSON to this file")
 	if err := fs.Parse(args); err != nil {
 		return protocol.ExitInput
 	}
@@ -291,11 +293,20 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 		return protocol.ExitInternal
 	}
 	defer os.RemoveAll(staging)
+	wantT := *timings || *timingsJSON != ""
+	t0 := time.Now()
 	r, code := a.call(ctx, c, method, map[string]any{
 		"entry": *entry, "target": *target, "strict": true, "outDir": staging, "graphErrors": *graphErrors, "backend": *backend,
+		"timings": wantT,
 	})
 	if r == nil {
 		return code
+	}
+	if wantT {
+		if err := a.reportTimings(r.Timings, time.Since(t0), *timings, *timingsJSON); err != nil {
+			fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
+			return protocol.ExitInternal
+		}
 	}
 	if code != protocol.ExitOK {
 		a.report(r, c)
@@ -561,4 +572,27 @@ func warningsOf(ds []protocol.Diagnostic) []protocol.Diagnostic {
 		}
 	}
 	return w
+}
+
+// reportTimings prints the worker's phase durations as a table (stderr) and
+// writes them as JSON (#184). "cli total" includes building the project's
+// Lean files and starting the worker; the worker's own phases follow.
+func (a *App) reportTimings(ts []protocol.Timing, total time.Duration, table bool, jsonPath string) error {
+	all := append([]protocol.Timing{{Name: "cli total (project build, worker)", Ms: total.Milliseconds()}}, ts...)
+	if table {
+		fmt.Fprintln(a.Stderr, "timings (ms):")
+		for _, t := range all {
+			fmt.Fprintf(a.Stderr, "  %8d  %s\n", t.Ms, t.Name)
+		}
+	}
+	if jsonPath != "" {
+		b, err := json.MarshalIndent(map[string]any{"timings": all}, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(jsonPath, append(b, '\n'), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }

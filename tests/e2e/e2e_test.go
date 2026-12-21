@@ -969,6 +969,58 @@ func TestTestgenMachineWithLogic(t *testing.T) {
 	}
 }
 
+// #184: --timings prints each phase and each definition's translation
+// validation (tv / e2e) as a table, --timings-json writes them as JSON, and
+// neither changes the manifest (byte-identical to a run without timings).
+func TestGenerateTimings(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Account", "--backend", "verified", "--out", "plain"}); code != 0 {
+		t.Fatalf("generate: %d\n%s%s", code, o.String(), e.String())
+	}
+	o.Reset()
+	e.Reset()
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Account", "--backend", "verified", "--out", "timed",
+		"--timings", "--timings-json", "t.json"}); code != 0 {
+		t.Fatalf("generate --timings: %d\n%s%s", code, o.String(), e.String())
+	}
+	table := e.String()
+	for _, want := range []string{"timings (ms):", "cli total", "model gate", "compile_correct", "translation validation: instances",
+		"translation validation: tv Domain.Account.deposit", "translation validation: e2e Domain.Account.deposit", "total (worker)"} {
+		if !strings.Contains(table, want) {
+			t.Errorf("timings table lacks %q:\n%s", want, table)
+		}
+	}
+	var tj struct {
+		Timings []protocol.Timing `json:"timings"`
+	}
+	b, err := os.ReadFile(filepath.Join(ws, "t.json"))
+	if err != nil || json.Unmarshal(b, &tj) != nil || len(tj.Timings) < 6 {
+		t.Fatalf("timings JSON: %v\n%s", err, b)
+	}
+	names := map[string]bool{}
+	for _, x := range tj.Timings {
+		names[x.Name] = true
+		if x.Ms < 0 {
+			t.Errorf("negative duration %+v", x)
+		}
+	}
+	for _, n := range []string{"translation validation: tv Domain.Account.withdraw", "translation validation: e2e Domain.Account.withdraw"} {
+		if !names[n] {
+			t.Errorf("timings JSON lacks %q: %v", n, names)
+		}
+	}
+	m1, _ := os.ReadFile(filepath.Join(ws, "plain", "domainc-manifest.json"))
+	m2, _ := os.ReadFile(filepath.Join(ws, "timed", "domainc-manifest.json"))
+	if !bytes.Equal(m1, m2) || !bytes.Contains(m2, []byte(`"ir": "verified"`)) {
+		t.Errorf("--timings changed the manifest or ir is not verified:\n%s\n---\n%s", m1, m2)
+	}
+}
+
 // D16: the verified backend (compile_correct) on Account: strict TS, Lean
 // fixtures, manifest backend=verified (emission not verified).
 func TestVerifiedBackendAccount(t *testing.T) {

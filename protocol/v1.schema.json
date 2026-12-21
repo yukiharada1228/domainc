@@ -86,7 +86,14 @@
         },
         "obligations": { "type": "array", "items": { "$ref": "#/$defs/obligation" } },
         "artifacts": { "type": "array", "items": { "$ref": "#/$defs/artifact" } },
-        "result": {}
+        "result": {},
+        "timings": {
+          "type": "array",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name", "ms"],
+            "properties": { "name": { "type": "string" }, "ms": { "type": "integer", "minimum": 0 } }
+          }
+        }
       },
       "allOf": [
         { "if": { "properties": { "status": { "not": { "const": "ok" } } } },

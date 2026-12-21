@@ -60,6 +60,15 @@ type Response struct {
 	Obligations  []Obligation    `json:"obligations"`
 	Artifacts    []Artifact      `json:"artifacts"`
 	Result       json.RawMessage `json:"result"`
+	// Timings are phase and per-definition durations, present only when the
+	// request asked for them (#184; never written to the manifest).
+	Timings []Timing `json:"timings,omitempty"`
+}
+
+// Timing is one measured phase of a worker request.
+type Timing struct {
+	Name string `json:"name"`
+	Ms   int64  `json:"ms"`
 }
 
 // Status values reported by the worker.

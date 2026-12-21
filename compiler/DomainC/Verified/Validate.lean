@@ -236,8 +236,12 @@ def depOrder (ts : List Ty) : List Ty := Id.run do
     rest := later
   return done ++ rest
 
-/-- Generate the validation file for an entry. -/
-def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
+/-- The validation file in parts (#184): the prefix (imports, options,
+instances) and, per definition in order, its translation-validation chunk
+(`ir_i`, `tv_i`) and its composition chunk (`e2e_i`, `tvc_i`). Joined, they
+are exactly the file `validationSource` returns. -/
+def validationParts (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) :
+    String × List (String × String × String) :=
   let found := (defs.flatMap fun d => userTypes d.param ++ userTypes d.result).eraseDups
   -- dependencies first: enums, then records innermost-first
   let isEnum : Ty → Bool := fun | .enum _ _ => true | _ => false
@@ -377,16 +381,24 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
         let vars := pats.flatMap (·.2)
         let tms := pats.map (·.1)
         s!"theorem tvc_{i} : ∀ {" ".intercalate vars}, (ir_{i}).eval (.cons (DomainC.Verified.ToIR.conv {nestConv tms}) .nil) = DomainC.Verified.ToIR.conv (@{sig.decl} {" ".intercalate tms}) := by\n  intros; exact tv_{i} {" ".intercalate (xs.map fun _ => "_")}\n\n"
-    pure (part1 ++ part2 ++ part3 ++ part4 ++ part5 ++ part6 ++ part7)
-  s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option linter.unusedSimpArgs false\n\n" ++
-    "\n\n".intercalate insts ++ "\n\n" ++ "\n".intercalate thms
+    pure (d.id, part1 ++ part2 ++ part3 ++ part4, part5 ++ part6 ++ part7)
+  (s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option linter.unusedSimpArgs false\n\n" ++
+    "\n\n".intercalate insts ++ "\n\n", thms)
+
+/-- Generate the validation file for an entry. -/
+def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
+  let (pre, thms) := validationParts module defs sigs
+  pre ++ "\n".intercalate (thms.map fun (_, a, b) => a ++ b)
 
 /-- Elaborate the validation file; every `tv_i` must exist, be error-free and
 pass the axiom audit. Returns (all validated?, messages). -/
-def validateLowering (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) :
-    IO (Bool × List String) := do
-  let src := validationSource module defs sigs
-  let r ← Verification.elabString src "<ir-validation>" `DomainC.IRValidation
+def validateLoweringTimed (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) :
+    IO (Bool × List String × List (String × Nat)) := do
+  let (pre, thms) := validationParts module defs sigs
+  -- #184: the same commands in the same order, elaborated chunk by chunk so
+  -- each definition's translation validation and composition can be timed
+  let chunks := ("instances", pre) :: thms.flatMap fun (id, a, b) => [(s!"tv {id}", a), (s!"e2e {id}", b)]
+  let (r, timings) ← Verification.elabChunks chunks "<ir-validation>" `DomainC.IRValidation
   let mut msgs : List String := []
   for m in r.messages do
     if m.severity == .error then msgs := msgs ++ [(← m.toString).trimRight]
@@ -402,6 +414,11 @@ def validateLowering (module : Name) (defs : List Def) (sigs : List Frontend.Lea
   -- #175: name the Lean definitions first (tv_i alone says nothing to a user)
   let names := failed.eraseDups
   if !names.isEmpty then msgs := s!"failed for {", ".intercalate names}" :: msgs
+  return (ok, msgs, timings)
+
+def validateLowering (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) :
+    IO (Bool × List String) := do
+  let (ok, msgs, _) ← validateLoweringTimed module defs sigs
   return (ok, msgs)
 
 end DomainC.Verified
