@@ -57,15 +57,19 @@ def elabChunks (chunks : List (String × String)) (displayName : String) (mainMo
   let (env, messages) ← processHeader header {} messages inputCtx
   let env := env.setMainModule mainModule
   let s ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
-  let mut cmdState := s.commandState
+  -- each call returns the messages of its own commands only: collect them
+  -- per chunk (otherwise a later chunk drops an earlier chunk's errors)
+  let mut msgs : List Message := s.commandState.messages.toList
+  let mut cmdState := { s.commandState with messages := {} }
   let mut timings : List (String × Nat) := [(n0, (← IO.monoMsNow) - t0)]
   for (n, c) in chunks.drop 1 do
     let t ← IO.monoMsNow
     let ictx := Parser.mkInputContext c s!"{displayName}[{n}]"
     let s ← IO.processCommands ictx {} cmdState
-    cmdState := s.commandState
+    msgs := msgs ++ s.commandState.messages.toList
+    cmdState := { s.commandState with messages := {} }
     timings := timings ++ [(n, (← IO.monoMsNow) - t)]
-  return ({ env := cmdState.env, messages := cmdState.messages.toList }, timings)
+  return ({ env := cmdState.env, messages := msgs }, timings)
 
 /-- Range (start line, end line) of a declaration in `env`. -/
 def declLines (env : Environment) (n : Name) : IO (Option (Nat × Nat)) := do
