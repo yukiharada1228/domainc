@@ -418,7 +418,7 @@ def validationParts (module : Name) (defs : List Def) (sigs : List Frontend.Lean
         | _ => none
       | _, _ => none
     pure (d.id, part1 ++ (perCtor.getD (part2 ++ part3 ++ part4)), part5 ++ part6 ++ part7)
-  (s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option linter.unusedSimpArgs false\n\n" ++
+  (s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option Elab.async true\nset_option linter.unusedSimpArgs false\n\n" ++
     "\n\n".intercalate insts ++ "\n\n", thms)
 
 /-- Generate the validation file for an entry. -/
