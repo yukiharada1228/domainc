@@ -62,6 +62,15 @@ func MaybeRun() {
 		r["verification"] = map[string]any{"model": "not_verified", "ir": "not_verified", "backend": "not_verified", "emission": "not_verified"}
 		r["obligations"] = []any{}
 		out(r)
+	case "ok_warning": // #175: generate with a warning and an info diagnostic
+		dir, _ := req.Params["outDir"].(string)
+		_ = os.WriteFile(filepath.Join(dir, "order.ts"), []byte("export {};\n"), 0o644)
+		out(okResp(req.ID, map[string]any{
+			"artifacts": []any{map[string]any{"path": "order.ts"}},
+			"diagnostics": []any{
+				map[string]any{"code": "W_IR_NOT_VALIDATED", "severity": "warning", "message": "translation validation of the lowering failed; ir stays not_verified: [failed for Domain.X.evolve]"},
+				map[string]any{"code": "I_TRIVIAL_INVARIANT", "severity": "info", "message": "the model invariant is `True`"},
+			}}))
 	case "ok_unverified": // lies: ok but model not verified
 		r := okResp(req.ID, nil)
 		r["verification"] = map[string]any{"model": "not_verified", "ir": "not_verified", "backend": "not_verified", "emission": "not_verified"}
