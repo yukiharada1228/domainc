@@ -19,6 +19,6 @@
 - 生成物・manifest に時刻・絶対パスを含めない。
 
 ## 追記（#175）: manifest の診断
-- manifest に `diagnostics`（worker の警告: `code`・`severity`・`message`）を記録する。警告がなければキーを書かない（既存の manifest は変わらない）。
+- manifest に `diagnostics`（worker の診断のうち severity が `warning` のもの: `code`・`severity`・`message`）を記録する。`info`（`I_TRIVIAL_INVARIANT` など）はコマンドの出力だけに出す。警告がなければキーを書かない（既存の manifest は変わらない）。
 - 例: `generate --backend verified` で翻訳検証が失敗したときの `W_IR_NOT_VALIDATED`。メッセージの先頭に、失敗した Lean の定義名（`failed for Reservation.evolve`）を出す。CI は manifest だけで `ir=not_verified` の理由を追える。
 - 診断は情報であり、検証値（`verification`）の判定には使わない。
