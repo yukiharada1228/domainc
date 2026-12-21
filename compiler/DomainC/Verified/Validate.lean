@@ -303,6 +303,14 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
       let args := (idx.zip combo).map fun (q, o) => o.getD s!"a{q}"
       let lam := if binders.isEmpty then s!"hc_{j} {" ".intercalate args}" else s!"fun {" ".intercalate binders} => hc_{j} {" ".intercalate args}"
       s!"  have hc_{j}_s{m} := {lam}\n  try simp only [{convNorm}] at hc_{j}_s{m}\n")
+    -- #179: a constant argument containing enums (a record literal
+    -- `⟨.a, n⟩`, `some .a`, `[.a, .b]`) is an IR literal on one side and a
+    -- Lean constructor on the other, so the callee's theorem does not apply
+    -- forwards. As a last step, rewrite the Lean calls back into IR calls
+    -- with the callee's theorems (`← hc_j`) and close the rest, which then
+    -- differs only by unfolding `ToIR.conv`, by `rfl` (kernel-checked).
+    let lateS := if callees.isEmpty then "" else
+      s!"  all_goals try ((simp only [{", ".intercalate (callees.map (s!"← hc_{·}"))}]); rfl)\n"
     let hcList := hcList0 ++ String.join (callees.flatMap fun j => (List.range (combosOf j).length).map (s!", hc_{j}_s{·}"))
     let haveS := String.join (callees.map fun j => s!"  have hc_{j} := @tvc_{j}\n  try simp only [{convNorm}] at hc_{j}\n" ++ specSrc j)
     let introS := (if xs.isEmpty then "" else s!"  intro {" ".intercalate xs}\n") ++ haveS
@@ -351,7 +359,7 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     let desugarS := ", ".intercalate (["foldl_cons_map", "foldl_cons_filter", "foldl_or_any", "foldl_and_all", "foldl_find_rev",
       "foldl_cons_filter_prop", "foldl_cons_filter_not", "foldl_find_rev_prop", "foldr_find", "foldr_find_prop", "foldl_cons_filter_map_prop", "foldl_cons_filter_map_not"].flatMap fun l => [s!"DomainC.Verified.{l}", s!"DomainC.Verified.{l}_ir"]) ++
       ", List.map_reverse, List.reverse_reverse, List.map_map, List.filter_map, List.any_map, List.all_map, List.find?_map, Function.comp_def, Option.or_none, DomainC.Verified.conv_option_map"
-    let part4 := foldStep ++ s!"  all_goals try dsimp only [{simpS}]\n  all_goals try simp only [{desugarS}]\n  all_goals try simp [{desugarS}{hcList}]\n  all_goals try ((intros; (repeat' split) <;> simp_all <;> try omega); done)\n  all_goals first | done | ((repeat' split) <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | (split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | skip\n  all_goals try ((repeat' split) <;> (try subst_vars) <;> simp_all <;> try omega)\n  all_goals ((repeat' (first | (split at *) | done)) <;> (try subst_vars) <;> (try dsimp only [DomainC.IR.Ty.denote] at *) <;> (try omega) <;> (try simp_all) <;> (try omega))\n  all_goals try ((intros; split <;> simp_all); done)\n  all_goals (try simp only [Fin.ext_iff] at *) <;> (try simp_all)\n\n"
+    let part4 := foldStep ++ s!"  all_goals try dsimp only [{simpS}]\n  all_goals try simp only [{desugarS}]\n  all_goals try simp [{desugarS}{hcList}]\n  all_goals try ((intros; (repeat' split) <;> simp_all <;> try omega); done)\n  all_goals first | done | ((repeat' split) <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | (split <;> (repeat' (first | (split at *) | done)) <;> (try simp_all) <;> (try subst_vars) <;> (try simp_all) <;> (try (rename_i e; subst e)) <;> simp_all <;> try omega; done) | skip\n  all_goals try ((repeat' split) <;> (try subst_vars) <;> simp_all <;> try omega)\n  all_goals ((repeat' (first | (split at *) | done)) <;> (try subst_vars) <;> (try dsimp only [DomainC.IR.Ty.denote] at *) <;> (try omega) <;> (try simp_all) <;> (try omega))\n  all_goals try ((intros; split <;> simp_all); done)\n  all_goals (try simp only [Fin.ext_iff] at *) <;> (try simp_all)\n{lateS}\n"
     -- (#146, last line: an enum compared with a literal whose `Fin` bound is
     -- unnormalised, e.g. `conv r.st = (1 : Fin (2 + 2))`, is compared by value)
     -- (previous line: a value split out of an `Option` is substituted, and its
