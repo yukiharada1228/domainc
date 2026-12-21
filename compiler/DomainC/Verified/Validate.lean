@@ -381,8 +381,44 @@ def validationParts (module : Name) (defs : List Def) (sigs : List Frontend.Lean
         let vars := pats.flatMap (·.2)
         let tms := pats.map (·.1)
         s!"theorem tvc_{i} : ∀ {" ".intercalate vars}, (ir_{i}).eval (.cons (DomainC.Verified.ToIR.conv {nestConv tms}) .nil) = DomainC.Verified.ToIR.conv (@{sig.decl} {" ".intercalate tms}) := by\n  intros; exact tv_{i} {" ".intercalate (xs.map fun _ => "_")}\n\n"
-    pure (d.id, part1 ++ part2 ++ part3 ++ part4, part5 ++ part6 ++ part7)
-  (s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option linter.unusedSimpArgs false\n\n" ++
+    -- #186: one variant parameter (a command or an event): prove the theorem
+    -- per constructor (`tv_i_k`, independent theorems Lean can elaborate in
+    -- parallel) and assemble `tv_i` from them by `cases`. The statement of
+    -- `tv_i` (and so `e2e_i`, `tvc_i`) is unchanged.
+    let variantIdx := (List.range argTys.length).filter fun q => match argTys[q]? with
+      | some t => t.isVariant && (match t with | .named _ cs _ => cs.length ≥ 2 | _ => false)
+      | none => false
+    let perCtor : Option String := match progressive, variantIdx with
+      | true, [q] => match argTys[q]? with
+        | some (.named vn cs inner) =>
+          let leaves := (inner.alternatives cs.length).getD []
+          let nFields (l : Ty) : Nat := match l with
+            | .named _ fs li => ((li.components fs.length).getD []).length
+            | _ => 0
+          let xq := s!"x{q}"
+          let lemma := fun (k : Nat) (c : String) (l : Ty) =>
+            let fs := (List.range (nFields l)).map fun j => s!"{xq}_{q}_{k}_{j}"
+            let ctorTm := if fs.isEmpty then s!"@{vn}.{c}" else s!"(@{vn}.{c} {" ".intercalate fs})"
+            let xsK := xs.map fun x => if x == xq then ctorTm else x
+            let bindK := (xs.zip sig.params).flatMap fun (x, t) => if x == xq then fs else [s!"({x} : {t})"]
+            let quantK := if bindK.isEmpty then "" else s!"∀ {" ".intercalate bindK}, "
+            let introK := (xs.flatMap fun x => if x == xq then fs else [x])
+            let enumK := splits.filter fun t => t.startsWith s!"try cases {xq}_{q}_{k}_"
+            let otherSplits := splits.filter fun t => !(t.startsWith s!"rcases {xq} ") && !(t.startsWith s!"try cases {xq}_")
+            let splitK := String.join ((enumK ++ otherSplits).map fun t => s!"  all_goals ({t}) <;> (try simp)\n")
+            let destrK := String.join ((onAllGoals obtains).map fun t => s!"  {t}\n")
+            s!"theorem tv_{i}_{k} : {quantK}(ir_{i}).eval (.cons (DomainC.Verified.ToIR.conv {nestConv xsK}) .nil) = DomainC.Verified.ToIR.conv (@{sig.decl} {" ".intercalate xsK}) := by\n" ++
+              (if introK.isEmpty then "" else s!"  intro {" ".intercalate introK}\n") ++ haveS ++ destrK ++ unfoldS ++ splitK ++ part4
+          let lemmas := String.join (((List.range cs.length).zip (cs.zip leaves)).map fun (k, (c, l)) => lemma k c l)
+          let arms := ((List.range cs.length).zip (cs.zip leaves)).map fun (k, (c, l)) =>
+            let as := (List.range (nFields l)).map (s!"a{·}")
+            let args := xs.flatMap fun x => if x == xq then as else [x]
+            s!"  | {c}{String.join (as.map (" " ++ ·))} => exact tv_{i}_{k} {" ".intercalate args}"
+          some (lemmas ++ part2 ++ s!"  intro {" ".intercalate xs}\n  cases {xq} with\n" ++ "\n".intercalate arms ++ "\n\n")
+        | _ => none
+      | _, _ => none
+    pure (d.id, part1 ++ (perCtor.getD (part2 ++ part3 ++ part4)), part5 ++ part6 ++ part7)
+  (s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option Elab.async true\nset_option linter.unusedSimpArgs false\n\n" ++
     "\n\n".intercalate insts ++ "\n\n", thms)
 
 /-- Generate the validation file for an entry. -/
