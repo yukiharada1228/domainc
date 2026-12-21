@@ -1,0 +1,23 @@
+schema_version = 1
+
+[project]
+root = "."
+entry = "Pipeline"
+
+[compiler]
+verification = "strict"
+
+[output]
+target = "typescript"
+dir = "generated"
+
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Pipeline"
+module = "Pipeline"
+source = "spec/Pipeline.lean"
+data_decider = true
+safety = ["Pipeline.replay_eq"]
+ir_decls = ["Pipeline.initial", "Pipeline.decide", "Pipeline.evolve", "Pipeline.replay"]

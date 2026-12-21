@@ -182,11 +182,24 @@ states by accepted commands (bounded breadth-first), paired with the sampled
 commands. Boundary samples alone rarely give a state where a later command
 (approve, finalize, …) succeeds. These are extra differential cases; their
 expected results come from the same evaluator, and nothing is claimed about
-reachability. -/
-def reachedDecideArgs (dec evo : Def) (ini : Option Def) (cap : Nat := 64) (depth : Nat := 3)
-    (maxStates : Nat := 128) : Except String (List Json) := do
-  let .prod sTy cTy := dec.param | return []
+reachability.
+
+#174: at each level at most `perAlt` new states are kept *per command
+alternative that produced them* (round robin), so cheap commands that change
+many fields (adding items, restocking) cannot crowd out the states a long
+preparation needs (hold → confirm → fulfil); the exploration goes `depth`
+levels deep. Kept cases are bucketed by (alternative, `ok` or the error), so
+every error kind the exploration meets gets cases. Returns the cases and the
+names of the command alternatives with no accepted case (reported by the
+caller: the bounds are a sampling, not a search). -/
+def reachedDecideArgs (dec evo : Def) (ini : Option Def) (cap : Nat := 64) (depth : Nat := 6)
+    (perAlt : Nat := 2) (maxStates : Nat := 256) : Except String (List Json × List String) := do
+  let .prod sTy cTy := dec.param | return ([], [])
   let cmds := samples cap cTy
+  let nAlt := (alternatives (match cTy with | .named _ _ t => t | t => t)).length
+  let altNames : List String := match cTy with
+    | .named _ cs _ => if cs.length == nAlt then cs else (List.range nAlt).map toString
+    | _ => (List.range nAlt).map toString
   let starts := (← match ini with
     | some i => do pure [← i.evalJson Json.null]
     | none => pure []) ++ (samples cap sTy)
@@ -194,7 +207,7 @@ def reachedDecideArgs (dec evo : Def) (ini : Option Def) (cap : Nat := 64) (dept
   let mut reached : List Json := []
   let mut frontier := starts
   for _ in [0:depth] do
-    let mut next : List Json := []
+    let mut byAlt : Array (List Json) := Array.replicate nAlt []
     for s in frontier do
       for c in cmds do
         let r ← dec.evalJson (Json.arr #[s, c])
@@ -202,34 +215,47 @@ def reachedDecideArgs (dec evo : Def) (ini : Option Def) (cap : Nat := 64) (dept
           let evs ← r.getObjValAs? (Array Json) "value"
           let mut st := s
           for ev in evs do st ← evo.evalJson (Json.arr #[st, ev])
-          if seen.length < maxStates && !seen.contains st then
-            seen := seen ++ [st]
-            reached := reached ++ [st]
-            next := next ++ [st]
+          let k := altIndex nAlt c
+          if !seen.contains st && (byAlt[k]?.getD []).length < perAlt * 8 && !(byAlt[k]?.getD []).contains st then
+            byAlt := byAlt.modify k (· ++ [st])
+    let mut next : List Json := []
+    for st in roundRobin (byAlt.toList.map (spread perAlt ·)) do
+      if seen.length < maxStates && !seen.contains st then
+        seen := seen ++ [st]
+        reached := reached ++ [st]
+        next := next ++ [st]
     frontier := next
   -- every reached state against every command; keep a bounded number per
-  -- (command alternative, Ok/Error), so each command kind gets accepted and
-  -- rejected cases whenever the exploration produced any
-  let nAlt := (alternatives (match cTy with | .named _ _ t => t | t => t)).length
+  -- (command alternative, outcome)
   let per := max 1 (cap / (2 * nAlt))
-  let mut kept : List (Nat × Bool × Json) := []
-  for st in reached do
-    for c in cmds do
+  -- the final pass tries a wider command sample than the exploration (a
+  -- conflict between two commands, e.g. a second booking by the same
+  -- customer, needs two samples that agree on some fields)
+  let wide := samples (4 * cap) cTy
+  let mut kept : List (Nat × String × Json) := []
+  for st in starts ++ reached do
+    for c in wide do
       let k := altIndex nAlt c
-      let ok := match (← dec.evalJson (Json.arr #[st, c])).getObjValAs? String "_tag" with
-        | .ok "Ok" => true
-        | _ => false
-      if (kept.filter fun (k', ok', _) => k' == k && ok' == ok).length < per then
-        kept := kept ++ [(k, ok, Json.arr #[st, c])]
-  return kept.map (·.2.2)
+      let r ← dec.evalJson (Json.arr #[st, c])
+      let o := match r.getObjValAs? String "_tag" with
+        | .ok "Ok" => "ok"
+        | _ => (r.getObjVal? "error").toOption.map (·.compress) |>.getD "error"
+      if (kept.filter fun (k', o', _) => k' == k && o' == o).length < per then
+        kept := kept ++ [(k, o, Json.arr #[st, c])]
+  let missing := (List.range nAlt).filter (fun k => !kept.any fun (k', o, _) => k' == k && o == "ok") |>.map fun k => altNames.getD k (toString k)
+  return (kept.map (·.2.2), missing)
 
 /-- Fixtures for exported IR definitions. A sample the Lean evaluator cannot
-decode/evaluate is an error (never silently dropped). -/
-def irFixtures (defs : List Def) (capPerDef : Nat := 64) : Except String Json := do
+decode/evaluate is an error (never silently dropped). Also returns the
+command alternatives no accepted `decide` case was found for (#174). -/
+def irFixtures (defs : List Def) (capPerDef : Nat := 64) : Except String (Json × List String) := do
   let mut cases : Array Json := #[]
-  let extra : List (String × List Json) ← match findDecider defs with
-    | some (dec, evo, ini) => do pure [(dec.id, ← reachedDecideArgs dec evo ini capPerDef)]
-    | none => pure []
+  let em : List (String × List Json) × List String ← match findDecider defs with
+    | some (dec, evo, ini) => do
+      let (xs, miss) ← reachedDecideArgs dec evo ini capPerDef
+      pure ([(dec.id, xs)], miss)
+    | none => pure ([], [])
+  let (extra, missing) := em
   for d in defs.filter (·.export_) do
     let ss := (samples capPerDef d.param).take capPerDef
     if ss.isEmpty then throw s!"no samples for {d.id}"
@@ -238,7 +264,7 @@ def irFixtures (defs : List Def) (capPerDef : Nat := 64) : Except String Json :=
       match d.evalJson arg with
       | .ok v => cases := cases.push (Json.mkObj [("fn", tsName d.id), ("decl", d.id), ("arg", arg), ("expected", v)])
       | .error m => throw s!"cannot evaluate {d.id} on generated sample {arg.compress}: {m}"
-  return Json.mkObj [("kind", "ir"), ("cases", Json.arr cases)]
+  return (Json.mkObj [("kind", "ir"), ("cases", Json.arr cases)], missing)
 
 /-- Fixtures for a finite machine: every table row with its events. -/
 def machineFixtures (d : MachineData) : Except String Json := do

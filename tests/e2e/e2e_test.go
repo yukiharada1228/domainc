@@ -1853,6 +1853,42 @@ func TestBookingApp(t *testing.T) {
 	}
 }
 
+// #174: a command needing four earlier commands (open → pack → weigh →
+// label → ship, each checking a token no sampled state has) gets accepted
+// decide fixtures although another command (bump) makes a new state for
+// every sample; a command that is never accepted is reported, not hidden.
+func TestTestgenDeepCoverage(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "tests", "e2e", "testdata", "deep-pipeline")+"/.", ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	if code := a.Run(context.Background(), []string{"testgen", "--entry", "Pipeline", "--out", "fixtures"}); code != 0 {
+		t.Fatalf("testgen: %d\n%s%s", code, o.String(), e.String())
+	}
+	log := o.String() + e.String()
+	if !strings.Contains(log, "W_TESTGEN_COVERAGE") || !strings.Contains(log, "[never]") {
+		t.Errorf("the never-accepted command should be reported:\n%s", log)
+	}
+	fb, err := os.ReadFile(filepath.Join(ws, "fixtures", "pipeline.fixtures.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decideOutcomes(t, fb, "Pipeline_decide", 7)
+	for k := 0; k <= 5; k++ {
+		if got[fmt.Sprintf("%d/Ok", k)] == 0 {
+			t.Errorf("command %d has no accepted decide fixture: %v", k, got)
+		}
+	}
+	if got["6/Ok"] != 0 || got["6/Error"] == 0 {
+		t.Errorf("never: %v", got)
+	}
+}
+
 // decideOutcomes counts decide fixtures per (command alternative, outcome);
 // the alternative is the Inr depth of the command (n alternatives).
 func decideOutcomes(t *testing.T, fixtures []byte, fn string, n int) map[string]int {
