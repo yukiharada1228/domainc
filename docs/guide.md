@@ -132,7 +132,7 @@ Go と Rust の出力について:
 - Go（`--target go`）は、`package <ドメイン名の小文字>` の 1 ファイルです。自分のモジュールの中のディレクトリに置けば、そのまま import できます。
 - Rust（`--target rust`）は、1 つのモジュールのファイルです。`#[path = "gen/approval.rs"] mod approval;` として取り込むか、`rustc --crate-type lib` でライブラリにします。
 - どちらも外部依存はありません（標準ライブラリだけ）。
-- Go / Rust の出力は証明の対象外です（`backend` / `emission` は `not_verified`）。`domainc testgen` の fixture（Lean の参照意味論での期待値）と照合して確かめます。Go の `Entries`、Rust の `call_entry` は、fixture と同じ JSON 形式で関数を呼べます。domainc の CI では、TS / Go / Rust のすべての出力を fixture と照合しています。
+- Go / Rust の出力は証明の対象外です（`backend` / `emission` は `not_verified`）。`domainc testgen` の fixture（Lean の参照意味論での期待値）と照合して確かめます。Go の `Entries`、Rust の `call_entry` は、fixture と同じ JSON 形式で関数を呼べます。データ付き Decider の `decide` のケースには、初期状態と標本の状態から受理されたコマンドで到達した状態も使います。各段で、状態を作ったコマンドの種類ごとに数を抑えて探索するので、準備に何手もかかるコマンド（予約 → 確定 → 出荷など）も受理のケースが得られます（#174）。domainc の CI では、TS / Go / Rust のすべての出力を fixture と照合しています。
 
 `domainc-manifest.json` の `verification` が、何が証明済みかを示します。
 
@@ -202,5 +202,6 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 | `E_PROJECT_LEAN_NOT_TRUSTED` | `domainc.toml` に `[trust] run_project_lean = true` を書く（信頼できるリポジトリでだけ） |
 | `E_NO_MACHINE`（explore / graph） | データ付き Decider では `graph --abstract`（`abstraction` を登録）と `testgen` を使う |
 | `W_IR_NOT_VALIDATED` | 翻訳検証が失敗し、`ir` は `not_verified` のまま。メッセージの先頭に失敗した定義名（`failed for …`）、続いて未解決のゴールが出る。同じ内容が manifest の `diagnostics` にも残る（#175）。安全側の失敗なので、誤って verified と表示されることはない |
+| `W_TESTGEN_COVERAGE`（testgen） | 列挙したコマンドでは、受理される `decide` のケースが見つからなかった。探索は有界（深さ 6、各段でコマンドの種類ごとに 2 状態、最大 256 状態）で、見つからないことは「受理されない」ことの証明ではない。必要なら自分のテストで受理の経路を書く |
 | 証明が heartbeat の上限を超える | `decide` 全体を `repeat' split` しない（`docs/proof-recipe.md`） |
 | `library constant … is not in the allow-list` | 許可リスト外の関数。上の「書けるもの」で書き直す |
