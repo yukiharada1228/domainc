@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/yukiharada1228/domainc/internal/cli"
+	"github.com/yukiharada1228/domainc/internal/project"
 	"github.com/yukiharada1228/domainc/internal/protocol"
 	"github.com/yukiharada1228/domainc/internal/runner"
 	"github.com/yukiharada1228/domainc/internal/toolchain"
@@ -1850,6 +1851,54 @@ func TestBookingApp(t *testing.T) {
 	}
 	if code, _ := runCLIHere(t, "graph", "--entry", "Booking", "--abstract", "--depth", "9"); code != protocol.ExitInput {
 		t.Errorf("--depth 9 should be refused: %d", code)
+	}
+}
+
+// #175: when translation validation fails, the manifest records why (the
+// warning), the message names the Lean definition, and `ir` stays
+// not_verified; a generation without warnings writes no diagnostics.
+func TestIRNotValidatedInManifest(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "tests", "e2e", "testdata", "ir-not-validated")+"/.", ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Probe", "--backend", "verified", "--out", "gen"}); code != 0 {
+		t.Fatalf("generate: %d\n%s%s", code, o.String(), e.String())
+	}
+	var m project.Manifest
+	b, _ := os.ReadFile(filepath.Join(ws, "gen", "domainc-manifest.json"))
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Verification.IR != "not_verified" || m.Verification.Backend != "verified" {
+		t.Errorf("verification: %+v", m.Verification)
+	}
+	found := false
+	for _, d := range m.Diagnostics {
+		if d.Code == "W_IR_NOT_VALIDATED" && d.Severity == "warning" && strings.Contains(d.Message, "failed for Probe.useRec") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("manifest diagnostics should name the failing definition: %+v", m.Diagnostics)
+	}
+	if !strings.Contains(o.String()+e.String(), "failed for Probe.useRec") {
+		t.Errorf("CLI output should name the failing definition:\n%s%s", o.String(), e.String())
+	}
+	// the default backend has nothing to warn about: no diagnostics key
+	o.Reset()
+	e.Reset()
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Probe", "--out", "plain"}); code != 0 {
+		t.Fatalf("generate: %d\n%s%s", code, o.String(), e.String())
+	}
+	pb, _ := os.ReadFile(filepath.Join(ws, "plain", "domainc-manifest.json"))
+	if strings.Contains(string(pb), `"diagnostics"`) {
+		t.Errorf("a clean generation should write no diagnostics:\n%s", pb)
 	}
 }
 

@@ -17,3 +17,8 @@
 - CLI は worker 応答の整合性も検査する: `model=verified` なら義務が 1 件以上かつ全て `proved`、status は `ok`。worker が sha256 を申告したらプロトコルエラー。
 - 手書きファイルの保護は既存 manifest の記載に依存する。manifest を手で編集・複製すると保護は効かない。
 - 生成物・manifest に時刻・絶対パスを含めない。
+
+## 追記（#175）: manifest の診断
+- manifest に `diagnostics`（worker の警告: `code`・`severity`・`message`）を記録する。警告がなければキーを書かない（既存の manifest は変わらない）。
+- 例: `generate --backend verified` で翻訳検証が失敗したときの `W_IR_NOT_VALIDATED`。メッセージの先頭に、失敗した Lean の定義名（`failed for Reservation.evolve`）を出す。CI は manifest だけで `ir=not_verified` の理由を追える。
+- 診断は情報であり、検証値（`verification`）の判定には使わない。

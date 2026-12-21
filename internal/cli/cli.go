@@ -317,7 +317,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 		tgt = "fixtures"
 	}
 	m := project.Manifest{SchemaVersion: 1, Entry: *entry, Target: tgt, ProtocolVersion: protocol.Version,
-		Verification: r.Verification, Obligations: r.Obligations, Artifacts: arts}
+		Verification: r.Verification, Obligations: r.Obligations, Artifacts: arts, Diagnostics: r.Diagnostics}
 	es, err := eventSchemasOf(r)
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)

@@ -1,0 +1,22 @@
+schema_version = 1
+
+[project]
+root = "."
+entry = "Probe"
+
+[compiler]
+verification = "strict"
+
+[output]
+target = "typescript"
+dir = "generated"
+
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Probe"
+module = "Probe"
+source = "spec/Probe.lean"
+safety = ["Probe.useRec_id"]
+ir_decls = ["Probe.score", "Probe.useRec"]

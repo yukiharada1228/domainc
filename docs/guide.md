@@ -201,6 +201,6 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 |---|---|
 | `E_PROJECT_LEAN_NOT_TRUSTED` | `domainc.toml` に `[trust] run_project_lean = true` を書く（信頼できるリポジトリでだけ） |
 | `E_NO_MACHINE`（explore / graph） | データ付き Decider では `graph --abstract`（`abstraction` を登録）と `testgen` を使う |
-| `W_IR_NOT_VALIDATED` | 翻訳検証が失敗し、`ir` は `not_verified` のまま。メッセージに未解決のゴールが出る。安全側の失敗なので、誤って verified と表示されることはない |
+| `W_IR_NOT_VALIDATED` | 翻訳検証が失敗し、`ir` は `not_verified` のまま。メッセージの先頭に失敗した定義名（`failed for …`）、続いて未解決のゴールが出る。同じ内容が manifest の `diagnostics` にも残る（#175）。安全側の失敗なので、誤って verified と表示されることはない |
 | 証明が heartbeat の上限を超える | `decide` 全体を `repeat' split` しない（`docs/proof-recipe.md`） |
 | `library constant … is not in the allow-list` | 許可リスト外の関数。上の「書けるもの」で書き直す |
