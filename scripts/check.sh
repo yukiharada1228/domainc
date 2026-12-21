@@ -56,7 +56,10 @@ echo "== package + install smoke (relocated install, no repo paths)"
 archive="$(scripts/package.sh | tail -1)"
 scripts/install-smoke.sh "$archive" | tail -1
 
-echo "== user project from the package (examples/approval)"
-scripts/user-smoke.sh "$archive" | tail -1
+echo "== user projects from the package (examples/approval, examples/reservation)"
+# METRICS: timings, testgen cases and generated lines of both domains (#176)
+smoke_out="$(scripts/user-smoke.sh "$archive")" || { echo "$smoke_out" | tail -20; echo "user smoke failed"; exit 1; }
+echo "$smoke_out" | grep -E '^(METRICS|USER SMOKE OK)'
+
 
 echo "ALL CHECKS PASSED"
