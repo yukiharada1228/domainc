@@ -293,9 +293,11 @@ def check_enumArgUpdate : IO Bool := do
     unless (mutU.zip (defsA.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "EnumArgUpdateFix.evolve" && !(a.body == b.body)) do
       IO.eprintln s!"{what} mutation did not apply"; return false
     let .ok mutA := IR.checkModule mutU | IO.eprintln s!"{what} mutation does not type-check"; return false
-    let (okM, _) ← Verified.validateLowering `Tests.Fixtures.EnumArgUpdate mutA sigsA
-    IO.println s!"{if okM then "FAIL" else "PASS"} {what} is rejected"
-    return !okM
+    let (okM, msgsM) ← Verified.validateLowering `Tests.Fixtures.EnumArgUpdate mutA sigsA
+    -- #175: the message names the Lean definition that failed
+    let named := msgsM.head? == some "failed for EnumArgUpdateFix.evolve"
+    IO.println s!"{if okM || !named then "FAIL" else "PASS"} {what} is rejected (named: {msgsM.head?})"
+    return !okM && named
   -- mutation 1: `toB` passes `.c` instead of `.b` to the helper
   let m1 ← mutate "a wrong enum constant passed to the helper" fun
     | .enumLit t 1 => some (.enumLit t 2)

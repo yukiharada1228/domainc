@@ -586,7 +586,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           let o : Obligation := { id := "ir.translation_validation", status := "proved", decl := "DomainC.IRValidation.tv_*", statement := stmt, axioms := #[] }
           obsV := obsV.push o
         else
-          let msg := s!"translation validation of the lowering failed; ir stays not_verified: {msgs.take 3}"
+          let msg := s!"translation validation of the lowering failed; ir stays not_verified: {msgs.take 4}"
           let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := msg }
           diagsV := diagsV.push dg
     return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV, diagnostics := diagsV, result }

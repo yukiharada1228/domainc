@@ -157,6 +157,9 @@ type Manifest struct {
 	Obligations     []protocol.Obligation `json:"obligations"`
 	Artifacts       []protocol.Artifact   `json:"artifacts"`
 	EventSchemas    []EventSchema         `json:"eventSchemas,omitempty"`
+	// Diagnostics are the worker's warnings for this output (#175), e.g.
+	// why `ir` stayed not_verified; omitted when there are none.
+	Diagnostics []protocol.Diagnostic `json:"diagnostics,omitempty"`
 }
 
 // EventSchema identifies the latest event schema of an event-sourced entry

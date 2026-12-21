@@ -317,7 +317,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 		tgt = "fixtures"
 	}
 	m := project.Manifest{SchemaVersion: 1, Entry: *entry, Target: tgt, ProtocolVersion: protocol.Version,
-		Verification: r.Verification, Obligations: r.Obligations, Artifacts: arts}
+		Verification: r.Verification, Obligations: r.Obligations, Artifacts: arts, Diagnostics: warningsOf(r.Diagnostics)}
 	es, err := eventSchemasOf(r)
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
@@ -548,4 +548,17 @@ func (a *App) graph(ctx context.Context, args []string) int {
 		fmt.Fprint(a.Stdout, res.Mermaid)
 	}
 	return code
+}
+
+// warningsOf keeps the warnings for the manifest (#175): information-level
+// diagnostics stay in the command output only, so manifests without
+// warnings are unchanged.
+func warningsOf(ds []protocol.Diagnostic) []protocol.Diagnostic {
+	var w []protocol.Diagnostic
+	for _, d := range ds {
+		if d.Severity == "warning" {
+			w = append(w, d)
+		}
+	}
+	return w
 }
