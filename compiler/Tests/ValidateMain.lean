@@ -11,6 +11,7 @@ import Tests.Fixtures.Helpers
 import Tests.Fixtures.SingleField
 import Tests.Fixtures.EnumWildcard
 import Tests.Fixtures.EnumArgUpdate
+import Tests.Fixtures.RecordEnumArg
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -308,6 +309,39 @@ def check_enumArgUpdate : IO Bool := do
     | _ => none
   return okA && m1 && m2
 
+def check_recordEnumArg : IO Bool := do
+  -- #179: a record literal with an enum constant passed to a helper
+  let envR ← Verification.loadEnv #[`Tests.Fixtures.RecordEnumArg, `DomainC]
+  let nsR := [``RecordEnumArgFix.score, ``RecordEnumArgFix.useRec, ``RecordEnumArgFix.opt, ``RecordEnumArgFix.useOpt,
+              ``RecordEnumArgFix.lst, ``RecordEnumArgFix.useLst]
+  let (resR, _, _) ← (Frontend.lowerDeclsWithSigs nsR).toIO ctx { env := envR }
+  let (defsR, sigsR) ← match resR with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"RecordEnumArg lowering failed: {d.render}"; return false
+  let (okR, msgsR) ← Verified.validateLowering `Tests.Fixtures.RecordEnumArg defsR sigsR
+  IO.println s!"{if okR then "PASS" else "FAIL"} record / option / list literals with enum constants passed to helpers validate {msgsR.take 2}"
+  -- mutation: the record literal carries `.b` instead of `.a`
+  let mutU := defsR.map fun d =>
+    if d.id == "RecordEnumArgFix.useRec" then
+      { d.erase with body := (rewriteFirst (fun | .enumLit t 0 => some (.enumLit t 1) | _ => none) d.erase.body).getD d.erase.body }
+    else d.erase
+  unless (mutU.zip (defsR.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "RecordEnumArgFix.useRec" && !(a.body == b.body)) do
+    IO.eprintln "record-enum mutation did not apply"; return false
+  let .ok mutR := IR.checkModule mutU | IO.eprintln "record-enum mutation does not type-check"; return false
+  let (okM, _) ← Verified.validateLowering `Tests.Fixtures.RecordEnumArg mutR sigsR
+  IO.println s!"{if okM then "FAIL" else "PASS"} a wrong enum constant in the record literal is rejected"
+  -- mutation: `some .b` becomes `some .a`
+  let mutU2 := defsR.map fun d =>
+    if d.id == "RecordEnumArgFix.useOpt" then
+      { d.erase with body := (rewriteFirst (fun | .enumLit t 1 => some (.enumLit t 0) | _ => none) d.erase.body).getD d.erase.body }
+    else d.erase
+  unless (mutU2.zip (defsR.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "RecordEnumArgFix.useOpt" && !(a.body == b.body)) do
+    IO.eprintln "option-enum mutation did not apply"; return false
+  let .ok mutR2 := IR.checkModule mutU2 | IO.eprintln "option-enum mutation does not type-check"; return false
+  let (okM2, _) ← Verified.validateLowering `Tests.Fixtures.RecordEnumArg mutR2 sigsR
+  IO.println s!"{if okM2 then "FAIL" else "PASS"} a wrong enum constant under `some` is rejected"
+  return okR && !okM && !okM2
+
 /-- Every check: genuine lowering validates and every mutation is rejected.
 #130: `scripts/check.sh` runs each in its own process (memory is not
 reclaimed between environments within one process). -/
@@ -323,7 +357,8 @@ def checks : List (String × IO Bool) := [
   ("helpers", check_helpers),
   ("singleField", check_singleField),
   ("enumWildcard", check_enumWildcard),
-  ("enumArgUpdate", check_enumArgUpdate)
+  ("enumArgUpdate", check_enumArgUpdate),
+  ("recordEnumArg", check_recordEnumArg)
 ]
 
 def main (args : List String) : IO UInt32 := do
