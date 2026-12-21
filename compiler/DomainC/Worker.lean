@@ -282,6 +282,8 @@ def projectEntry (entries : List Entry) (p : Json) (method : String) : IO (Excep
                projectRoot := some (System.FilePath.mk root) }
 
 def handle (entries : List Entry) (req : Request) : IO Response := do
+  let tStart ← IO.monoMsNow
+  let wantTimings := (req.params.getObjValAs? Bool "timings").toOption.getD false
   if req.method == "version" then
     return { id := req.id, status := .ok, result := Json.mkObj [
       ("protocol", (Protocol.version : Json)), ("compiler", compilerVersion),
@@ -335,6 +337,8 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     else if errors.any (fun d => proofCodes.contains d.code) then .proofFailed else .inputError
   let base : Response := { id := req.id, status,
                            diagnostics := diags, verification := ver, obligations := obs }
+  -- #184: durations of the phases (only reported when params.timings)
+  let mut tms : Array (String × Nat) := #[("model gate (load, audit)", (← IO.monoMsNow) - tStart)]
   match req.method with
   | "check" | "lower" =>
     if e.irDecls.isEmpty then
@@ -504,6 +508,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       return errResp req.id .unsupported "E_BACKEND" "the verified backend covers pure IR logic only (entries without a state machine)"
     -- the verified backend's claim rests on this theorem: audit it too
     let mut obsV := obs
+    let tCC ← IO.monoMsNow
     if backend == "verified" then
       let envV ← Verification.loadEnv #[`DomainC.Verified.Compile]
       let decl := ``DomainC.Verified.compile_correct
@@ -512,6 +517,8 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         let o : Obligation := { id := "backend.compile_correct", status := "proved", decl := decl.toString, statement := ← Verification.ppType envV decl, axioms := axs.map (·.toString) }
         obsV := obsV.push o
       | _ => return errResp req.id .internalError "E_BACKEND_PROOF" "DomainC.Verified.compile_correct failed the axiom audit"
+    if backend == "verified" then tms := tms.push ("compile_correct (load, audit)", (← IO.monoMsNow) - tCC)
+    let tEmit ← IO.monoMsNow
     let dir : System.FilePath := outDir
     let mut files : Array (String × String) := #[]
     if let some d := mdata then
@@ -563,14 +570,18 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     -- (DomainC.Verified.compile_correct); emission stays not_verified.
     let mut ver := if backend == "verified" then { base.verification with backend := "verified" } else base.verification
     let mut diagsV := diags
+    tms := tms.push ("lowering and emission", (← IO.monoMsNow) - tEmit)
     -- D17: translation validation of the lowering (kernel-checked per definition)
     if backend == "verified" then
+      let tLow ← IO.monoMsNow
       match ← lowerEntryWithSigs e with
       | .error m =>
         let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := m }
         diagsV := diagsV.push dg
       | .ok (defs, sigs) =>
-        let (ok0, msgs) ← Verified.validateLowering e.module defs sigs
+        tms := tms.push ("lowering with signatures (validation)", (← IO.monoMsNow) - tLow)
+        let (ok0, msgs, tv) ← Verified.validateLoweringTimed e.module defs sigs
+        tms := tms ++ (tv.map fun (n, ms) => (s!"translation validation: {n}", ms)).toArray
         -- review B4: the validated IR must be exactly the IR that was emitted
         let emittedDefs ← lowerEntryDefs e
         let same := match emittedDefs with
@@ -589,7 +600,9 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           let msg := s!"translation validation of the lowering failed; ir stays not_verified: {msgs.take 4}"
           let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := msg }
           diagsV := diagsV.push dg
-    return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV, diagnostics := diagsV, result }
+    tms := tms.push ("total (worker)", (← IO.monoMsNow) - tStart)
+    return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV, diagnostics := diagsV, result,
+                       timings := if wantTimings then tms else #[] }
   | m => return errResp req.id .inputError "E_UNKNOWN_METHOD" s!"unknown method '{m}'"
 
 def main (entries : List Entry) : IO UInt32 := do

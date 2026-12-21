@@ -44,6 +44,33 @@ def elabString (input : String) (displayName : String) (mainModule : Name) : IO 
   let s ← IO.processCommands inputCtx parserState cmdState
   return { env := s.commandState.env, messages := s.commandState.messages.toList }
 
+/-- Elaborate a file given as chunks, in order, with one environment and
+command state (#184): the first chunk holds the header. Equivalent to
+elaborating the concatenation (the same commands in the same order); each
+chunk is timed (milliseconds). Messages name the chunk in their file name. -/
+def elabChunks (chunks : List (String × String)) (displayName : String) (mainModule : Name) :
+    IO (ElabResult × List (String × Nat)) := do
+  let some (n0, c0) := chunks.head? | throw (IO.userError "elabChunks: no chunks")
+  let t0 ← IO.monoMsNow
+  let inputCtx := Parser.mkInputContext c0 s!"{displayName}[{n0}]"
+  let (header, parserState, messages) ← Parser.parseHeader inputCtx
+  let (env, messages) ← processHeader header {} messages inputCtx
+  let env := env.setMainModule mainModule
+  let s ← IO.processCommands inputCtx parserState (Command.mkState env messages {})
+  -- each call returns the messages of its own commands only: collect them
+  -- per chunk (otherwise a later chunk drops an earlier chunk's errors)
+  let mut msgs : List Message := s.commandState.messages.toList
+  let mut cmdState := { s.commandState with messages := {} }
+  let mut timings : List (String × Nat) := [(n0, (← IO.monoMsNow) - t0)]
+  for (n, c) in chunks.drop 1 do
+    let t ← IO.monoMsNow
+    let ictx := Parser.mkInputContext c s!"{displayName}[{n}]"
+    let s ← IO.processCommands ictx {} cmdState
+    msgs := msgs ++ s.commandState.messages.toList
+    cmdState := { s.commandState with messages := {} }
+    timings := timings ++ [(n, (← IO.monoMsNow) - t)]
+  return ({ env := cmdState.env, messages := msgs }, timings)
+
 /-- Range (start line, end line) of a declaration in `env`. -/
 def declLines (env : Environment) (n : Name) : IO (Option (Nat × Nat)) := do
   let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }

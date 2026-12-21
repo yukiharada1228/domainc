@@ -22,3 +22,9 @@
 - manifest に `diagnostics`（worker の診断のうち severity が `warning` のもの: `code`・`severity`・`message`）を記録する。`info`（`I_TRIVIAL_INVARIANT` など）はコマンドの出力だけに出す。警告がなければキーを書かない（既存の manifest は変わらない）。
 - 例: `generate --backend verified` で翻訳検証が失敗したときの `W_IR_NOT_VALIDATED`。メッセージの先頭に、失敗した Lean の定義名（`failed for Reservation.evolve`）を出す。CI は manifest だけで `ir=not_verified` の理由を追える。
 - 診断は情報であり、検証値（`verification`）の判定には使わない。
+
+## 追記（#184）: 所要時間の計測
+- リクエストの `params.timings: true` で、応答に `timings`（`name`・`ms` の配列）を付ける。省略時は付けない（通常の応答は変わらない）。
+- 項目: モデルのゲート、`compile_correct` の監査、lowering と出力、検証用の lowering、translation validation の前置き（instances）と定義ごとの `tv` / `e2e`、worker 全体。CLI は自分で測った全体（プロジェクトのビルドと worker の起動を含む）を先頭に加える。
+- 定義ごとに計るため、検証ファイルを定義ごとの塊に分けて、同じ環境・同じ順で elaborate する（`elabChunks`）。検査する定理と順序は変えない。
+- `domainc generate --timings` は表を標準エラーに、`--timings-json FILE` は JSON をファイルに出す。計測値は manifest に入れない（manifest は決定的なまま）。

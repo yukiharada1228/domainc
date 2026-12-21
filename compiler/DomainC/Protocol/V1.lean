@@ -68,15 +68,19 @@ structure Response where
   obligations : Array Obligation := #[]
   artifacts : Array String := #[]
   result : Json := Json.null
+  /-- #184: phase and per-definition durations (ms), only when requested. -/
+  timings : Array (String × Nat) := #[]
 
 def Response.toJson (r : Response) : Json :=
-  Json.mkObj [
+  let tm : List (String × Json) := if r.timings.isEmpty then [] else
+    [("timings", Json.arr (r.timings.map fun (n, ms) => Json.mkObj [("name", Json.str n), ("ms", (ms : Json))]))]
+  Json.mkObj <| [
     ("version", (version : Json)), ("id", r.id), ("status", r.status.toString),
     ("diagnostics", Json.arr (r.diagnostics.map Diagnostic.toJson)),
     ("verification", r.verification.toJson),
     ("obligations", Json.arr (r.obligations.map Obligation.toJson)),
     ("artifacts", Json.arr (r.artifacts.map fun (p : String) => Json.mkObj [("path", Json.str p)])),
-    ("result", r.result)]
+    ("result", r.result)] ++ tm
 
 structure Request where
   id : String

@@ -195,6 +195,10 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 - Nat / Int は、生成コードに同梱した `BigInt` です（外部依存なし）。`BigInt::from(5)`、`{}` での表示、`<` / `==` などの比較が使えます（#164）。リストの引数はスライス（`&[Event]`）で受け取ります。
 - JSON との変換は `approval::encode_event(&e).dump()` と `approval::decode_event(&Json::parse(text)?)` です（#163）。
 
+### 生成の所要時間を調べる
+
+`domainc generate --backend verified --timings` で、段階ごと・定義ごとの所要時間（ミリ秒）を標準エラーに表で出します。`--timings-json FILE` で同じ内容を JSON でも書き出します。verified の生成では、多くの場合 `translation validation: tv <定義名>` が大半を占めます（#184）。
+
 ## よくあるつまずき
 
 | 症状 | 対処 |

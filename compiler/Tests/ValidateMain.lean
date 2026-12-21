@@ -297,8 +297,11 @@ def check_enumArgUpdate : IO Bool := do
     let (okM, msgsM) ← Verified.validateLowering `Tests.Fixtures.EnumArgUpdate mutA sigsA
     -- #175: the message names the Lean definition that failed
     let named := msgsM.head? == some "failed for EnumArgUpdateFix.evolve"
-    IO.println s!"{if okM || !named then "FAIL" else "PASS"} {what} is rejected (named: {msgsM.head?})"
-    return !okM && named
+    -- the Lean errors (unsolved goals) reach the messages, not only the
+    -- audit's verdict (#184: the file is elaborated chunk by chunk)
+    let elabErr := msgsM.any fun m => (m.splitOn "error:").length > 1
+    IO.println s!"{if okM || !named || !elabErr then "FAIL" else "PASS"} {what} is rejected (named: {msgsM.head?}, elaboration error reported: {elabErr})"
+    return !okM && named && elabErr
   -- mutation 1: `toB` passes `.c` instead of `.b` to the helper
   let m1 ← mutate "a wrong enum constant passed to the helper" fun
     | .enumLit t 1 => some (.enumLit t 2)
