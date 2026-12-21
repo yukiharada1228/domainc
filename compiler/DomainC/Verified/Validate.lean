@@ -211,6 +211,15 @@ partial def recordPattern (v : String) : Ty → String × List String
     | none => (v, [v])
   | _ => (v, [v])
 
+/-- The types of the variables `recordPattern` binds, in order (#173). -/
+partial def flatTys : Ty → List Ty
+  | t@(.named _ fs inner) =>
+    if t.isVariant then [t] else
+    match inner.components fs.length with
+    | some cs => cs.flatMap flatTys
+    | none => [t]
+  | t => [t]
+
 /-- The user types a type depends on (strictly inside it). -/
 def innerUserTypes (t : Ty) : List Ty := (userTypes t).filter (· != t)
 
@@ -251,7 +260,7 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     let body := exprSrc calls d.body
     let callees := (calls.map (·.2)).filter fun j => (body.splitOn s!" ir_{j} ").length > 1
     let hcs := callees.map (s!"hc_{·}")
-    let hcList := String.join (hcs.map (", " ++ ·))
+    let hcList0 := String.join (hcs.map (", " ++ ·))
     -- fallback for a fold step whose element is split by constructor (the
     -- callee's theorem no longer applies): unfold the callee on both sides
     let calleeUnfold := String.join (callees.map fun j =>
@@ -271,7 +280,31 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
     -- each callee's theorem, with its argument in the simp normal form the
     -- caller's argument reaches (records split into fields)
     let convNorm := "DomainC.Verified.conv_prod, DomainC.Verified.conv_list, DomainC.Verified.conv_nat, DomainC.Verified.conv_int, DomainC.Verified.conv_bool, DomainC.Verified.conv_nat_eq_id, DomainC.Verified.conv_int_eq_id, DomainC.Verified.conv_bool_eq_id, List.map_id_fun, id_eq" ++ instLemmas
-    let haveS := String.join (callees.map fun j => s!"  have hc_{j} := @tvc_{j}\n  try simp only [{convNorm}] at hc_{j}\n")
+    -- #173: a callee's theorem quantifies over its enum arguments (`conv x`),
+    -- but a caller passing a constant has an IR literal there: add the
+    -- theorem specialised to each constructor (all combinations, at most 64)
+    let combosOf (j : Nat) : List (List (Option String)) :=
+      match indexed.find? (·.1 == j) with
+      | none => []
+      | some (_, dj) =>
+        let n := (sigs.find? (·.id == dj.id)).map (·.params.length) |>.getD 0
+        -- only parameters that are enums themselves: an enum field inside a
+        -- record argument is not specialised (that multiplies the rewrite
+        -- rules of every record-taking helper and exhausts the heartbeats)
+        let comps := if n == 0 then [] else (dj.param.components n).getD []
+        let choices : List (List (Option String)) := comps.flatMap fun t => match t with
+          | .enum en ctors => [ctors.map fun c => some s!"@{en}.{c}"]
+          | _ => (flatTys t).map fun _ => [none]
+        let combos := choices.foldr (fun opts acc => opts.flatMap fun o => acc.map (o :: ·)) [[]]
+        if combos.length > 1 && combos.length ≤ 64 then combos else []
+    let specSrc (j : Nat) : String := String.join (((List.range (combosOf j).length).zip (combosOf j)).map fun (m, combo) =>
+      let idx := List.range combo.length
+      let binders := (idx.zip combo).filterMap fun (q, o) => if o.isNone then some s!"a{q}" else none
+      let args := (idx.zip combo).map fun (q, o) => o.getD s!"a{q}"
+      let lam := if binders.isEmpty then s!"hc_{j} {" ".intercalate args}" else s!"fun {" ".intercalate binders} => hc_{j} {" ".intercalate args}"
+      s!"  have hc_{j}_s{m} := {lam}\n  try simp only [{convNorm}] at hc_{j}_s{m}\n")
+    let hcList := hcList0 ++ String.join (callees.flatMap fun j => (List.range (combosOf j).length).map (s!", hc_{j}_s{·}"))
+    let haveS := String.join (callees.map fun j => s!"  have hc_{j} := @tvc_{j}\n  try simp only [{convNorm}] at hc_{j}\n" ++ specSrc j)
     let introS := (if xs.isEmpty then "" else s!"  intro {" ".intercalate xs}\n") ++ haveS
     -- #95: split records first, unfold once, then case-split enum fields one
     -- at a time, simplifying after each split so that branches are pruned
