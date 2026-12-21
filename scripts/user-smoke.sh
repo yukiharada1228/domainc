@@ -14,14 +14,18 @@ inst="$(echo "$tmp"/domainc-*)"
 unset DOMAINC_COMPILER_DIR DOMAINC_WORKER_NAME
 mkdir "$tmp/path" && ln -s "$inst/bin/domainc" "$tmp/path/domainc"
 export PATH="$tmp/path:$PATH"
+# seconds (one decimal) a command takes; metrics are printed at the end
+now() { node -e 'console.log(Date.now())'; }
+timed() { local s e; s=$(now); "$@" >/dev/null; e=$(now); echo $(( (e - s) / 100 )) | sed 's/\(.\)$/.\1/; s/^\./0./'; }
 proj="$tmp/approval"
 cp -R "$root/examples/approval" "$proj"
 rm -rf "$proj/.domainc" "$proj/app/generated" "$proj/app/dist" "$proj/fixtures"
 cd "$proj"
 domainc doctor >/dev/null
+a_check=$(timed domainc check)
 domainc verify >/dev/null
 domainc generate --out app/generated/default >/dev/null
-domainc generate --backend verified --out app/generated/verified >/dev/null
+a_ver=$(timed domainc generate --backend verified --out app/generated/verified)
 grep -q '"model": "verified"' app/generated/verified/domainc-manifest.json
 grep -q '"ir": "verified"' app/generated/verified/domainc-manifest.json || { echo "approval: ir not verified"; cat app/generated/verified/domainc-manifest.json; exit 1; }
 grep -q '"backend": "verified"' app/generated/verified/domainc-manifest.json
@@ -70,4 +74,61 @@ const walks = JSON.parse(ts);
 if (walks.length !== 200 || walks.some((w) => w.steps.length !== 40)) { console.error("trace shape"); process.exit(1); }
 if (ts !== go || ts !== rs) { console.error("TS / Go / Rust traces differ:", ts === go ? "" : "go", ts === rs ? "" : "rust"); process.exit(1); }
 ' "$tmp/trace-ts.json" "$tmp/trace-go.json" "$tmp/trace-rs.json"
-echo "USER SMOKE OK (approval from $(basename "$archive"): TS $out; Go and Rust apps; TS = Go = Rust on 200 walks)"
+a_cases=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).cases.length)' fixtures/approval.fixtures.json)
+a_lines="ts=$(wc -l < app/generated/default/approval.ts | tr -d ' ') go=$(wc -l < gogen/approval.go | tr -d ' ') rust=$(wc -l < rsgen/approval.rs | tr -d ' ')"
+approval_out="$out"
+
+# The fifth dogfooding domain (examples/reservation, #172): a larger domain
+# (5 booking states, 8 commands, 12 errors) through the same steps
+proj="$tmp/reservation"
+cp -R "$root/examples/reservation" "$proj"
+rm -rf "$proj/.domainc" "$proj/app/generated" "$proj/app/dist" "$proj/fixtures"
+cd "$proj"
+r_check=$(timed domainc check)
+domainc verify >/dev/null
+r_def=$(timed domainc generate --out app/generated/default)
+r_ver=$(timed domainc generate --backend verified --out app/generated/verified)
+grep -q '"ir": "verified"' app/generated/verified/domainc-manifest.json || { echo "reservation: ir not verified"; cat app/generated/verified/domainc-manifest.json; exit 1; }
+grep -q '"emission": "not_verified"' app/generated/verified/domainc-manifest.json
+r_go=$(timed domainc generate --target go --out goapp/reservation)
+r_rs=$(timed domainc generate --target rust --out rsapp/gen)
+r_tg=$(timed domainc testgen --out fixtures)
+# every command has accepted decide fixtures and every error kind occurs (#174)
+node -e '
+const cases = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).cases.filter((c) => c.fn === "Reservation_decide");
+const ok = new Set(), errs = new Set();
+for (const c of cases) {
+  let v = c.arg[1], k = 0;
+  while (k < 7 && v._tag === "Inr") { v = v.value; k++; }
+  if (c.expected._tag === "Ok") ok.add(k); else errs.add(c.expected.error);
+}
+if (ok.size !== 8 || errs.size !== 12) { console.error("reservation decide fixtures: accepted commands", [...ok].sort(), "errors", [...errs].sort()); process.exit(1); }
+' fixtures/reservation.fixtures.json
+graph="$(domainc graph --abstract 2>/dev/null)"
+for e in "idle --> open : addItem" "open --> holding : hold" "holding --> committed : confirm" "committed --> open : fulfill" "holding --> open : expire"; do
+  echo "$graph" | grep -qF "$e" || { echo "reservation abstract graph lacks '$e'"; echo "$graph"; exit 1; }
+done
+"$root/tests/ts/node_modules/.bin/tsc" -p app/tsconfig.json
+out="$(RESERVATION_FIXTURES=fixtures/reservation.fixtures.json node app/dist/test/app.test.js)"
+echo "$out" | grep -q '"failures":\[\]' || { echo "reservation app tests: $out"; exit 1; }
+[ -z "$(cd goapp && gofmt -l .)" ] || { echo "reservation goapp: not gofmt-clean"; (cd goapp && gofmt -l .); exit 1; }
+(cd goapp && go vet ./... && go test -count=1 ./... >/dev/null)
+(cd rsapp && rustc --edition 2021 -D warnings -o app main.rs && ./app >/dev/null)
+node app/dist/test/trace.js > "$tmp/rtrace-ts.json"
+(cd goapp && go run ./cmd/trace) > "$tmp/rtrace-go.json"
+(cd rsapp && ./app trace) > "$tmp/rtrace-rs.json"
+node -e '
+const fs = require("fs");
+const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
+const [ts, go, rs] = process.argv.slice(1).map((f) => JSON.stringify(canon(JSON.parse(fs.readFileSync(f, "utf8")))));
+const walks = JSON.parse(ts);
+if (walks.length !== 200 || walks.some((w) => w.steps.length !== 60)) { console.error("reservation trace shape"); process.exit(1); }
+if (ts !== go || ts !== rs) { console.error("reservation TS / Go / Rust traces differ:", ts === go ? "" : "go", ts === rs ? "" : "rust"); process.exit(1); }
+' "$tmp/rtrace-ts.json" "$tmp/rtrace-go.json" "$tmp/rtrace-rs.json"
+r_cases=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).cases.length)' fixtures/reservation.fixtures.json)
+r_lines="ts=$(wc -l < app/generated/default/reservation.ts | tr -d ' ') go=$(wc -l < goapp/reservation/reservation.go | tr -d ' ') rust=$(wc -l < rsapp/gen/reservation.rs | tr -d ' ')"
+echo "METRICS approval: check ${a_check}s, generate --backend verified ${a_ver}s, testgen cases ${a_cases}, generated lines ${a_lines}"
+echo "METRICS reservation: check ${r_check}s, generate ts ${r_def}s / verified ${r_ver}s / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
+echo "USER SMOKE OK (approval from $(basename "$archive"): TS $approval_out; Go and Rust apps; TS = Go = Rust on 200 walks)"
+echo "$out" | head -1
+echo "USER SMOKE OK (reservation: TS $(echo "$out" | tail -1); Go and Rust apps; TS = Go = Rust on 200 x 60 walks; ir=verified; all commands and errors in fixtures)"

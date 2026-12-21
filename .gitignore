@@ -11,3 +11,12 @@ examples/*/app/dist/
 
 # project-side domain builds (domainc, ADR-0033)
 .domainc/
+
+# example user projects: outputs of domainc and of the Go / Rust apps
+examples/*/fixtures/
+examples/*/gogen/
+examples/*/rsgen/
+examples/approval/goapp/approval/
+examples/reservation/goapp/reservation/
+examples/*/rsapp/gen/
+examples/*/rsapp/app

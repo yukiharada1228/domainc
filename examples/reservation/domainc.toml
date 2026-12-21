@@ -1,0 +1,31 @@
+# The fifth dogfooding domain (inventory reservations), written as a user
+# project against an unpacked domainc package. Started with `domainc init`;
+# no compiler path is written: domainc finds the compiler beside its
+# executable (ADR-0039).
+schema_version = 1
+
+[project]
+root = "."
+entry = "Reservation"
+
+[compiler]
+verification = "strict"
+
+[output]
+target = "typescript"
+dir = "generated"
+
+# This repository's Lean files are compiled and run by domainc (ADR-0033).
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Reservation"
+module = "Reservation"
+source = "spec/Reservation.lean"
+data_decider = true
+safety = ["Reservation.step_preserves", "Reservation.replay_safe", "Reservation.no_oversell", "Reservation.skus_unique", "Reservation.bookings_unique", "Reservation.hold_requires_stock", "Reservation.no_double_booking", "Reservation.confirm_before_deadline", "Reservation.expire_requires_due", "Reservation.closed_frozen", "Reservation.replay_eq", "Reservation.replay_isValid"]
+ir_decls = ["Reservation.initial", "Reservation.decide", "Reservation.evolve", "Reservation.replay"]
+abstraction = ["Reservation.absState", "Reservation.decide", "Reservation.evolve"]
+abstract_domain = "Reservation.isValid"
+event_schemas = ["Reservation.Event"]
