@@ -17,6 +17,22 @@ export PATH="$tmp/path:$PATH"
 # seconds (one decimal) a command takes; metrics are printed at the end
 now() { node -e 'console.log(Date.now())'; }
 timed() { local s e; s=$(now); "$@" >/dev/null; e=$(now); echo $(( (e - s) / 100 )) | sed 's/\(.\)$/.\1/; s/^\./0./'; }
+# verified breakdown from --timings-json (#187): worker total, translation
+# validation in total, and the three slowest definitions; a missing or
+# malformed file fails the smoke
+breakdown() {
+  node -e '
+const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).timings;
+const ms = (n) => { const x = t.find((e) => e.name === n); if (!x) { console.error("timings lack " + n); process.exit(1); } return x.ms; };
+const tv = t.filter((e) => e.name.startsWith("translation validation: "));
+if (tv.length < 3) { console.error("too few translation validation timings"); process.exit(1); }
+const per = new Map();
+for (const e of tv) { const m = /^translation validation: (?:tv|e2e) (.*)$/.exec(e.name); if (m) per.set(m[1], (per.get(m[1]) || 0) + e.ms); }
+const top = [...per].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n, v]) => n.split(".").pop() + " " + (v / 1000).toFixed(1) + "s").join(", ");
+const s = (v) => (v / 1000).toFixed(1) + "s";
+console.log("worker " + s(ms("total (worker)")) + ", translation validation " + s(tv.reduce((a, e) => a + e.ms, 0)) + " (slowest: " + top + ")");
+' "$1"
+}
 proj="$tmp/approval"
 cp -R "$root/examples/approval" "$proj"
 rm -rf "$proj/.domainc" "$proj/app/generated" "$proj/app/dist" "$proj/fixtures"
@@ -25,7 +41,8 @@ domainc doctor >/dev/null
 a_check=$(timed domainc check)
 domainc verify >/dev/null
 domainc generate --out app/generated/default >/dev/null
-a_ver=$(timed domainc generate --backend verified --out app/generated/verified)
+a_ver=$(timed domainc generate --backend verified --out app/generated/verified --timings-json "$tmp/a-timings.json")
+a_brk=$(breakdown "$tmp/a-timings.json")
 grep -q '"model": "verified"' app/generated/verified/domainc-manifest.json
 grep -q '"ir": "verified"' app/generated/verified/domainc-manifest.json || { echo "approval: ir not verified"; cat app/generated/verified/domainc-manifest.json; exit 1; }
 grep -q '"backend": "verified"' app/generated/verified/domainc-manifest.json
@@ -87,7 +104,8 @@ cd "$proj"
 r_check=$(timed domainc check)
 domainc verify >/dev/null
 r_def=$(timed domainc generate --out app/generated/default)
-r_ver=$(timed domainc generate --backend verified --out app/generated/verified)
+r_ver=$(timed domainc generate --backend verified --out app/generated/verified --timings-json "$tmp/r-timings.json")
+r_brk=$(breakdown "$tmp/r-timings.json")
 grep -q '"ir": "verified"' app/generated/verified/domainc-manifest.json || { echo "reservation: ir not verified"; cat app/generated/verified/domainc-manifest.json; exit 1; }
 grep -q '"emission": "not_verified"' app/generated/verified/domainc-manifest.json
 r_go=$(timed domainc generate --target go --out goapp/reservation)
@@ -127,8 +145,8 @@ if (ts !== go || ts !== rs) { console.error("reservation TS / Go / Rust traces d
 ' "$tmp/rtrace-ts.json" "$tmp/rtrace-go.json" "$tmp/rtrace-rs.json"
 r_cases=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).cases.length)' fixtures/reservation.fixtures.json)
 r_lines="ts=$(wc -l < app/generated/default/reservation.ts | tr -d ' ') go=$(wc -l < goapp/reservation/reservation.go | tr -d ' ') rust=$(wc -l < rsapp/gen/reservation.rs | tr -d ' ')"
-echo "METRICS approval: check ${a_check}s, generate --backend verified ${a_ver}s, testgen cases ${a_cases}, generated lines ${a_lines}"
-echo "METRICS reservation: check ${r_check}s, generate ts ${r_def}s / verified ${r_ver}s / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
+echo "METRICS approval: check ${a_check}s, generate --backend verified ${a_ver}s [${a_brk}], testgen cases ${a_cases}, generated lines ${a_lines}"
+echo "METRICS reservation: check ${r_check}s, generate ts ${r_def}s / verified ${r_ver}s [${r_brk}] / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
 echo "USER SMOKE OK (approval from $(basename "$archive"): TS $approval_out; Go and Rust apps; TS = Go = Rust on 200 walks)"
 echo "$out" | head -1
 echo "USER SMOKE OK (reservation: TS $(echo "$out" | tail -1); Go and Rust apps; TS = Go = Rust on 200 x 60 walks; ir=verified; all commands and errors in fixtures)"
