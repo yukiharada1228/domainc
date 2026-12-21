@@ -391,13 +391,17 @@ def validateLowering (module : Name) (defs : List Def) (sigs : List Frontend.Lea
   for m in r.messages do
     if m.severity == .error then msgs := msgs ++ [(← m.toString).trimRight]
   let mut ok := msgs.isEmpty
-  for i in List.range defs.length do
+  let mut failed : List String := []
+  for (i, d) in (List.range defs.length).zip defs do
     for pre in ["tv_", "e2e_"] do
       let n := Name.mkSimple s!"{pre}{i}"
       match Verification.auditConst r.env n with
       | .ok _ => pure ()
-      | .missing => ok := false; msgs := msgs ++ [s!"{pre}{i} missing"]
-      | .rejected _ bad => ok := false; msgs := msgs ++ [s!"{pre}{i} uses {bad.toList}"]
+      | .missing => ok := false; msgs := msgs ++ [s!"{pre}{i} missing"]; failed := failed ++ [d.id]
+      | .rejected _ bad => ok := false; msgs := msgs ++ [s!"{pre}{i} uses {bad.toList}"]; failed := failed ++ [d.id]
+  -- #175: name the Lean definitions first (tv_i alone says nothing to a user)
+  let names := failed.eraseDups
+  if !names.isEmpty then msgs := s!"failed for {", ".intercalate names}" :: msgs
   return (ok, msgs)
 
 end DomainC.Verified

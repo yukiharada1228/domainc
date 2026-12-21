@@ -359,6 +359,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     unless verified do return base  -- same verification gate as generation
     let dir : System.FilePath := outDir
     let mut files : Array (String × String) := #[]
+    let mut warnDiags : Array Diagnostic := #[]
     if let some d := mdata then
       match TestGen.machineFixtures d with
       | .ok j => files := files.push (e.fileStem ++ ".fixtures.json", j.pretty ++ "\n")
@@ -369,12 +370,17 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       | .ok defs =>
         let name := if mdata.isSome then e.fileStem ++ ".logic.fixtures.json" else e.fileStem ++ ".fixtures.json"
         match TestGen.irFixtures defs with
-        | .ok j => files := files.push (name, j.pretty ++ "\n")
+        | .ok (j, missing) =>
+          files := files.push (name, j.pretty ++ "\n")
+          -- #174: the exploration is bounded; say which commands it never got accepted
+          unless missing.isEmpty do
+            let dg : Diagnostic := { code := "W_TESTGEN_COVERAGE", severity := "warning", message := s!"no accepted decide case was found for {missing} (bounded exploration: depth 6, 2 states per command per level, 256 states); add such cases to your own tests" }
+            warnDiags := warnDiags.push dg
         | .error m => return errResp req.id .internalError "E_TESTGEN" m
     if files.isEmpty then
       return errResp req.id .inputError "E_NOTHING" s!"entry '{e.name}' has nothing to generate fixtures for"
     for (n, c) in files do IO.FS.writeFile (dir / n) c
-    return { base with artifacts := files.map (·.1) }
+    return { base with artifacts := files.map (·.1), diagnostics := base.diagnostics ++ warnDiags }
   | "graph" =>
     let abstract := (req.params.getObjValAs? Bool "abstract").toOption.getD false
     if !abstract then
@@ -580,7 +586,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           let o : Obligation := { id := "ir.translation_validation", status := "proved", decl := "DomainC.IRValidation.tv_*", statement := stmt, axioms := #[] }
           obsV := obsV.push o
         else
-          let msg := s!"translation validation of the lowering failed; ir stays not_verified: {msgs.take 3}"
+          let msg := s!"translation validation of the lowering failed; ir stays not_verified: {msgs.take 4}"
           let dg : Diagnostic := { code := "W_IR_NOT_VALIDATED", severity := "warning", message := msg }
           diagsV := diagsV.push dg
     return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV, diagnostics := diagsV, result }

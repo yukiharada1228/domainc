@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -127,5 +128,33 @@ func TestInitAndConfig(t *testing.T) {
 	}
 	if !bytes.Contains(e.Bytes(), []byte("unknown key")) {
 		t.Error(e.String())
+	}
+}
+
+// #175: the manifest records the worker's warnings (not its info
+// diagnostics), and a generation without warnings writes no diagnostics key.
+func TestManifestRecordsWarnings(t *testing.T) {
+	d := chdir(t)
+	a, _, _ := app(t, "ok_warning")
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "X", "--out", "gen"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	var m struct {
+		Diagnostics []struct{ Code, Severity, Message string } `json:"diagnostics"`
+	}
+	b, _ := os.ReadFile(filepath.Join(d, "gen", "domainc-manifest.json"))
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Diagnostics) != 1 || m.Diagnostics[0].Code != "W_IR_NOT_VALIDATED" || m.Diagnostics[0].Severity != "warning" ||
+		!bytes.Contains([]byte(m.Diagnostics[0].Message), []byte("failed for Domain.X.evolve")) {
+		t.Errorf("manifest diagnostics: %+v", m.Diagnostics)
+	}
+	a2, _, _ := app(t, "ok")
+	if code := a2.Run(context.Background(), []string{"generate", "--entry", "X", "--out", "plain"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if p, _ := os.ReadFile(filepath.Join(d, "plain", "domainc-manifest.json")); bytes.Contains(p, []byte(`"diagnostics"`)) {
+		t.Errorf("no warnings, but diagnostics written:\n%s", p)
 	}
 }
