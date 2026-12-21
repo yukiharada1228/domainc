@@ -10,6 +10,7 @@ import Tests.Fixtures.ListOps
 import Tests.Fixtures.Helpers
 import Tests.Fixtures.SingleField
 import Tests.Fixtures.EnumWildcard
+import Tests.Fixtures.EnumArgUpdate
 /-! Self-test for translation validation (D17): the real lowering of Account
 validates; a deliberately wrong IR (withdraw's body replaced by deposit's,
 same types) must be rejected. Exit 0 iff both hold. -/
@@ -250,6 +251,61 @@ def check_enumWildcard : IO Bool := do
   IO.println s!"{if okMW then "FAIL" else "PASS"} swapped enum-wildcard branches are rejected"
   return okW && !okMW
 
+/-- Rewrite the first subexpression `f` changes (pre-order); none if none. -/
+partial def rewriteFirst (f : IR.UExpr → Option IR.UExpr) (e : IR.UExpr) : Option IR.UExpr :=
+  (f e) <|> match e with
+  | .enumEq a b => (rewriteFirst f a).map (.enumEq · b) <|> (rewriteFirst f b).map (.enumEq a ·)
+  | .let_ a b => (rewriteFirst f a).map (.let_ · b) <|> (rewriteFirst f b).map (.let_ a ·)
+  | .ite c t e => (rewriteFirst f c).map (.ite · t e) <|> (rewriteFirst f t).map (.ite c · e) <|> (rewriteFirst f e).map (.ite c t ·)
+  | .bin o a b => (rewriteFirst f a).map (.bin o · b) <|> (rewriteFirst f b).map (.bin o a ·)
+  | .un o a => (rewriteFirst f a).map (.un o ·)
+  | .pair a b => (rewriteFirst f a).map (.pair · b) <|> (rewriteFirst f b).map (.pair a ·)
+  | .fst a => (rewriteFirst f a).map .fst
+  | .snd a => (rewriteFirst f a).map .snd
+  | .inl t a => (rewriteFirst f a).map (.inl t ·)
+  | .inr t a => (rewriteFirst f a).map (.inr t ·)
+  | .caseSum a l r => (rewriteFirst f a).map (.caseSum · l r) <|> (rewriteFirst f l).map (.caseSum a · r) <|> (rewriteFirst f r).map (.caseSum a l ·)
+  | .some a => (rewriteFirst f a).map .some
+  | .caseOption o n sm => (rewriteFirst f o).map (.caseOption · n sm) <|> (rewriteFirst f n).map (.caseOption o · sm) <|> (rewriteFirst f sm).map (.caseOption o n ·)
+  | .ok t a => (rewriteFirst f a).map (.ok t ·)
+  | .err t a => (rewriteFirst f a).map (.err t ·)
+  | .caseResult r a b => (rewriteFirst f r).map (.caseResult · a b) <|> (rewriteFirst f a).map (.caseResult r · b) <|> (rewriteFirst f b).map (.caseResult r a ·)
+  | .cons x xs => (rewriteFirst f x).map (.cons · xs) <|> (rewriteFirst f xs).map (.cons x ·)
+  | .foldl st i xs => (rewriteFirst f st).map (.foldl · i xs) <|> (rewriteFirst f i).map (.foldl st · xs) <|> (rewriteFirst f xs).map (.foldl st i ·)
+  | .wrap t a => (rewriteFirst f a).map (.wrap t ·)
+  | .unwrap a => (rewriteFirst f a).map .unwrap
+  | .callRef n a => (rewriteFirst f a).map (.callRef n ·)
+  | _ => none
+
+def check_enumArgUpdate : IO Bool := do
+  -- #173: an enum constant passed to a helper; two fields updated under an `if` in `map`
+  let envA ← Verification.loadEnv #[`Tests.Fixtures.EnumArgUpdate, `DomainC]
+  let nsA := [``EnumArgUpdateFix.setSt, ``EnumArgUpdateFix.evolve]
+  let (resA, _, _) ← (Frontend.lowerDeclsWithSigs nsA).toIO ctx { env := envA }
+  let (defsA, sigsA) ← match resA with
+    | .ok r => pure r
+    | .error d => IO.eprintln s!"EnumArgUpdate lowering failed: {d.render}"; return false
+  let (okA, msgsA) ← Verified.validateLowering `Tests.Fixtures.EnumArgUpdate defsA sigsA
+  IO.println s!"{if okA then "PASS" else "FAIL"} enum argument to a helper and a two-field update validate {msgsA.take 2}"
+  let mutate (what : String) (f : IR.UExpr → Option IR.UExpr) : IO Bool := do
+    let mutU := defsA.map fun d =>
+      if d.id == "EnumArgUpdateFix.evolve" then { d.erase with body := (rewriteFirst f d.erase.body).getD d.erase.body } else d.erase
+    unless (mutU.zip (defsA.map (·.erase))).any (fun ((a : IR.UDef), (b : IR.UDef)) => a.id == "EnumArgUpdateFix.evolve" && !(a.body == b.body)) do
+      IO.eprintln s!"{what} mutation did not apply"; return false
+    let .ok mutA := IR.checkModule mutU | IO.eprintln s!"{what} mutation does not type-check"; return false
+    let (okM, _) ← Verified.validateLowering `Tests.Fixtures.EnumArgUpdate mutA sigsA
+    IO.println s!"{if okM then "FAIL" else "PASS"} {what} is rejected"
+    return !okM
+  -- mutation 1: `toB` passes `.c` instead of `.b` to the helper
+  let m1 ← mutate "a wrong enum constant passed to the helper" fun
+    | .enumLit t 1 => some (.enumLit t 2)
+    | _ => none
+  -- mutation 2: `take` adds instead of subtracting (first nat.sub)
+  let m2 ← mutate "an added instead of subtracted field" fun
+    | .bin "nat.sub" a b => some (.bin "nat.add" a b)
+    | _ => none
+  return okA && m1 && m2
+
 /-- Every check: genuine lowering validates and every mutation is rejected.
 #130: `scripts/check.sh` runs each in its own process (memory is not
 reclaimed between environments within one process). -/
@@ -264,7 +320,8 @@ def checks : List (String × IO Bool) := [
   ("listOps", check_listOps),
   ("helpers", check_helpers),
   ("singleField", check_singleField),
-  ("enumWildcard", check_enumWildcard)
+  ("enumWildcard", check_enumWildcard),
+  ("enumArgUpdate", check_enumArgUpdate)
 ]
 
 def main (args : List String) : IO UInt32 := do
