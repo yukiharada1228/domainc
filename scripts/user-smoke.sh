@@ -33,6 +33,11 @@ const s = (v) => (v / 1000).toFixed(1) + "s";
 console.log("worker " + s(ms("total (worker)")) + ", translation validation " + s(tv.reduce((a, e) => a + e.ms, 0)) + " (slowest: " + top + ")");
 ' "$1"
 }
+# non-blank lines of a theorem's statement and proof, up to the next
+# top-level declaration (#202: size of the step proofs)
+thm_lines() {
+  awk -v t="theorem $2 " 'index($0, t) == 1 { f = 1; n = 0 } f && /^(theorem|def|structure|abbrev|inductive|end|\/-)/ && index($0, t) != 1 { f = 0 } f && NF { n++ } END { print n + 0 }' "$1"
+}
 proj="$tmp/approval"
 cp -R "$root/examples/approval" "$proj"
 rm -rf "$proj/.domainc" "$proj/app/generated" "$proj/app/dist" "$proj/fixtures"
@@ -92,6 +97,7 @@ if (walks.length !== 200 || walks.some((w) => w.steps.length !== 40)) { console.
 if (ts !== go || ts !== rs) { console.error("TS / Go / Rust traces differ:", ts === go ? "" : "go", ts === rs ? "" : "rust"); process.exit(1); }
 ' "$tmp/trace-ts.json" "$tmp/trace-go.json" "$tmp/trace-rs.json"
 a_cases=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).cases.length)' fixtures/approval.fixtures.json)
+a_step="step_preserves $(thm_lines spec/Approval.lean step_preserves)"
 a_lines="ts=$(wc -l < app/generated/default/approval.ts | tr -d ' ') go=$(wc -l < gogen/approval.go | tr -d ' ') rust=$(wc -l < rsgen/approval.rs | tr -d ' ')"
 approval_out="$out"
 
@@ -105,6 +111,7 @@ r_check=$(timed domainc check)
 # domainc verify: median of 5 runs; proof size of the spec (#191)
 r_vs=$(for _ in 1 2 3 4 5; do timed domainc verify; done | sort -n | sed -n 3p)
 r_spec="$(wc -l < spec/Reservation.lean | tr -d ' ') lines, $(grep -c '^theorem ' spec/Reservation.lean) theorems"
+r_step="step_preserves $(thm_lines spec/Reservation.lean step_preserves), step_full $(thm_lines spec/Reservation.lean step_full)"
 r_def=$(timed domainc generate --out app/generated/default)
 r_ver=$(timed domainc generate --backend verified --out app/generated/verified --timings-json "$tmp/r-timings.json")
 r_brk=$(breakdown "$tmp/r-timings.json")
@@ -147,8 +154,8 @@ if (ts !== go || ts !== rs) { console.error("reservation TS / Go / Rust traces d
 ' "$tmp/rtrace-ts.json" "$tmp/rtrace-go.json" "$tmp/rtrace-rs.json"
 r_cases=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).cases.length)' fixtures/reservation.fixtures.json)
 r_lines="ts=$(wc -l < app/generated/default/reservation.ts | tr -d ' ') go=$(wc -l < goapp/reservation/reservation.go | tr -d ' ') rust=$(wc -l < rsapp/gen/reservation.rs | tr -d ' ')"
-echo "METRICS approval: check ${a_check}s, generate --backend verified ${a_ver}s [${a_brk}], testgen cases ${a_cases}, generated lines ${a_lines}"
-echo "METRICS reservation: check ${r_check}s, verify ${r_vs}s (median of 5), spec ${r_spec}, generate ts ${r_def}s / verified ${r_ver}s [${r_brk}] / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
+echo "METRICS approval: check ${a_check}s, step proof lines [${a_step}], generate --backend verified ${a_ver}s [${a_brk}], testgen cases ${a_cases}, generated lines ${a_lines}"
+echo "METRICS reservation: check ${r_check}s, verify ${r_vs}s (median of 5), spec ${r_spec}, step proof lines [${r_step}], generate ts ${r_def}s / verified ${r_ver}s [${r_brk}] / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
 echo "USER SMOKE OK (approval from $(basename "$archive"): TS $approval_out; Go and Rust apps; TS = Go = Rust on 200 walks)"
 echo "$out" | head -1
 echo "USER SMOKE OK (reservation: TS $(echo "$out" | tail -1); Go and Rust apps; TS = Go = Rust on 200 x 60 walks; ir=verified; all commands and errors in fixtures)"

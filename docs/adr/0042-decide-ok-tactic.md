@@ -34,6 +34,12 @@ tv-selftest `decideOk`:
 - `decide_ok` を使った証明の axiom は [propext, Quot.sound] だけ
 - 展開できない分岐（不透明な関数を返す decide）で、コマンド名（`put`）と通った条件（`[h_zero]`）を含むエラーになる
 
+## 追記: 例の書き直し（#202）
+- `examples/approval` の `step_preserves`、`examples/reservation` の `step_preserves` / `step_full` を `decide_ok` で書き直した。定理の主張と `domainc.toml` の `safety` は変えていない。2 つの仕様は `import DomainC.Model.DecideOk` を加えた
+- reservation に補題 `close_items`（cancel / expire / fulfill で共通の、item の更新後も等式と在庫の上限が保たれること）を加えた。safety には登録しない（`step_full` の補助）
+- 行数（空行を除く）: approval step_preserves 93 → 44、reservation step_preserves 94 → 34、step_full 175 → 103（`close_items` 15 行を加えて合計 362 → 196、−46%）。`split at` 56 → 0、`rename_i` 23 → 0
+- user-smoke の METRICS に、両方の例の step の証明の行数を出す
+
 ## 追記: import の範囲（#207）
 - `DomainC.Model.DecideOk` は `import Lean` をやめ、`Lean.Elab.Tactic.ElabTerm` と `Lean.Meta.Match.MatcherApp.Basic` だけを import する。`simp` / `split` / `subst` は Lean に組み込みのタクティクなので、利用者の仕様からも使える
 - import だけのファイルの elaborate（中央値）: `DomainC.Model.KeyedList` 0.18 秒、`import Lean` 0.72 秒、`DomainC.Model.DecideOk` 0.30 秒。上の「読み込みのコスト」の 0.4 秒は約 0.1 秒になる

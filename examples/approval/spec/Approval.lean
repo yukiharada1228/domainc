@@ -1,4 +1,5 @@
 import DomainC.Model.DataDecider
+import DomainC.Model.DecideOk
 /-!
 # Expense approval workflow (fourth dogfooding example, written outside the
 # domainc repository against an unpacked package)
@@ -161,97 +162,48 @@ theorem eq_found {s : State} (hs : Inv s) {id : Nat} {r x : Request} (hf : find 
 
 theorem step_preserves : ∀ s c t, Inv s → decider.step s c = .ok t → Inv t :=
   decider.step_preserves_of Inv fun s c evs hs hd => by
-    simp only [decider] at hd
     cases c with
     | submit id applicant amount =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      rename_i hdup
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv]
-      refine ⟨?_, ?_⟩
-      · rw [List.map_append, List.nodup_append]
-        refine ⟨hs.1, by simp, ?_⟩
-        intro a ha b hb
-        simp only [List.mem_map, List.map_cons, List.map_nil, List.mem_singleton] at ha hb
-        obtain ⟨x, hx, rfl⟩ := ha
-        subst hb
-        intro he; apply hdup; simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨x, hx, he⟩
-      · intro x hx
-        simp only [List.mem_append, List.mem_singleton] at hx
-        rcases hx with hx | rfl
+      decide_ok hd
+      unfold Inv
+      refine ⟨KeyedList.nodup_snoc (fun r : Request => r.id) hs.1 fun x hx he => h_duplicateId ?_,
+        fun x hx => ?_⟩
+      · simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨x, hx, he⟩
+      · rcases List.mem_append.mp hx with hx | hx
         · exact hs.2 x hx
-        · simp [Good]
+        · simp at hx; subst hx; simp [Good]
     | approve id approver =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      rename_i r hf
-      split at hd; · simp at hd
-      rename_i hp
-      split at hd; · simp at hd
-      rename_i hself
-      split at hd; · simp at hd
-      rename_i hdupa
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
+      decide_ok hd
       refine inv_upd hs id (fun r => { r with approvals := r.approvals ++ [approver] }) (fun _ => rfl) ?_
       intro x hx hxid
-      have hxr := eq_found hs hf hx hxid; subst hxr
-      have hst := isPending_eq (by simpa using hp)
+      have hxr := eq_found hs h_find hx hxid; subst hxr
+      have hst := isPending_eq (by simpa using h_notPending)
       obtain ⟨hn, ha, _⟩ := hs.2 x hx
-      refine ⟨?_, ?_, ?_⟩
-      · rw [List.nodup_append]
-        refine ⟨hn, by simp, ?_⟩
-        intro a ha' b hb; simp only [List.mem_singleton] at hb; subst hb
-        intro he; subst he; apply hdupa; simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨a, ha', rfl⟩
+      refine ⟨List.nodup_append.mpr ⟨hn, by simp, ?_⟩, ?_, fun hfin => by simp [hst] at hfin⟩
+      · intro a ha' b hb; simp only [List.mem_singleton] at hb; subst hb
+        intro he; subst he
+        apply h_alreadyApproved; simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨a, ha', rfl⟩
       · simp only [List.mem_append, List.mem_singleton, not_or]
-        exact ⟨ha, fun he => hself he.symm⟩
-      · intro hfin; simp [hst] at hfin
+        exact ⟨ha, fun he => h_selfApproval he.symm⟩
     | sendBack id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
+      decide_ok hd
       exact inv_upd hs id (fun r => { r with approvals := [], status := .returned }) (fun _ => rfl)
         (fun _ _ _ => by simp [Good])
     | resubmit id amount =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd
-      · split at hd; · simp at hd
-        simp at hd; subst hd
-        simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
-        refine inv_upd hs id (fun r => { r with amount := amount, status := .pending }) (fun _ => rfl) ?_
-        intro x hx _
-        obtain ⟨hn, ha, _⟩ := hs.2 x hx
-        exact ⟨hn, ha, by simp⟩
-      · simp at hd
+      decide_ok hd
+      refine inv_upd hs id (fun r => { r with amount := amount, status := .pending }) (fun _ => rfl) ?_
+      intro x hx _; obtain ⟨hn, ha, _⟩ := hs.2 x hx; exact ⟨hn, ha, by simp⟩
     | withdraw id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
+      decide_ok hd
       refine inv_upd hs id (fun r => { r with status := .withdrawn }) (fun _ => rfl) ?_
-      intro x hx _
-      obtain ⟨hn, ha, _⟩ := hs.2 x hx
-      exact ⟨hn, ha, by simp⟩
+      intro x hx _; obtain ⟨hn, ha, _⟩ := hs.2 x hx; exact ⟨hn, ha, by simp⟩
     | finalize id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      rename_i r hf
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      rename_i hq
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
+      decide_ok hd
       refine inv_upd hs id (fun r => { r with status := .finalized }) (fun _ => rfl) ?_
       intro x hx hxid
-      have hxr := eq_found hs hf hx hxid; subst hxr
+      have hxr := eq_found hs h_find hx hxid; subst hxr
       obtain ⟨hn, ha, _⟩ := hs.2 x hx
-      exact ⟨hn, ha, fun _ => by simpa using hq⟩
+      exact ⟨hn, ha, fun _ => by simpa using h_insufficientApprovals⟩
 
 theorem replay_safe {h : List Event} (hv : decider.Valid h) : Inv (replay h) := by
   rw [replay_eq]
