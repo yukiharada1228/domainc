@@ -71,10 +71,14 @@ theorem replay_safe {h : List Event} (hv : decider.Valid h) : Inv (replay h) := 
   theorem replay_eq (h : List Event) : replay h = decider.replay h := rfl
   ```
 - 乗算や除算を含む不等式は、先に補題にします（例: `prorate_le`）。
-- 証明で使えるのは、Lean の標準ライブラリ（`List.Nodup`、`List.Pairwise`、`List.mem_map` など）だけです。Mathlib はありません。たとえば `List.inj_on_of_nodup_map` はないので、`examples/approval` の `eq_of_id` のように帰納法で書きます。
-- レコードのリストを ID で更新する集約では、次の 2 つの補題を用意すると、コマンドごとの証明が短くなります（`examples/approval/spec/Approval.lean`）。
-  - 更新の補題（`inv_upd`）: ID を変えず、更新後の要素が条件を満たすなら、不変条件が保たれる
-  - ID の一意性の補題（`eq_found`）: 検索で見つけた要素が、その ID を持つ唯一の要素である
+- 証明で使えるのは、Lean の標準ライブラリ（`List.Nodup`、`List.Pairwise`、`List.mem_map` など）と domainc の補題だけです。Mathlib はありません。
+- レコードのリストを一意なキー（ID・SKU など）で検索・更新する集約には、`DomainC.KeyedList` の汎用補題を使います（`import DomainC.Model.DataDecider` で読み込まれます。#192）。キーの関数は `(fun r : Request => r.id)` のように型を明示して渡します。
+  - `eq_of_key`: キーが一意なら、キーが等しい要素は同じ要素
+  - `find?_key`: `find?` で見つけた要素はリストの要素で、そのキーを持つ
+  - `keys_update` / `forall_update`: キーで更新してもキーは変わらず、更新後の要素が条件を満たせば全要素が満たす
+  - `update_split`: キーが一意なら、キーで 1 つの要素を更新すると、リストは `l₁ ++ a :: l₂` から `l₁ ++ g a :: l₂` に変わる（合計や Pairwise の証明に使う）
+  - `nodup_snoc`: 新しいキーの要素を末尾に追加してもキーは一意
+  - 使用例: `examples/approval` の `inv_upd` / `eq_found`、`examples/reservation` の `setStatus_split` / `QtyInv`
 - `sorry`、`admit`、`native_decide`、独自の `axiom` は、公理監査で拒否されます。
 
 ## 3. 登録する
