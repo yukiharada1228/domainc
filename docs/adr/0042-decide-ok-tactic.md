@@ -19,7 +19,7 @@
 - 展開できない分岐（`.ok` / `.error` にならず split もできない）では、「decide_ok: case '<タグ>': after the conditions [<名前>] …」とその時点の式を示すエラーにする
 
 ## 読み込みのコスト
-使う仕様では、verify と generate のたびに Lean の読み込み（キャッシュが効いた状態で約 0.4 秒）が加わる。approval / reservation での実測は epic #199 に記録する。
+使う仕様では、verify と generate のたびにタクティクの実装が依存する Lean のモジュールの読み込みが加わる（#207 で約 0.1 秒に縮めた。下の追記）。worker が同じモジュールを段階ごとに読み込み直していた問題は #206 で直した。approval / reservation での実測は epic #199 に記録する。
 
 ## 名前の安定性
 名前はエラーのコンストラクタ名、パターンの変数名、照合した関数名から決まり、分岐の順番には依存しない。例外は、同じエラーを守る条件が複数あるときの `_2` などの番号で、これはその条件どうしの順番に依存する（ガイドに書く）。
@@ -33,3 +33,8 @@ tv-selftest `decideOk`:
 - 小さいドメインで、decide に無関係な分岐（`.error .big`）を足し、条件の順番を入れ替えた変異を作る。`decide_ok` を使った証明は、元の仕様でも変異でも変更なしで通る。`split` / `rename_i` の証明は、元の仕様では通り、変異では壊れる
 - `decide_ok` を使った証明の axiom は [propext, Quot.sound] だけ
 - 展開できない分岐（不透明な関数を返す decide）で、コマンド名（`put`）と通った条件（`[h_zero]`）を含むエラーになる
+
+## 追記: import の範囲（#207）
+- `DomainC.Model.DecideOk` は `import Lean` をやめ、`Lean.Elab.Tactic.ElabTerm` と `Lean.Meta.Match.MatcherApp.Basic` だけを import する。`simp` / `split` / `subst` は Lean に組み込みのタクティクなので、利用者の仕様からも使える
+- import だけのファイルの elaborate（中央値）: `DomainC.Model.KeyedList` 0.18 秒、`import Lean` 0.72 秒、`DomainC.Model.DecideOk` 0.30 秒。上の「読み込みのコスト」の 0.4 秒は約 0.1 秒になる
+- 動作は tv-selftest `decideOk` で確認（すべて PASS のまま）
