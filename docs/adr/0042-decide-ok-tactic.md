@@ -33,3 +33,9 @@ tv-selftest `decideOk`:
 - 小さいドメインで、decide に無関係な分岐（`.error .big`）を足し、条件の順番を入れ替えた変異を作る。`decide_ok` を使った証明は、元の仕様でも変異でも変更なしで通る。`split` / `rename_i` の証明は、元の仕様では通り、変異では壊れる
 - `decide_ok` を使った証明の axiom は [propext, Quot.sound] だけ
 - 展開できない分岐（不透明な関数を返す decide）で、コマンド名（`put`）と通った条件（`[h_zero]`）を含むエラーになる
+
+## 追記: 例の書き直し（#202）
+- `examples/approval` の `step_preserves`、`examples/reservation` の `step_preserves` / `step_full` を `decide_ok` で書き直した。定理の主張と `domainc.toml` の `safety` は変えていない。2 つの仕様は `import DomainC.Model.DecideOk` を加えた
+- reservation に補題 `close_items`（cancel / expire / fulfill で共通の、item の更新後も等式と在庫の上限が保たれること）を加えた。safety には登録しない（`step_full` の補助）
+- 行数（空行を除く）: approval step_preserves 93 → 44、reservation step_preserves 94 → 34、step_full 175 → 103（`close_items` 15 行を加えて合計 362 → 196、−46%）。`split at` 56 → 0、`rename_i` 23 → 0
+- user-smoke の METRICS に、両方の例の step の証明の行数を出す

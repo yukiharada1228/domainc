@@ -51,7 +51,7 @@ inductive Event where
 
 ## 2. 不変条件を証明する
 
-`docs/proof-recipe.md` の定型に従います。
+`docs/proof-recipe.md` の定型に従います。条件の多い decide（リストやレコードの状態）は、`decide_ok` で失敗の分岐を閉じ、通った条件に名前を付けてから証明します（`import DomainC.Model.DecideOk`。proof-recipe の 2b）。
 
 ```lean
 def Inv (s : Sub) : Prop := s.refunded + s.lastCharge ≤ s.charged

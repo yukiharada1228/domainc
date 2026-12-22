@@ -1,4 +1,5 @@
 import DomainC.Model.DataDecider
+import DomainC.Model.DecideOk
 /-!
 # Inventory reservations (fifth dogfooding example, a larger domain written
 # outside the domainc repository against an unpacked package)
@@ -202,98 +203,38 @@ theorem setStatus_ids (bs : List Booking) (id : Nat) (st : Status) :
 
 theorem step_preserves : ∀ s c t, Inv s → decider.step s c = .ok t → Inv t :=
   decider.step_preserves_of Inv fun s c evs hs hd => by
-    simp only [decider] at hd
+    unfold Inv ItemsOk at hs ⊢
     cases c with
     | addItem sku stock =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      rename_i hdup
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv, ItemsOk]
-      refine ⟨⟨?_, ?_⟩, hs.2⟩
-      · rw [List.map_append, List.nodup_append]
-        refine ⟨hs.1.1, by simp, ?_⟩
-        intro a ha b hb
-        simp only [List.mem_map, List.map_cons, List.map_nil, List.mem_singleton] at ha hb
-        obtain ⟨x, hx, rfl⟩ := ha
-        subst hb
-        intro he; apply hdup; simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨x, hx, he⟩
-      · intro x hx
-        simp only [List.mem_append, List.mem_singleton] at hx
-        rcases hx with hx | rfl
+      decide_ok hd
+      refine ⟨⟨KeyedList.nodup_snoc (fun i : Item => i.sku) hs.1.1 fun x hx he => h_duplicateItem ?_,
+        fun x hx => ?_⟩, hs.2⟩
+      · simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨x, hx, he⟩
+      · rcases List.mem_append.mp hx with hx | hx
         · exact hs.1.2 x hx
-        · simp
+        · simp at hx; subst hx; simp
     | restock sku qty =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv]
+      decide_ok hd
       refine ⟨items_upd hs.1 sku (fun i => { i with stock := i.stock + qty }) (fun _ => rfl) ?_, hs.2⟩
       intro i hi _; have := hs.1.2 i hi; simp only; omega
     | hold id sku customer qty ttl =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      rename_i hdupb
-      split at hd; · simp at hd
-      rename_i i hf
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      rename_i hroom
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv]
-      refine ⟨items_upd hs.1 sku (fun i => { i with reserved := i.reserved + qty }) (fun _ => rfl) ?_, ?_⟩
+      decide_ok hd
+      have ⟨hi, his⟩ := findItem_mem h_findItem
+      refine ⟨items_upd hs.1 sku (fun i => { i with reserved := i.reserved + qty }) (fun _ => rfl) ?_,
+        KeyedList.nodup_snoc (fun b : Booking => b.id) hs.2 fun x hx he => h_duplicateBooking ?_⟩
       · intro x hx hxs
-        have ⟨hi, his⟩ := findItem_mem hf
-        have hxi := sku_eq_of hs.1.1 hx hi (hxs.trans his.symm); subst hxi
+        have := sku_eq_of hs.1.1 hx hi (hxs.trans his.symm); subst this
         simp only; omega
-      · rw [List.map_append, List.nodup_append]
-        refine ⟨hs.2, by simp, ?_⟩
-        intro a ha b hb
-        simp only [List.mem_map, List.map_cons, List.map_nil, List.mem_singleton] at ha hb
-        obtain ⟨x, hx, rfl⟩ := ha
-        subst hb
-        intro he; apply hdupb; simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨x, hx, he⟩
-    | confirm id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv]
-      exact ⟨hs.1, by rw [setStatus_ids]; exact hs.2⟩
-    | cancel id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv]
-      exact ⟨release_ok hs.1 _ _, by rw [setStatus_ids]; exact hs.2⟩
-    | expire id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv]
-      exact ⟨release_ok hs.1 _ _, by rw [setStatus_ids]; exact hs.2⟩
+      · simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨x, hx, he⟩
+    | confirm id => decide_ok hd; exact ⟨hs.1, by rw [setStatus_ids]; exact hs.2⟩
+    | cancel id => decide_ok hd; exact ⟨release_ok hs.1 _ _, by rw [setStatus_ids]; exact hs.2⟩
+    | expire id => decide_ok hd; exact ⟨release_ok hs.1 _ _, by rw [setStatus_ids]; exact hs.2⟩
     | fulfill id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv]
+      decide_ok hd
       refine ⟨items_upd hs.1 _ (fun i => { i with stock := i.stock - _, reserved := i.reserved - _ })
         (fun _ => rfl) ?_, by rw [setStatus_ids]; exact hs.2⟩
       intro i hi _; have := hs.1.2 i hi; simp only; omega
-    | tick n =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv]
-      exact hs
+    | tick n => decide_ok hd; exact hs
 
 theorem replay_safe {h : List Event} (hv : decider.Valid h) : Inv (replay h) := by
   rw [replay_eq]
@@ -511,22 +452,36 @@ theorem close_split {s : State} {b : Booking} (hs : Inv s) (hq : QtyInv s) (hb :
     exact noClash_replace this rfl rfl (by simp [isActive]; cases st <;> simp_all)
   · rw [h2]; have := hq.known_sku; rw [h1] at this; exact known_replace this rfl
 
+/-- Closing a booking (cancel / expire / fulfil) updates its item by `G`,
+which takes the booking's quantity off the reservation: the equation and the
+stock bound carry over. -/
+theorem close_items {s : State} {b : Booking} {bs' : List Booking} (hq : QtyInv s)
+    (hsum : ∀ k, activeQty bs' k + (if b.sku = k then b.qty else 0) = activeQty s.bookings k)
+    (G : Item → Item) (hsku : ∀ i, (G i).sku = i.sku) (hres : ∀ i, (G i).reserved = i.reserved - b.qty)
+    (hstock : ∀ i, i.stock - b.qty ≤ (G i).stock) :
+    (∀ x ∈ s.items.map (fun i => if i.sku = b.sku then G i else i), x.reserved = activeQty bs' x.sku) ∧
+    (∀ x ∈ s.items.map (fun i => if i.sku = b.sku then G i else i), activeQty bs' x.sku ≤ x.stock) := by
+  constructor <;> intro x hx <;> obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
+  · have e1 := hq.reserved_eq i hi; have e2 := hsum i.sku
+    by_cases hk : i.sku = b.sku
+    · simp only [hk, if_true, hsku, hres] at e1 e2 ⊢; omega
+    · simp only [hk, Ne.symm hk, if_false] at e1 e2 ⊢; omega
+  · have e1 := hq.within_stock i hi; have e2 := hsum i.sku; have e3 := hstock i
+    by_cases hk : i.sku = b.sku
+    · simp only [hk, if_true, hsku] at e1 e2 e3 ⊢; omega
+    · simp only [hk, Ne.symm hk, if_false] at e1 e2 ⊢; omega
+
 theorem step_full : ∀ s c t, FullInv s → decider.step s c = .ok t → FullInv t :=
   decider.step_preserves_of FullInv fun s c evs hsq hd => by
     obtain ⟨hs, hq⟩ := hsq
     refine ⟨step_preserves s c _ hs (by simp [DataDecider.step, hd, Except.map]), ?_⟩
-    simp only [decider] at hd
     cases c with
     | addItem sku stock =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      rename_i hdup
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
+      decide_ok hd
       have hfresh : ∀ b ∈ s.bookings, b.sku ≠ sku := by
         intro b hb he
         obtain ⟨i, hi, hie⟩ := hq.known_sku b hb
-        apply hdup; simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨i, hi, hie.trans he⟩
+        apply h_duplicateItem; simp only [List.any_eq_true, decide_eq_true_eq]; exact ⟨i, hi, hie.trans he⟩
       refine ⟨fun i hi => ?_, fun i hi => ?_, fun b hb => ?_, hq.one_active⟩
       · rcases List.mem_append.mp hi with hi | hi
         · exact hq.reserved_eq i hi
@@ -537,11 +492,7 @@ theorem step_full : ∀ s c t, FullInv s → decider.step s c = .ok t → FullIn
       · obtain ⟨i, hi, he⟩ := hq.known_sku b hb
         exact ⟨i, List.mem_append_left _ hi, he⟩
     | restock sku qty =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
+      decide_ok hd
       refine ⟨fun x hx => ?_, fun x hx => ?_,
         known_map (fun i => by split <;> rfl) hq.known_sku, hq.one_active⟩
       · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
@@ -550,35 +501,24 @@ theorem step_full : ∀ s c t, FullInv s → decider.step s c = .ok t → FullIn
         have := hq.within_stock i hi
         split <;> simp only <;> omega
     | hold id sku customer qty ttl =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      split at hd; · simp at hd
-      rename_i fi hf
-      split at hd; · simp at hd
-      rename_i hnone
-      split at hd; · simp at hd
-      rename_i hroom
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
-      have ⟨hfi, hfs⟩ := findItem_mem hf
+      decide_ok hd
+      have ⟨hfi, hfs⟩ := findItem_mem h_findItem
       have hnew : ∀ k, holds k ⟨id, sku, customer, qty, s.now + ttl, .held⟩ = if sku = k then qty else 0 := by
         intro k; by_cases hk : sku = k <;> simp [holds, hk, isActive]
       refine ⟨fun x hx => ?_, fun x hx => ?_, fun b hb => ?_, ?_⟩
-      · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
-        have := hq.reserved_eq i hi
+      · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hx
+        have := hq.reserved_eq j hj
         rw [activeQty_snoc, hnew]
-        by_cases hk : i.sku = sku
+        by_cases hk : j.sku = sku
         · simp [hk, this]
         · simp only [hk, if_false, Ne.symm hk]; simpa using this
-      · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
+      · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hx
         rw [activeQty_snoc, hnew]
-        by_cases hk : i.sku = sku
-        · have hif := sku_eq_of hs.1.1 hi hfi (hk.trans hfs.symm); subst hif
-          have := hq.reserved_eq _ hi
+        by_cases hk : j.sku = sku
+        · have := sku_eq_of hs.1.1 hj hfi (hk.trans hfs.symm); subst this
+          have := hq.reserved_eq _ hj
           rw [hk] at this ⊢; simp only [if_true]; omega
-        · simp only [hk, if_false, Ne.symm hk]; simpa using hq.within_stock i hi
+        · simp only [hk, if_false, Ne.symm hk]; simpa using hq.within_stock j hj
       · rcases List.mem_append.mp hb with hb | hb
         · exact known_map (fun i => by split <;> rfl) hq.known_sku b hb
         · simp at hb; subst hb
@@ -586,21 +526,14 @@ theorem step_full : ∀ s c t, FullInv s → decider.step s c = .ok t → FullIn
       · rw [List.pairwise_append]
         refine ⟨hq.one_active, by simp, fun a ha y hy h1 _ hcs => ?_⟩
         simp at hy; subst hy
-        apply hnone
+        apply h_doubleBooking
         simp only [List.any_eq_true, Bool.and_eq_true, decide_eq_true_eq]
         exact ⟨a, ha, ⟨hcs.1, hcs.2⟩, h1⟩
     | confirm id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      rename_i b hf
-      split at hd; · simp at hd
-      rename_i hheld
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
-      have ⟨hb, hid⟩ := findBooking_mem hf
+      decide_ok hd
+      have ⟨hb, hid⟩ := findBooking_mem h_findBooking
       subst hid
-      have hact := active_of_held hheld
+      have hact := active_of_held h_notHeld
       obtain ⟨l, r, h1, h2⟩ := setStatus_split hs.2 hb .confirmed
       have heq : ∀ k, activeQty (setStatus s.bookings b.id .confirmed) k = activeQty s.bookings k := by
         intro k; rw [h2, h1, activeQty_split, activeQty_split]
@@ -611,80 +544,35 @@ theorem step_full : ∀ s c t, FullInv s → decider.step s c = .ok t → FullIn
       · rw [h2]; have := hq.one_active; rw [h1] at this
         exact noClash_replace this rfl rfl (fun _ => hact)
     | cancel id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      rename_i b hf
-      split at hd; · simp at hd
-      rename_i hactb
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, release]
-      have ⟨hb, hid⟩ := findBooking_mem hf
+      decide_ok hd
+      have ⟨hb, hid⟩ := findBooking_mem h_findBooking
       subst hid
-      have hact : isActive b = true := by simpa using hactb
-      obtain ⟨l, r, _, _, hsum, hpw, hkn⟩ := close_split (st := .cancelled) hs hq hb hact (by simp)
-      refine ⟨fun x hx => ?_, fun x hx => ?_, known_map (fun i => by split <;> rfl) hkn, hpw⟩
-      · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
-        have e1 := hq.reserved_eq i hi; have e2 := hsum i.sku
-        by_cases hk : i.sku = b.sku
-        · simp only [hk, if_true] at e1 e2 ⊢; omega
-        · simp only [hk, Ne.symm hk, if_false] at e1 e2 ⊢; omega
-      · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
-        have e1 := hq.within_stock i hi; have e2 := hsum i.sku
-        by_cases hk : i.sku = b.sku
-        · simp only [hk, if_true] at e1 e2 ⊢; omega
-        · simp only [hk, Ne.symm hk, if_false] at e1 e2 ⊢; omega
+      obtain ⟨_, _, _, _, hsum, hpw, hkn⟩ :=
+        close_split (st := .cancelled) hs hq hb (by simpa using h_notActive) (by simp)
+      have ⟨h1, h2⟩ := close_items hq hsum (fun i => { i with reserved := i.reserved - b.qty })
+        (fun _ => rfl) (fun _ => rfl) (fun i => Nat.sub_le _ _)
+      exact ⟨h1, h2, known_map (fun i => by split <;> rfl) hkn, hpw⟩
     | expire id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      rename_i b hf
-      split at hd; · simp at hd
-      rename_i hheld
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, release]
-      have ⟨hb, hid⟩ := findBooking_mem hf
+      decide_ok hd
+      have ⟨hb, hid⟩ := findBooking_mem h_findBooking
       subst hid
-      obtain ⟨l, r, _, _, hsum, hpw, hkn⟩ :=
-        close_split (st := .expired) hs hq hb (active_of_held hheld) (by simp)
-      refine ⟨fun x hx => ?_, fun x hx => ?_, known_map (fun i => by split <;> rfl) hkn, hpw⟩
-      · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
-        have e1 := hq.reserved_eq i hi; have e2 := hsum i.sku
-        by_cases hk : i.sku = b.sku
-        · simp only [hk, if_true] at e1 e2 ⊢; omega
-        · simp only [hk, Ne.symm hk, if_false] at e1 e2 ⊢; omega
-      · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
-        have e1 := hq.within_stock i hi; have e2 := hsum i.sku
-        by_cases hk : i.sku = b.sku
-        · simp only [hk, if_true] at e1 e2 ⊢; omega
-        · simp only [hk, Ne.symm hk, if_false] at e1 e2 ⊢; omega
+      obtain ⟨_, _, _, _, hsum, hpw, hkn⟩ :=
+        close_split (st := .expired) hs hq hb (active_of_held h_notHeld) (by simp)
+      have ⟨h1, h2⟩ := close_items hq hsum (fun i => { i with reserved := i.reserved - b.qty })
+        (fun _ => rfl) (fun _ => rfl) (fun i => Nat.sub_le _ _)
+      exact ⟨h1, h2, known_map (fun i => by split <;> rfl) hkn, hpw⟩
     | fulfill id =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      rename_i b hf
-      split at hd; · simp at hd
-      rename_i hconf
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
-      have ⟨hb, hid⟩ := findBooking_mem hf
+      decide_ok hd
+      have ⟨hb, hid⟩ := findBooking_mem h_findBooking
       subst hid
-      obtain ⟨l, r, _, _, hsum, hpw, hkn⟩ :=
-        close_split (st := .fulfilled) hs hq hb (active_of_confirmed hconf) (by simp)
-      refine ⟨fun x hx => ?_, fun x hx => ?_, known_map (fun i => by split <;> rfl) hkn, hpw⟩
-      · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
-        have e1 := hq.reserved_eq i hi; have e2 := hsum i.sku
-        by_cases hk : i.sku = b.sku
-        · simp only [hk, if_true] at e1 e2 ⊢; omega
-        · simp only [hk, Ne.symm hk, if_false] at e1 e2 ⊢; omega
-      · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hx
-        have e1 := hq.within_stock i hi; have e2 := hsum i.sku
-        by_cases hk : i.sku = b.sku
-        · simp only [hk, if_true] at e1 e2 ⊢; omega
-        · simp only [hk, Ne.symm hk, if_false] at e1 e2 ⊢; omega
+      obtain ⟨_, _, _, _, hsum, hpw, hkn⟩ :=
+        close_split (st := .fulfilled) hs hq hb (active_of_confirmed h_notConfirmed) (by simp)
+      have ⟨h1, h2⟩ := close_items hq hsum
+        (fun i => { i with stock := i.stock - b.qty, reserved := i.reserved - b.qty })
+        (fun _ => rfl) (fun _ => rfl) (fun _ => Nat.le_refl _)
+      exact ⟨h1, h2, known_map (fun i => by split <;> rfl) hkn, hpw⟩
     | tick n =>
-      simp only [decide] at hd
-      split at hd; · simp at hd
-      simp at hd; subst hd
-      simp only [DataDecider.evolveAll, List.foldl, decider, evolve]
+      decide_ok hd
       exact ⟨hq.reserved_eq, hq.within_stock, hq.known_sku, hq.one_active⟩
 
 theorem replay_full {h : List Event} (hv : decider.Valid h) : FullInv (replay h) := by
