@@ -102,7 +102,9 @@ cp -R "$root/examples/reservation" "$proj"
 rm -rf "$proj/.domainc" "$proj/app/generated" "$proj/app/dist" "$proj/fixtures"
 cd "$proj"
 r_check=$(timed domainc check)
-domainc verify >/dev/null
+# domainc verify: median of 5 runs; proof size of the spec (#191)
+r_vs=$(for _ in 1 2 3 4 5; do timed domainc verify; done | sort -n | sed -n 3p)
+r_spec="$(wc -l < spec/Reservation.lean | tr -d ' ') lines, $(grep -c '^theorem ' spec/Reservation.lean) theorems"
 r_def=$(timed domainc generate --out app/generated/default)
 r_ver=$(timed domainc generate --backend verified --out app/generated/verified --timings-json "$tmp/r-timings.json")
 r_brk=$(breakdown "$tmp/r-timings.json")
@@ -146,7 +148,7 @@ if (ts !== go || ts !== rs) { console.error("reservation TS / Go / Rust traces d
 r_cases=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).cases.length)' fixtures/reservation.fixtures.json)
 r_lines="ts=$(wc -l < app/generated/default/reservation.ts | tr -d ' ') go=$(wc -l < goapp/reservation/reservation.go | tr -d ' ') rust=$(wc -l < rsapp/gen/reservation.rs | tr -d ' ')"
 echo "METRICS approval: check ${a_check}s, generate --backend verified ${a_ver}s [${a_brk}], testgen cases ${a_cases}, generated lines ${a_lines}"
-echo "METRICS reservation: check ${r_check}s, generate ts ${r_def}s / verified ${r_ver}s [${r_brk}] / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
+echo "METRICS reservation: check ${r_check}s, verify ${r_vs}s (median of 5), spec ${r_spec}, generate ts ${r_def}s / verified ${r_ver}s [${r_brk}] / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
 echo "USER SMOKE OK (approval from $(basename "$archive"): TS $approval_out; Go and Rust apps; TS = Go = Rust on 200 walks)"
 echo "$out" | head -1
 echo "USER SMOKE OK (reservation: TS $(echo "$out" | tail -1); Go and Rust apps; TS = Go = Rust on 200 x 60 walks; ir=verified; all commands and errors in fixtures)"
