@@ -173,53 +173,32 @@ def ItemsOk (is : List Item) : Prop := (is.map (·.sku)).Nodup ∧ ∀ i ∈ is,
 def Inv (s : State) : Prop := ItemsOk s.items ∧ (s.bookings.map (·.id)).Nodup
 
 theorem findItem_mem {s : State} {sku : Nat} {i : Item} (h : findItem s sku = some i) :
-    i ∈ s.items ∧ i.sku = sku := by
-  unfold findItem at h
-  exact ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
+    i ∈ s.items ∧ i.sku = sku :=
+  KeyedList.find?_key (fun i : Item => i.sku) h
 
 theorem findBooking_mem {s : State} {id : Nat} {b : Booking} (h : findBooking s id = some b) :
-    b ∈ s.bookings ∧ b.id = id := by
-  unfold findBooking at h
-  exact ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
+    b ∈ s.bookings ∧ b.id = id :=
+  KeyedList.find?_key (fun b : Booking => b.id) h
 
 theorem sku_eq_of {l : List Item} (hl : (l.map (·.sku)).Nodup) {a b : Item}
-    (ha : a ∈ l) (hb : b ∈ l) (h : a.sku = b.sku) : a = b := by
-  induction l with
-  | nil => simp at ha
-  | cons x xs ih =>
-    rw [List.map_cons, List.nodup_cons] at hl
-    simp only [List.mem_cons] at ha hb
-    rcases ha with rfl | ha <;> rcases hb with rfl | hb
-    · rfl
-    · exact absurd (h ▸ List.mem_map_of_mem hb) hl.1
-    · exact absurd (h.symm ▸ List.mem_map_of_mem ha) hl.1
-    · exact ih hl.2 ha hb
+    (ha : a ∈ l) (hb : b ∈ l) (h : a.sku = b.sku) : a = b :=
+  KeyedList.eq_of_key (fun i : Item => i.sku) hl ha hb h
 
 /-- Updating the items with a given sku keeps `ItemsOk` when the update keeps
 the sku and the updated items reserve no more than their stock. -/
 theorem items_upd {is : List Item} (hs : ItemsOk is) (sku : Nat) (g : Item → Item)
     (hsku : ∀ i, (g i).sku = i.sku) (hg : ∀ i ∈ is, i.sku = sku → (g i).reserved ≤ (g i).stock) :
-    ItemsOk (is.map (fun i => if i.sku = sku then g i else i)) := by
-  refine ⟨?_, ?_⟩
-  · have : (fun i : Item => (if i.sku = sku then g i else i).sku) = (·.sku) := by
-      funext i; split <;> simp [hsku]
-    simpa [List.map_map, Function.comp_def, this] using hs.1
-  · intro x hx
-    simp only [List.mem_map] at hx
-    obtain ⟨i, hi, rfl⟩ := hx
-    split
-    · exact hg i hi (by assumption)
-    · exact hs.2 i hi
+    ItemsOk (is.map (fun i => if i.sku = sku then g i else i)) :=
+  ⟨by rw [KeyedList.keys_update (fun i : Item => i.sku) is sku hsku]; exact hs.1,
+    KeyedList.forall_update (fun i : Item => i.sku) hs.2 hg⟩
 
 theorem release_ok {is : List Item} (hs : ItemsOk is) (sku qty : Nat) : ItemsOk (release is sku qty) :=
   items_upd hs sku (fun i => { i with reserved := i.reserved - qty }) (fun _ => rfl)
     (fun i hi _ => by have := hs.2 i hi; simp only; omega)
 
 theorem setStatus_ids (bs : List Booking) (id : Nat) (st : Status) :
-    (setStatus bs id st).map (·.id) = bs.map (·.id) := by
-  have : (fun b : Booking => (if b.id = id then { b with status := st } else b).id) = (·.id) := by
-    funext b; split <;> rfl
-  simp [setStatus, List.map_map, Function.comp_def, this]
+    (setStatus bs id st).map (·.id) = bs.map (·.id) :=
+  KeyedList.keys_update (fun b : Booking => b.id) bs id (g := fun b => { b with status := st }) (fun _ => rfl)
 
 theorem step_preserves : ∀ s c t, Inv s → decider.step s c = .ok t → Inv t :=
   decider.step_preserves_of Inv fun s c evs hs hd => by
@@ -469,30 +448,10 @@ theorem activeQty_zero {bs : List Booking} {sku : Nat} (h : ∀ b ∈ bs, b.sku 
     simp only [activeQty, List.map_cons, List.sum_cons] at this ⊢
     omega
 
-theorem setStatus_cons (x : Booking) (xs : List Booking) (id : Nat) (st : Status) :
-    setStatus (x :: xs) id st = (if x.id = id then { x with status := st } else x) :: setStatus xs id st :=
-  rfl
-
-theorem setStatus_other {bs : List Booking} {id : Nat} (st : Status) (h : ∀ b ∈ bs, b.id ≠ id) :
-    setStatus bs id st = bs := by
-  induction bs with
-  | nil => rfl
-  | cons x xs ih =>
-    rw [setStatus_cons, if_neg (h x (by simp)), ih (fun b hb => h b (by simp [hb]))]
-
 /-- With unique ids, `setStatus` changes exactly the booking with that id. -/
 theorem setStatus_split {bs : List Booking} (hn : (bs.map (·.id)).Nodup) {b : Booking} (hb : b ∈ bs)
-    (st : Status) : ∃ l r, bs = l ++ b :: r ∧ setStatus bs b.id st = l ++ { b with status := st } :: r := by
-  induction bs with
-  | nil => simp at hb
-  | cons x xs ih =>
-    rw [List.map_cons, List.nodup_cons] at hn
-    have hfresh : ∀ y ∈ xs, y.id ≠ x.id := fun y hy he => hn.1 (he ▸ List.mem_map_of_mem hy)
-    rcases List.mem_cons.mp hb with rfl | hb
-    · exact ⟨[], xs, rfl, by rw [setStatus_cons, if_pos rfl, setStatus_other st hfresh]; rfl⟩
-    · have hne : x.id ≠ b.id := fun he => hfresh b hb he.symm
-      obtain ⟨l, r, h1, h2⟩ := ih hn.2 hb
-      exact ⟨x :: l, r, by rw [h1]; rfl, by rw [setStatus_cons, if_neg hne, h2]; rfl⟩
+    (st : Status) : ∃ l r, bs = l ++ b :: r ∧ setStatus bs b.id st = l ++ { b with status := st } :: r :=
+  KeyedList.update_split (fun b : Booking => b.id) hn hb (fun b => { b with status := st })
 
 /-- Replacing a booking by one with the same customer and item that is active
 only if the original was keeps `NoClash` pairwise. -/

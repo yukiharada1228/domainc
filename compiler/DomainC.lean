@@ -28,6 +28,7 @@ import DomainC.Verified.Print
 import DomainC.Verified.ToIR
 import DomainC.Verified.Validate
 import DomainC.Backend.Native
+import DomainC.Model.KeyedList
 import DomainC.Model.DataDecider
 import DomainC.Explore.Abstract
 import DomainC.Backend.GoIR

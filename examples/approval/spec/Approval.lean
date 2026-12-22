@@ -135,9 +135,8 @@ def Good (r : Request) : Prop :=
 
 def Inv (s : State) : Prop := (s.requests.map (·.id)).Nodup ∧ ∀ r ∈ s.requests, Good r
 
-theorem find_mem {s : State} {id : Nat} {r : Request} (h : find s id = some r) : r ∈ s.requests ∧ r.id = id := by
-  unfold find at h
-  exact ⟨List.mem_of_find?_eq_some h, by simpa using List.find?_some h⟩
+theorem find_mem {s : State} {id : Nat} {r : Request} (h : find s id = some r) : r ∈ s.requests ∧ r.id = id :=
+  KeyedList.find?_key (fun r : Request => r.id) h
 
 theorem isPending_eq {r : Request} (h : isPending r = true) : r.status = .pending := by
   unfold isPending at h; split at h <;> simp_all
@@ -146,30 +145,13 @@ theorem isPending_eq {r : Request} (h : isPending r = true) : r.status = .pendin
 keeps ids and makes the updated requests good. -/
 theorem inv_upd {s : State} (hs : Inv s) (id : Nat) (g : Request → Request) (hid : ∀ r, (g r).id = r.id)
     (hg : ∀ r ∈ s.requests, r.id = id → Good (g r)) :
-    Inv { requests := s.requests.map (fun r => if r.id = id then g r else r) } := by
-  refine ⟨?_, ?_⟩
-  · have : (fun r : Request => (if r.id = id then g r else r).id) = (·.id) := by
-      funext r; split <;> simp [hid]
-    simpa [List.map_map, Function.comp_def, this] using hs.1
-  · intro x hx
-    simp only [List.mem_map] at hx
-    obtain ⟨r, hr, rfl⟩ := hx
-    split
-    · exact hg r hr (by assumption)
-    · exact hs.2 r hr
+    Inv { requests := s.requests.map (fun r => if r.id = id then g r else r) } :=
+  ⟨by rw [KeyedList.keys_update (fun r : Request => r.id) s.requests id hid]; exact hs.1,
+    KeyedList.forall_update (fun r : Request => r.id) hs.2 hg⟩
 
 theorem eq_of_id {l : List Request} (hl : (l.map (·.id)).Nodup) {a b : Request}
-    (ha : a ∈ l) (hb : b ∈ l) (h : a.id = b.id) : a = b := by
-  induction l with
-  | nil => simp at ha
-  | cons x xs ih =>
-    rw [List.map_cons, List.nodup_cons] at hl
-    simp only [List.mem_cons] at ha hb
-    rcases ha with rfl | ha <;> rcases hb with rfl | hb
-    · rfl
-    · exact absurd (h ▸ List.mem_map_of_mem hb) hl.1
-    · exact absurd (h.symm ▸ List.mem_map_of_mem ha) hl.1
-    · exact ih hl.2 ha hb
+    (ha : a ∈ l) (hb : b ∈ l) (h : a.id = b.id) : a = b :=
+  KeyedList.eq_of_key (fun r : Request => r.id) hl ha hb h
 
 /-- With unique ids, the request found by id is the only one with that id. -/
 theorem eq_found {s : State} (hs : Inv s) {id : Nat} {r x : Request} (hf : find s id = some r)
