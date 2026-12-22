@@ -7,7 +7,7 @@
 データ Decider の `step_preserves` は、コマンドごとに同じ手順を書いていた: `simp only [decide] at hd`、失敗分岐ごとの `split at hd; · simp at hd`、`rename_i` で仮定に名前を付ける、`simp at hd; subst hd`、`simp only [DataDecider.evolveAll, List.foldl, decider, evolve]`。approval と reservation の 3 つの step の証明（362 行）に `split at` が 56 回、`rename_i` が 23 回あった。`rename_i` は分岐の順番で名前が決まるため、decide に分岐を足したり条件を入れ替えたりすると、無関係なコマンドの証明まで壊れる。
 
 ## 決定
-`DomainC.DecideOk` にタクティク `decide_ok hd` を加え、`DomainC.Model.DataDecider` から import する（利用者は追加の import なしで使える）。`decider.step_preserves_of Inv fun s c evs hs hd => by cases c with | … => decide_ok hd; …` の形で使う。
+`DomainC.DecideOk` にタクティク `decide_ok hd` を加える（モジュール `DomainC.Model.DecideOk`）。使う仕様が `import DomainC.Model.DecideOk` を書く。`DomainC.Model.DataDecider` からは import しない: タクティクの実装は `import Lean` を必要とし、仕様を読み込むたびに Lean 全体の読み込みが加わる（`import DomainC.Model.DataDecider` だけのファイルの elaborate が 0.18 秒 → 0.62 秒。e2e は多数の仕様を elaborate するため、負荷の高い環境で 10 分の上限を超えた）。タクティクを使わないドメインの時間は変わらない。`decider.step_preserves_of Inv fun s c evs hs hd => by cases c with | … => decide_ok hd; …` の形で使う。
 
 - `hd`（`decider.decide s c = .ok evs` または `decide s c = .ok evs`）の decider と decide を展開し、`split at hd` を繰り返す。`.error _` になった分岐は閉じる
 - 残った分岐で、split が入れた仮定に名前を付ける:
@@ -17,6 +17,9 @@
   - どれにも当たらない条件は `h_cond`
 - `.ok l` になった分岐では `evs` を `l` で置き換え、`evolveAll`・`List.foldl`・decider・`evolve` を展開したゴールを残す。ゴールのタグは元のもの（`cases c` ならコマンド名）。成功の分岐が複数あるときは `ok1`、`ok2`、…を付ける
 - 展開できない分岐（`.ok` / `.error` にならず split もできない）では、「decide_ok: case '<タグ>': after the conditions [<名前>] …」とその時点の式を示すエラーにする
+
+## 読み込みのコスト
+使う仕様では、verify と generate のたびに Lean の読み込み（キャッシュが効いた状態で約 0.4 秒）が加わる。approval / reservation での実測は epic #199 に記録する。
 
 ## 名前の安定性
 名前はエラーのコンストラクタ名、パターンの変数名、照合した関数名から決まり、分岐の順番には依存しない。例外は、同じエラーを守る条件が複数あるときの `_2` などの番号で、これはその条件どうしの順番に依存する（ガイドに書く）。

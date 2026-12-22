@@ -1,5 +1,4 @@
 import DomainC.Model.KeyedList
-import DomainC.Model.DecideOk
 /-!
 # Deciders over data (ES Epic E06)
 
