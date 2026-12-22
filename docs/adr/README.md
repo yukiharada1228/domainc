@@ -42,3 +42,4 @@
 | [0038](0038-abstract-graph-labels-and-reached-states.md) | 抽象グラフのラベルと到達状態の探索 | Accepted |
 | [0039](0039-locate-compiler-beside-executable.md) | インストールした CLI が隣のコンパイラを見つける | Accepted |
 | [0040](0040-go-rust-facade.md) | Go / Rust の façade | Accepted |
+| [0041](0041-reservation-quantity-invariant-and-ci-actions.md) | reservation の数量の不変条件、KeyedList、CI の actions | Accepted |
