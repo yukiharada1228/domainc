@@ -1,4 +1,5 @@
-import Lean
+import Lean.Elab.Tactic.ElabTerm
+import Lean.Meta.Match.MatcherApp.Basic
 /-!
 # `decide_ok`: the routine part of a data decider's `step_preserves` (#200)
 

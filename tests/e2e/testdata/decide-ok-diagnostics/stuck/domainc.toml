@@ -1,0 +1,13 @@
+schema_version = 1
+
+[trust]
+run_project_lean = true
+
+# #201: step proofs with decide_ok that do not close
+[[domain]]
+name = "Stuck"
+module = "Stuck"
+source = "spec/Stuck.lean"
+data_decider = true
+safety = ["Stuck.step_preserves"]
+ir_decls = ["Stuck.decide", "Stuck.evolve"]

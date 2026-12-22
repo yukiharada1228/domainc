@@ -2153,3 +2153,62 @@ func TestVariants(t *testing.T) {
 		}
 	}
 }
+
+// #201: a step proof written with decide_ok that does not close is reported
+// by verify against its obligation with the command (goal tag) and the named
+// conditions of the branch, and a decision decide_ok cannot reduce is
+// reported with its command and the conditions taken so far. generate
+// refuses both and writes no manifest.
+func TestDecideOkDiagnostics(t *testing.T) {
+	root := repoRoot(t)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	// one project per domain: a project whose spec does not compile fails to
+	// build as a whole
+	project := func(name string) {
+		ws := t.TempDir()
+		if err := exec.Command("cp", "-R", filepath.Join(root, "tests", "e2e", "testdata", "decide-ok-diagnostics", name)+"/.", ws).Run(); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(ws)
+	}
+	runIn := func(args ...string) (int, string) {
+		var o, e bytes.Buffer
+		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+		return a.Run(context.Background(), args), o.String() + e.String()
+	}
+	check := func(entry string) {
+		out := "gen-" + entry
+		code, log := runIn("generate", "--entry", entry, "--out", out)
+		if code == 0 {
+			t.Errorf("generate %s succeeded with an unproved step:\n%s", entry, log)
+		}
+		if _, err := os.Stat(filepath.Join(out, "domainc-manifest.json")); err == nil {
+			t.Errorf("generate %s wrote a manifest", entry)
+		}
+	}
+	project("unclosed")
+	code, log := runIn("verify", "--entry", "Unclosed")
+	if code != protocol.ExitProof {
+		t.Fatalf("verify Unclosed: exit %d\n%s", code, log)
+	}
+	for _, want := range []string{"E_PROOF_FAILED [safety.Unclosed.step_preserves]", "unsolved goals", "case add", "h_zero : ¬n = 0", "spec/Unclosed.lean:"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("verify Unclosed: missing %q in:\n%s", want, log)
+		}
+	}
+	if strings.Contains(log, "case reset") {
+		t.Errorf("verify Unclosed: the closed command is reported as unsolved:\n%s", log)
+	}
+	check("Unclosed")
+	project("stuck")
+	code, log = runIn("verify", "--entry", "Stuck")
+	if code != protocol.ExitProof {
+		t.Fatalf("verify Stuck: exit %d\n%s", code, log)
+	}
+	for _, want := range []string{"E_PROOF_FAILED [safety.Stuck.step_preserves]", "decide_ok: case 'add': after the conditions [h_zero]", "other s n"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("verify Stuck: missing %q in:\n%s", want, log)
+		}
+	}
+	check("Stuck")
+}

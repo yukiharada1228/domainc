@@ -116,12 +116,29 @@ the project's `.domainc/build/lib/lean` when the request carries a trusted
 project-side entry (#83, ADR-0033). Empty otherwise. -/
 initialize projectLibPath : IO.Ref (List System.FilePath) ← IO.mkRef []
 
-/-- Load the compiled `.olean`s of `modules` into a fresh environment. -/
+/-- Environments already imported by this process, by module list and
+search path (#206). An `Environment` is an immutable value, so one import
+serves every phase of a request; the worker handles one request per process. -/
+initialize envCache : IO.Ref (List ((Array Name × List System.FilePath) × Environment)) ← IO.mkRef []
+
+/-- The Lean sysroot, computed once per process (#206). -/
+initialize sysrootCache : IO.Ref (Option System.FilePath) ← IO.mkRef none
+
+/-- Load the compiled `.olean`s of `modules` into an environment. Within one
+process, the same modules on the same search path are imported once (#206). -/
 def loadEnv (modules : Array Name) : IO Environment := do
   let app ← IO.appPath
   let buildDir := (app.parent.bind (·.parent)).getD "."
   let compilerDir := ((buildDir.parent).bind (·.parent)).getD "."
-  initSearchPath (← leanSysroot compilerDir) ([buildDir / "lib" / "lean"] ++ (← projectLibPath.get))
-  importModules (modules.map ({ module := · })) {}
+  let sysroot ← match ← sysrootCache.get with
+    | some r => pure r
+    | none => do let r ← leanSysroot compilerDir; sysrootCache.set (some r); pure r
+  let path := [buildDir / "lib" / "lean"] ++ (← projectLibPath.get)
+  initSearchPath sysroot path
+  let key := (modules, path)
+  if let some (_, env) := (← envCache.get).find? (·.1 == key) then return env
+  let env ← importModules (modules.map ({ module := · })) {}
+  envCache.modify ((key, env) :: ·)
+  return env
 
 end DomainC.Verification

@@ -49,7 +49,7 @@ theorem step_preserves : ∀ s c t, Inv s → decider.step s c = .ok t → Inv t
 - 条件の仮定の名前は、反対側の分岐のエラーのコンストラクタ名（`h_<エラー>`）です。`match` で得た値はパターンに書いた名前、`match` の等式は照合した関数の名前（`h_<関数>`）です。分岐の順番には依存しないので、decide に分岐を足したり条件を入れ替えたりしても、ほかのコマンドの証明は壊れません。同じエラーを守る条件が複数あるときだけ、2 つ目以降に `_2`、`_3` が付きます。
 - 成功の分岐が複数あるコマンドでは、ゴールが複数残り、タグに `ok1`、`ok2` が付きます。
 - 証明が閉じないと、verify は「unsolved goals」とともに `case <コマンド>` と名前の付いた条件を表示します。decide が `.ok` / `.error` に展開できない（別の関数の結果を返すなど）場合は、`decide_ok: case '<コマンド>': after the conditions [...]` のエラーになります。その関数を `simp only [f] at hd` で先に展開するか、decide の中に書きます。
-- `decide_ok` は `import Lean` を含むため、使う仕様の verify と generate に Lean の読み込み（0.4 秒程度）が加わります。
+- `decide_ok` の実装は Lean のタクティクのモジュールに依存するため、使う仕様の verify と generate にその読み込み（0.1 秒程度。#207）が加わります。
 - 動く例: `examples/approval`、`examples/reservation` の `step_preserves` / `step_full`。
 
 ## 3. 履歴全体に持ち上げる
