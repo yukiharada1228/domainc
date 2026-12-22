@@ -1,0 +1,24 @@
+import DomainC
+namespace T
+open DomainC
+inductive Cmd where | put (k v : Nat) | del (k : Nat)
+inductive Ev where | put (k v : Nat) | del (k : Nat)
+inductive Err where | zero | dup | missing | big
+structure St where
+  keys : List Nat
+  total : Nat
+def find (s : St) (k : Nat) : Option Nat := s.keys.find? (· = k)
+def decide (s : St) (c : Cmd) : Except Err (List Ev) :=
+  match c with
+  | .put k v =>
+BODY
+  | .del k =>
+    match find s k with
+    | none => .error .missing
+    | some j => .ok [.del j]
+def evolve (s : St) (e : Ev) : St :=
+  match e with
+  | .put k v => { keys := s.keys ++ [k], total := s.total + v }
+  | .del k => { s with keys := s.keys.filter (· ≠ k) }
+def decider : DataDecider St Cmd Err Ev := ⟨⟨[], 0⟩, decide, evolve⟩
+def Inv (s : St) : Prop := s.keys.Nodup

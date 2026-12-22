@@ -1,0 +1,20 @@
+theorem step_ok : ∀ s c t, Inv s → decider.step s c = .ok t → Inv t :=
+  decider.step_preserves_of Inv fun s c evs hs hd => by
+    simp only [decider] at hd
+    cases c with
+    | put k v =>
+      simp only [decide] at hd
+      split at hd; · simp at hd
+      split at hd; · simp at hd
+      rename_i hz hdup
+      simp at hd; subst hd
+      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv, List.nodup_append] at hs ⊢
+      refine ⟨hs, by simp, fun a ha b hb he => hdup ?_⟩
+      simp at hb; subst hb; subst he; simpa using ha
+    | del k =>
+      simp only [decide] at hd
+      split at hd; · simp at hd
+      simp at hd; subst hd
+      simp only [DataDecider.evolveAll, List.foldl, decider, evolve, Inv] at hs ⊢
+      exact hs.filter _
+end T
