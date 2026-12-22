@@ -1,0 +1,13 @@
+schema_version = 1
+
+[trust]
+run_project_lean = true
+
+# #201: step proofs with decide_ok that do not close
+[[domain]]
+name = "Unclosed"
+module = "Unclosed"
+source = "spec/Unclosed.lean"
+data_decider = true
+safety = ["Unclosed.step_preserves"]
+ir_decls = ["Unclosed.decide", "Unclosed.evolve"]
