@@ -1,0 +1,13 @@
+theorem step_ok : ∀ s c t, Inv s → decider.step s c = .ok t → Inv t :=
+  decider.step_preserves_of Inv fun s c evs hs hd => by
+    cases c with
+    | put k v =>
+      decide_ok hd
+      simp only [Inv, List.nodup_append] at hs ⊢
+      refine ⟨hs, by simp, fun a ha b hb he => h_dup ?_⟩
+      simp at hb; subst hb; subst he; simpa using ha
+    | del k =>
+      decide_ok hd
+      exact hs.filter _
+#print axioms step_ok
+end T

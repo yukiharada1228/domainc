@@ -29,6 +29,7 @@ import DomainC.Verified.ToIR
 import DomainC.Verified.Validate
 import DomainC.Backend.Native
 import DomainC.Model.KeyedList
+import DomainC.Model.DecideOk
 import DomainC.Model.DataDecider
 import DomainC.Explore.Abstract
 import DomainC.Backend.GoIR

@@ -1,0 +1,3 @@
+    if v = 0 then .error .zero
+    else if s.keys.contains k then .error .dup
+    else .ok [.put k v]

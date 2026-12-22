@@ -345,6 +345,41 @@ def check_recordEnumArg : IO Bool := do
   IO.println s!"{if okM2 then "FAIL" else "PASS"} a wrong enum constant under `some` is rejected"
   return okR && !okM && !okM2
 
+/-- #200: `decide_ok` keeps a step proof working when the decision gains an
+unrelated branch and its conditions are reordered, where the `split` /
+`rename_i` proof breaks; the proof uses only the standard axioms; and a
+branch that cannot be reduced is reported with its command and conditions. -/
+def check_decideOk : IO Bool := do
+  -- sets the search path to the compiler's build (as the other checks do)
+  let _ ← Verification.loadEnv #[`DomainC]
+  let head := include_str "Fixtures/DecideOk/Head.txt"
+  let base := include_str "Fixtures/DecideOk/Base.txt"
+  let mutant := include_str "Fixtures/DecideOk/Mutant.txt"
+  let newP := include_str "Fixtures/DecideOk/NewProof.txt"
+  let oldP := include_str "Fixtures/DecideOk/OldProof.txt"
+  let errs (r : Verification.ElabResult) : IO (List String) :=
+    (r.messages.filter (·.severity == .error)).mapM (·.toString)
+  let run (decision proof : String) : IO (List String × List String) := do
+    let r ← Verification.elabString ((head.replace "BODY" decision.trimRight) ++ proof) "<decide-ok>" `DecideOkTest
+    let infos ← (r.messages.filter (·.severity == .information)).mapM (·.toString)
+    return (← errs r, infos)
+  let mut ok := true
+  for (label, decision, proof, wantOk) in [("base, decide_ok", base, newP, true), ("mutant, decide_ok", mutant, newP, true),
+      ("base, rename_i", base, oldP, true), ("mutant, rename_i", mutant, oldP, false)] do
+    let (es, infos) ← run decision proof
+    let good := es.isEmpty == wantOk
+    ok := ok && good
+    IO.println s!"{if good then "PASS" else "FAIL"} {label}: {if es.isEmpty then "proved" else "breaks"}{if good then "" else s!" {es}"}"
+    if wantOk && proof == newP then
+      let ax := infos.any (fun m => (m.splitOn "depends on axioms: [propext, Quot.sound]").length > 1)
+      ok := ok && ax
+      IO.println s!"{if ax then "PASS" else "FAIL"} {label}: standard axioms only {infos}"
+  let r ← Verification.elabString (include_str "Fixtures/DecideOk/Stuck.txt") "<decide-ok-stuck>" `DecideOkStuck
+  let es ← errs r
+  let diag := es.any fun m => (m.splitOn "decide_ok: case 'put'").length > 1 && (m.splitOn "after the conditions [h_zero]").length > 1 && (m.splitOn "_fvar").length == 1
+  IO.println s!"{if diag then "PASS" else "FAIL"} an irreducible branch names its command and conditions {es}"
+  return ok && diag
+
 /-- Every check: genuine lowering validates and every mutation is rejected.
 #130: `scripts/check.sh` runs each in its own process (memory is not
 reclaimed between environments within one process). -/
@@ -361,7 +396,8 @@ def checks : List (String × IO Bool) := [
   ("singleField", check_singleField),
   ("enumWildcard", check_enumWildcard),
   ("enumArgUpdate", check_enumArgUpdate),
-  ("recordEnumArg", check_recordEnumArg)
+  ("recordEnumArg", check_recordEnumArg),
+  ("decideOk", check_decideOk)
 ]
 
 def main (args : List String) : IO UInt32 := do

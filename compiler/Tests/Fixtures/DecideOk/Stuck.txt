@@ -1,0 +1,21 @@
+import DomainC
+namespace S
+open DomainC
+inductive Cmd where | put (k v : Nat) | del (k : Nat)
+inductive Err where | zero | missing
+opaque other : Nat → Cmd → Except Err (List Nat)
+def decide (s : Nat) (c : Cmd) : Except Err (List Nat) :=
+  match c with
+  | .put _ v => if v = 0 then .error .zero else other s c
+  | .del _ => .error .missing
+def evolve (s : Nat) (e : Nat) : Nat := s + e
+def decider : DataDecider Nat Cmd Err Nat := ⟨0, decide, evolve⟩
+theorem step_ok : ∀ s c t, 0 ≤ s → decider.step s c = .ok t → 0 ≤ t :=
+  decider.step_preserves_of (fun s => 0 ≤ s) fun s c evs hs hd => by
+    cases c with
+    | put k v =>
+      decide_ok hd
+      omega
+    | del k =>
+      decide_ok hd
+end S
