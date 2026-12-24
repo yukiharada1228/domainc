@@ -22,6 +22,15 @@ type tvCacheSession struct {
 	dir    string
 	key    string
 	inputs tvcache.Inputs
+	// work holds the file the worker writes the proof terms of a new
+	// success to (#217); removed by close
+	work string
+}
+
+func (s *tvCacheSession) close() {
+	if s != nil && s.work != "" {
+		os.RemoveAll(s.work)
+	}
 }
 
 // leanVersion is replaced in tests.
@@ -94,18 +103,25 @@ func (a *App) openTVCache(ctx context.Context, c common, params map[string]any) 
 	return &tvCacheSession{dir: dir, key: key, inputs: in}
 }
 
-// requestParam is the request's "tvCache" parameter: the stored validation
-// source when there is a trusted entry for the key.
+// tvCacheRequest is the request's "tvCache" parameter: where the worker
+// writes the proof terms of a new success, and the stored validation source
+// and proof terms when there is an intact entry for the key.
 func (a *App) tvCacheRequest(s *tvCacheSession) map[string]any {
-	src, found, err := tvcache.Lookup(s.dir, s.key)
+	p := map[string]any{}
+	if w, err := os.MkdirTemp("", "domainc-tvcache-"); err == nil {
+		s.work = w
+		p["saveProofs"] = filepath.Join(w, "proofs")
+	}
+	src, proofs, found, err := tvcache.Lookup(s.dir, s.key)
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "domainc: warning: translation-validation cache entry not used (validating again): %v\n", err)
-		return map[string]any{}
+		return p
 	}
-	if !found {
-		return map[string]any{}
+	if found {
+		p["source"] = src
+		p["proofs"] = proofs
 	}
-	return map[string]any{"source": src}
+	return p
 }
 
 // finish reports the cache outcome and stores a new success. It returns an
@@ -123,11 +139,14 @@ func (a *App) tvCacheFinish(ctx context.Context, s *tvCacheSession, r *protocol.
 	}
 	switch r.TVCache.Status {
 	case "hit":
-		fmt.Fprintf(a.Stderr, "domainc: translation validation: reused from cache (key %s)\n", s.key)
+		fmt.Fprintf(a.Stderr, "domainc: translation validation: reused from cache, proofs re-checked by the kernel (key %s)\n", s.key)
 	case "miss":
+		if r.TVCache.Reason != "" {
+			fmt.Fprintf(a.Stderr, "domainc: warning: cached proofs not used (validating again): %s\n", r.TVCache.Reason)
+		}
 		fmt.Fprintf(a.Stderr, "domainc: translation validation: validated (cache miss, key %s)\n", s.key)
-		if r.Status == protocol.StatusOK && r.Verification.IR == "verified" && r.TVCache.Source != "" {
-			if err := tvcache.Store(s.dir, s.key, r.TVCache.Source); err != nil {
+		if r.Status == protocol.StatusOK && r.Verification.IR == "verified" && r.TVCache.Source != "" && s.work != "" {
+			if err := tvcache.Store(s.dir, s.key, r.TVCache.Source, filepath.Join(s.work, "proofs")); err != nil {
 				fmt.Fprintf(a.Stderr, "domainc: warning: translation-validation cache not written: %v\n", err)
 			}
 		}

@@ -22,7 +22,7 @@ import (
 )
 
 // FormatVersion changes whenever the key or the entry layout changes.
-const FormatVersion = 1
+const FormatVersion = 2
 
 // File is one input file of the key (content is hashed, path is recorded).
 type File struct {
@@ -130,13 +130,16 @@ func treeDigest(root, suffix string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Entry is the stored record of one successful validation.
+// Entry is the stored record of one successful validation. The proof terms
+// are in <key>.proofs beside it (#217). Neither is trusted: the worker
+// elaborates the statements again and has the kernel check the proofs.
 type Entry struct {
 	Format int    `json:"format"`
 	Key    string `json:"key"`
 	Source string `json:"source"`
-	// SourceSHA256 detects a truncated or edited entry.
+	// SourceSHA256 / ProofsSHA256 detect a truncated or edited entry.
 	SourceSHA256 string `json:"sourceSha256"`
+	ProofsSHA256 string `json:"proofsSha256"`
 }
 
 // Dir resolves the cache directory: $DOMAINC_CACHE_DIR, else
@@ -173,7 +176,8 @@ func checkDir(dir string) error {
 	return nil
 }
 
-func entryPath(dir, key string) string { return filepath.Join(dir, key+".json") }
+func entryPath(dir, key string) string  { return filepath.Join(dir, key+".json") }
+func proofsPath(dir, key string) string { return filepath.Join(dir, key+".proofs") }
 
 func validKey(key string) bool {
 	if len(key) != 64 {
@@ -183,54 +187,72 @@ func validKey(key string) bool {
 	return err == nil
 }
 
-// Lookup returns the stored validation source for key. found=false with a
-// nil error is an ordinary miss; a non-nil error explains why an existing
-// entry (or the directory) was not trusted, and the caller validates again.
-func Lookup(dir, key string) (source string, found bool, err error) {
+// Lookup returns the stored validation source and the path of the stored
+// proof terms for key. found=false with a nil error is an ordinary miss; a
+// non-nil error explains why an existing entry (or the directory) was not
+// used, and the caller validates again.
+func Lookup(dir, key string) (source, proofs string, found bool, err error) {
 	if !validKey(key) {
-		return "", false, fmt.Errorf("invalid key %q", key)
+		return "", "", false, fmt.Errorf("invalid key %q", key)
 	}
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	if err := checkDir(dir); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	p := entryPath(dir, key)
 	fi, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if !fi.Mode().IsRegular() {
-		return "", false, fmt.Errorf("entry %s is not a regular file", p)
+		return "", "", false, fmt.Errorf("entry %s is not a regular file", p)
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	var e Entry
 	dec := json.NewDecoder(strings.NewReader(string(b)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&e); err != nil {
-		return "", false, fmt.Errorf("entry %s is corrupt: %v", p, err)
+		return "", "", false, fmt.Errorf("entry %s is corrupt: %v", p, err)
 	}
 	if e.Format != FormatVersion || e.Key != key {
-		return "", false, fmt.Errorf("entry %s does not belong to this key or format", p)
+		return "", "", false, fmt.Errorf("entry %s does not belong to this key or format", p)
 	}
 	sum := sha256.Sum256([]byte(e.Source))
 	if e.Source == "" || hex.EncodeToString(sum[:]) != e.SourceSHA256 {
-		return "", false, fmt.Errorf("entry %s fails its checksum", p)
+		return "", "", false, fmt.Errorf("entry %s fails its checksum", p)
 	}
-	return e.Source, true, nil
+	pp := proofsPath(dir, key)
+	pfi, err := os.Lstat(pp)
+	if err != nil {
+		return "", "", false, fmt.Errorf("proofs of entry %s: %v", p, err)
+	}
+	if !pfi.Mode().IsRegular() {
+		return "", "", false, fmt.Errorf("proofs %s are not a regular file", pp)
+	}
+	if d, err := fileDigest(pp); err != nil || d != e.ProofsSHA256 {
+		return "", "", false, fmt.Errorf("proofs %s fail their checksum", pp)
+	}
+	return e.Source, pp, true, nil
 }
 
-// Store records a successful validation atomically (temp file + rename).
-func Store(dir, key, source string) error {
+// Store records a successful validation: the source and a copy of the proof
+// terms written by the worker, each atomically (temp file + rename; the
+// proofs first, so an entry never points to missing proofs).
+func Store(dir, key, source, proofsFile string) error {
 	if !validKey(key) || source == "" {
 		return fmt.Errorf("invalid entry")
+	}
+	proofs, err := os.ReadFile(proofsFile)
+	if err != nil || len(proofs) == 0 {
+		return fmt.Errorf("no proof terms to store: %v", err)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -238,11 +260,20 @@ func Store(dir, key, source string) error {
 	if err := checkDir(dir); err != nil {
 		return err
 	}
+	ps := sha256.Sum256(proofs)
 	sum := sha256.Sum256([]byte(source))
-	b, err := json.Marshal(Entry{Format: FormatVersion, Key: key, Source: source, SourceSHA256: hex.EncodeToString(sum[:])})
+	b, err := json.Marshal(Entry{Format: FormatVersion, Key: key, Source: source,
+		SourceSHA256: hex.EncodeToString(sum[:]), ProofsSHA256: hex.EncodeToString(ps[:])})
 	if err != nil {
 		return err
 	}
+	if err := writeAtomic(dir, proofsPath(dir, key), proofs); err != nil {
+		return err
+	}
+	return writeAtomic(dir, entryPath(dir, key), b)
+}
+
+func writeAtomic(dir, dst string, b []byte) error {
 	tmp, err := os.CreateTemp(dir, ".tmp-")
 	if err != nil {
 		return err
@@ -255,10 +286,10 @@ func Store(dir, key, source string) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), entryPath(dir, key))
+	return os.Rename(tmp.Name(), dst)
 }
 
-// Clean removes the entries (files named <key>.json) and leftover temp files
+// Clean removes the entries (files named <key>.json and <key>.proofs) and leftover temp files
 // under dir, and the directory itself when it is then empty. Nothing else is
 // touched, even if $DOMAINC_CACHE_DIR points somewhere unexpected. It returns
 // the number of entries removed.
@@ -277,7 +308,8 @@ func Clean(dir string) (int, error) {
 	for _, e := range ents {
 		name := e.Name()
 		isEntry := strings.HasSuffix(name, ".json") && validKey(strings.TrimSuffix(name, ".json"))
-		if !e.Type().IsRegular() || !(isEntry || strings.HasPrefix(name, ".tmp-")) {
+		isProofs := strings.HasSuffix(name, ".proofs") && validKey(strings.TrimSuffix(name, ".proofs"))
+		if !e.Type().IsRegular() || !(isEntry || isProofs || strings.HasPrefix(name, ".tmp-")) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil {

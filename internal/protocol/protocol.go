@@ -74,6 +74,8 @@ type Response struct {
 type TVCacheReport struct {
 	Status string `json:"status"`
 	Source string `json:"source,omitempty"`
+	// Reason says why cached proofs were not used (#217).
+	Reason string `json:"reason,omitempty"`
 }
 
 // Timing is one measured phase of a worker request.

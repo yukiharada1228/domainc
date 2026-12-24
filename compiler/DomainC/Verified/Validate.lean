@@ -428,7 +428,8 @@ def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.Lea
 
 /-- Elaborate the validation file; every `tv_i` must exist, be error-free and
 pass the axiom audit. Returns (all validated?, messages). -/
-def validateLoweringTimed (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) :
+def validateLoweringTimed (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig)
+    (onSuccess : Environment → IO Unit := fun _ => pure ()) :
     IO (Bool × List String × List (String × Nat)) := do
   let (pre, thms) := validationParts module defs sigs
   -- #184: the same commands in the same order, elaborated chunk by chunk so
@@ -450,6 +451,8 @@ def validateLoweringTimed (module : Name) (defs : List Def) (sigs : List Fronten
   -- #175: name the Lean definitions first (tv_i alone says nothing to a user)
   let names := failed.eraseDups
   if !names.isEmpty then msgs := s!"failed for {", ".intercalate names}" :: msgs
+  -- #217: e.g. store the declarations for a later kernel re-check
+  if ok then onSuccess r.env
   return (ok, msgs, timings)
 
 def validateLowering (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) :

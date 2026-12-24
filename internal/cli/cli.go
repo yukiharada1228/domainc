@@ -314,6 +314,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 		})
 		if tvc != nil {
 			params["tvCache"] = a.tvCacheRequest(tvc)
+			defer tvc.close()
 		}
 	}
 	r, code := a.call(ctx, c, method, params)

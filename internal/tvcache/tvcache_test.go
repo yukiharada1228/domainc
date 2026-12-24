@@ -39,6 +39,14 @@ func fixture(t *testing.T) (Inputs, string) {
 	}, d
 }
 
+// proofsFile writes worker-style proof terms (any bytes) to a temp file.
+func proofsFile(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "proofs")
+	write(t, p, content)
+	return p
+}
+
 func mustKey(t *testing.T, in Inputs) string {
 	t.Helper()
 	k, err := Key(in)
@@ -114,29 +122,40 @@ func TestKeyFailsOnMissingInputs(t *testing.T) {
 func TestStoreLookup(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tv")
 	key := strings.Repeat("ab", 32)
-	if _, found, err := Lookup(dir, key); found || err != nil {
+	if _, _, found, err := Lookup(dir, key); found || err != nil {
 		t.Fatalf("empty cache: %v %v", found, err)
 	}
-	if err := Store(dir, key, "theorem tv_0 ..."); err != nil {
+	if err := Store(dir, key, "theorem tv_0 ...", proofsFile(t, "PROOFS")); err != nil {
 		t.Fatal(err)
 	}
-	src, found, err := Lookup(dir, key)
-	if !found || err != nil || src != "theorem tv_0 ..." {
-		t.Fatalf("lookup: %q %v %v", src, found, err)
+	src, proofs, found, err := Lookup(dir, key)
+	if !found || err != nil || src != "theorem tv_0 ..." || proofs != filepath.Join(dir, key+".proofs") {
+		t.Fatalf("lookup: %q %q %v %v", src, proofs, found, err)
 	}
-	fi, _ := os.Stat(filepath.Join(dir, key+".json"))
-	if fi.Mode().Perm() != 0o600 {
-		t.Errorf("entry mode %v", fi.Mode().Perm())
+	if b, _ := os.ReadFile(proofs); string(b) != "PROOFS" {
+		t.Errorf("stored proofs %q", b)
+	}
+	for _, f := range []string{key + ".json", key + ".proofs"} {
+		fi, _ := os.Stat(filepath.Join(dir, f))
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode %v", f, fi.Mode().Perm())
+		}
 	}
 	other := strings.Repeat("cd", 32)
-	if _, found, err := Lookup(dir, other); found || err != nil {
+	if _, _, found, err := Lookup(dir, other); found || err != nil {
 		t.Errorf("other key: %v %v", found, err)
 	}
-	if _, _, err := Lookup(dir, "../x"); err == nil {
+	if _, _, _, err := Lookup(dir, "../x"); err == nil {
 		t.Error("invalid key accepted")
 	}
-	if err := Store(dir, key, ""); err == nil {
+	if err := Store(dir, key, "", proofsFile(t, "P")); err == nil {
 		t.Error("empty source stored")
+	}
+	if err := Store(dir, key, "S", proofsFile(t, "")); err == nil {
+		t.Error("empty proofs stored")
+	}
+	if err := Store(dir, key, "S", "/nonexistent/proofs"); err == nil {
+		t.Error("missing proofs stored")
 	}
 }
 
@@ -144,7 +163,7 @@ func TestLookupRejectsUntrustedEntries(t *testing.T) {
 	key := strings.Repeat("ab", 32)
 	setup := func(t *testing.T) (string, string) {
 		dir := filepath.Join(t.TempDir(), "tv")
-		if err := Store(dir, key, "SOURCE"); err != nil {
+		if err := Store(dir, key, "SOURCE", proofsFile(t, "PROOFS")); err != nil {
 			t.Fatal(err)
 		}
 		return dir, filepath.Join(dir, key+".json")
@@ -176,13 +195,27 @@ func TestLookupRejectsUntrustedEntries(t *testing.T) {
 			os.Remove(p)
 			os.Symlink(alt, p)
 		}},
+		{"edited proofs", "fail their checksum", func(t *testing.T, dir, p string) {
+			os.WriteFile(strings.TrimSuffix(p, ".json")+".proofs", []byte("PR00FS"), 0o600)
+		}},
+		{"missing proofs", "proofs of entry", func(t *testing.T, dir, p string) {
+			os.Remove(strings.TrimSuffix(p, ".json") + ".proofs")
+		}},
+		{"symlinked proofs", "not a regular file", func(t *testing.T, dir, p string) {
+			pp := strings.TrimSuffix(p, ".json") + ".proofs"
+			alt := filepath.Join(t.TempDir(), "p")
+			b, _ := os.ReadFile(pp)
+			os.WriteFile(alt, b, 0o600)
+			os.Remove(pp)
+			os.Symlink(alt, pp)
+		}},
 		{"group-writable dir", "writable by group", func(t *testing.T, dir, p string) { os.Chmod(dir, 0o770) }},
 		{"world-writable dir", "writable by group", func(t *testing.T, dir, p string) { os.Chmod(dir, 0o707) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir, p := setup(t)
 			c.mutate(t, dir, p)
-			src, found, err := Lookup(dir, key)
+			src, _, found, err := Lookup(dir, key)
 			if found || err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("found=%v src=%q err=%v (want error containing %q)", found, src, err, c.want)
 			}
@@ -192,10 +225,10 @@ func TestLookupRejectsUntrustedEntries(t *testing.T) {
 		dir, _ := setup(t)
 		link := filepath.Join(t.TempDir(), "link")
 		os.Symlink(dir, link)
-		if _, found, err := Lookup(link, key); found || err == nil {
+		if _, _, found, err := Lookup(link, key); found || err == nil {
 			t.Errorf("symlinked dir trusted: %v %v", found, err)
 		}
-		if err := Store(link, key, "X"); err == nil {
+		if err := Store(link, key, "X", proofsFile(t, "P")); err == nil {
 			t.Error("stored through a symlinked dir")
 		}
 	})
@@ -204,8 +237,8 @@ func TestLookupRejectsUntrustedEntries(t *testing.T) {
 func TestCleanRemovesOnlyEntries(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "tv")
 	k1, k2 := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
-	Store(dir, k1, "A")
-	Store(dir, k2, "B")
+	Store(dir, k1, "A", proofsFile(t, "PA"))
+	Store(dir, k2, "B", proofsFile(t, "PB"))
 	write(t, filepath.Join(dir, "keep.json"), "{}")
 	write(t, filepath.Join(dir, "notes"), "x")
 	n, err := Clean(dir)
@@ -218,7 +251,7 @@ func TestCleanRemovesOnlyEntries(t *testing.T) {
 	}
 	os.Remove(filepath.Join(dir, "keep.json"))
 	os.Remove(filepath.Join(dir, "notes"))
-	Store(dir, k1, "A")
+	Store(dir, k1, "A", proofsFile(t, "PA"))
 	if n, err := Clean(dir); err != nil || n != 1 {
 		t.Fatalf("clean: %d %v", n, err)
 	}

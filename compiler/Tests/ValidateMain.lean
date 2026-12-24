@@ -380,6 +380,67 @@ def check_decideOk : IO Bool := do
   IO.println s!"{if diag then "PASS" else "FAIL"} an irreducible branch names its command and conditions {es}"
   return ok && diag
 
+/-- #217 (ADR-0043): cached proof terms are used only when the kernel accepts
+them, they pass the audit and they state exactly what the validation source
+states now. Forged proof files (weakened statement, broken proof, `sorry`,
+an axiom, a missing theorem) are rejected. -/
+def check_proofCache : IO Bool := do
+  let _ ← Verification.loadEnv #[`DomainC]
+  let imports := #[`DomainC.Verified.ToIR]
+  let hdr := "import DomainC.Verified.ToIR\n\n"
+  let defs := "def ir_0 : Nat := 1\n\n"
+  let genuine := hdr ++ defs ++ "theorem tv_0 : ir_0 = 1 := by\n  rfl\n\ntheorem e2e_0 : ir_0 + 0 = 1 := by\n  simp [ir_0]\n\ntheorem tvc_0 : ir_0 = 1 := tv_0\n"
+  let dir ← IO.FS.createTempDir
+  let store (label src : String) : IO System.FilePath := do
+    let (r, _) ← Verification.elabChunks [(label, src)] s!"<{label}>" `DomainC.IRValidation
+    let errs ← (r.messages.filter (·.severity == .error)).mapM (·.toString)
+    unless errs.isEmpty do throw (IO.userError s!"{label}: {errs}")
+    let p := dir / s!"{label}.proofs"
+    Verified.ProofCache.save r.env p
+    return p
+  let mut ok := true
+  let expect (label : String) (p : System.FilePath) (want : Option String) : IO Bool := do
+    let r ← Verified.ProofCache.recheck genuine imports 1 p
+    let good := match r, want with
+      | .ok _, none => true
+      | .error m, some w => (m.splitOn w).length > 1
+      | _, _ => false
+    let got := match r with | .ok _ => "accepted" | .error m => s!"rejected: {m}"
+    IO.println s!"{if good then "PASS" else "FAIL"} {label}: {got}"
+    return good
+  -- the statement-only source replaces exactly the tactic proofs
+  let stmt := Verified.ProofCache.statementSource genuine
+  let sOk := (stmt.splitOn "theorem tv_0 : ir_0 = 1 := sorry").length == 2 && (stmt.splitOn "rfl").length == 1
+    && (stmt.splitOn "theorem tvc_0 : ir_0 = 1 := tv_0").length == 2 && (stmt.splitOn "def ir_0 : Nat := 1").length == 2
+  IO.println s!"{if sOk then "PASS" else "FAIL"} statement source keeps statements, definitions and term proofs"
+  ok := ok && sOk
+  ok := (← expect "genuine proofs" (← store "genuine" genuine) none) && ok
+  -- a weaker claim under the same name
+  ok := (← expect "weakened statement" (← store "weak" (hdr ++ defs ++ "theorem tv_0 : True := trivial\n\ntheorem e2e_0 : ir_0 + 0 = 1 := by\n  simp [ir_0]\n\ntheorem tvc_0 : True := tv_0\n")) (some "states something else")) && ok
+  -- another value for the IR term
+  ok := (← expect "changed definition" (← store "def2" (hdr ++ "def ir_0 : Nat := 2\n\ntheorem tv_0 : ir_0 = 2 := by\n  rfl\n\ntheorem e2e_0 : ir_0 + 0 = 2 := by\n  simp [ir_0]\n\ntheorem tvc_0 : ir_0 = 2 := tv_0\n")) (some "states something else")) && ok
+  -- a missing theorem
+  ok := (← expect "missing theorem" (← store "missing" (hdr ++ defs ++ "theorem tv_0 : ir_0 = 1 := by\n  rfl\n\ntheorem tvc_0 : ir_0 = 1 := tv_0\n")) (some "missing")) && ok
+  -- sorry as the proof (statements match; the audit rejects sorryAx)
+  ok := (← expect "sorry proof" (← store "sorry" (hdr ++ defs ++ "theorem tv_0 : ir_0 = 1 := sorry\n\ntheorem e2e_0 : ir_0 + 0 = 1 := by\n  simp [ir_0]\n\ntheorem tvc_0 : ir_0 = 1 := tv_0\n")) (some "sorryAx")) && ok
+  -- an axiom in the stored set
+  ok := (← expect "axiom" (← store "axiom" (hdr ++ defs ++ "axiom cheat : ir_0 = 1\n\ntheorem tv_0 : ir_0 = 1 := cheat\n\ntheorem e2e_0 : ir_0 + 0 = 1 := by\n  simp [ir_0]\n\ntheorem tvc_0 : ir_0 = 1 := tv_0\n")) (some "not a theorem or definition")) && ok
+  -- right statement, wrong proof term: only the kernel can tell
+  let gp := dir / "genuine.proofs"
+  let (md, _) ← readModuleData gp
+  let broken := md.constants.map fun c => match c with
+    | .thmInfo v => if v.name == `tv_0 then .thmInfo { v with value := mkConst ``True.intro } else c
+    | c => c
+  let bp := dir / "broken.proofs"
+  saveModuleData bp `DomainC.IRValidationProofsBroken { md with constants := broken }
+  ok := (← expect "broken proof term" bp (some "kernel rejected")) && ok
+  -- a file that is not a proof file
+  let gb := dir / "garbage.proofs"
+  IO.FS.writeFile gb "not an olean"
+  ok := (← expect "not a proof file" gb (some "failed")) && ok
+  IO.FS.removeDirAll dir
+  return ok
+
 /-- Every check: genuine lowering validates and every mutation is rejected.
 #130: `scripts/check.sh` runs each in its own process (memory is not
 reclaimed between environments within one process). -/
@@ -397,7 +458,8 @@ def checks : List (String × IO Bool) := [
   ("enumWildcard", check_enumWildcard),
   ("enumArgUpdate", check_enumArgUpdate),
   ("recordEnumArg", check_recordEnumArg),
-  ("decideOk", check_decideOk)
+  ("decideOk", check_decideOk),
+  ("proofCache", check_proofCache)
 ]
 
 def main (args : List String) : IO UInt32 := do
