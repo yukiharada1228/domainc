@@ -48,7 +48,7 @@ tests/negative/run.sh
 
 echo "== e2e (tsc strict, differential, golden, regeneration)"
 (cd tests/ts && npm ci --no-audit --no-fund >/dev/null)
-go test -tags e2e -count=1 ./tests/e2e
+scripts/e2e-sharded.sh
 
 echo "== README quickstart (clean demo dir)"
 scripts/readme-smoke.sh | tail -1
