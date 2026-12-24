@@ -12,6 +12,8 @@ trap 'rm -rf "$tmp"' EXIT
 tar -xzf "$archive" -C "$tmp"
 inst="$(echo "$tmp"/domainc-*)"
 unset DOMAINC_COMPILER_DIR DOMAINC_WORKER_NAME
+# #212: its own empty translation-validation cache (never the user's)
+export DOMAINC_CACHE_DIR="$tmp/tvcache"
 mkdir "$tmp/path" && ln -s "$inst/bin/domainc" "$tmp/path/domainc"
 export PATH="$tmp/path:$PATH"
 # seconds (one decimal) a command takes; metrics are printed at the end
@@ -33,6 +35,22 @@ const s = (v) => (v / 1000).toFixed(1) + "s";
 console.log("worker " + s(ms("total (worker)")) + ", translation validation " + s(tv.reduce((a, e) => a + e.ms, 0)) + " (slowest: " + top + ")");
 ' "$1"
 }
+# warm run (#212): the same verified generation again must reuse the cached
+# translation validation and publish byte-identical files; prints its seconds
+warm() {
+  local name="$1" cold="$2" warm_out="$3" s e
+  s=$(now)
+  domainc generate --backend verified --out "$warm_out" >/dev/null 2>"$tmp/$name-warm.err" || { cat "$tmp/$name-warm.err"; exit 1; }
+  e=$(now)
+  grep -q "translation validation: reused from cache" "$tmp/$name-warm.err" || { echo "$name: the warm run did not hit the cache"; cat "$tmp/$name-warm.err"; exit 1; }
+  diff -r "$cold" "$warm_out" >/dev/null || { echo "$name: the cached run published different files"; diff -r "$cold" "$warm_out"; exit 1; }
+  rm -rf "$warm_out"
+  echo $(( (e - s) / 100 )) | sed 's/\(.\)$/.\1/; s/^\./0./'
+}
+# the cold run must have validated (cache miss)
+cold_miss() {
+  grep -q "translation validation: validated (cache miss" "$1" || { echo "the cold run did not validate"; cat "$1"; exit 1; }
+}
 # non-blank lines of a theorem's statement and proof, up to the next
 # top-level declaration (#202: size of the step proofs)
 thm_lines() {
@@ -46,8 +64,10 @@ domainc doctor >/dev/null
 a_check=$(timed domainc check)
 domainc verify >/dev/null
 domainc generate --out app/generated/default >/dev/null
-a_ver=$(timed domainc generate --backend verified --out app/generated/verified --timings-json "$tmp/a-timings.json")
+a_ver=$(timed domainc generate --backend verified --out app/generated/verified --timings-json "$tmp/a-timings.json" 2>"$tmp/a-cold.err")
+cold_miss "$tmp/a-cold.err"
 a_brk=$(breakdown "$tmp/a-timings.json")
+a_warm=$(warm approval app/generated/verified app/generated/verified-warm)
 grep -q '"model": "verified"' app/generated/verified/domainc-manifest.json
 grep -q '"ir": "verified"' app/generated/verified/domainc-manifest.json || { echo "approval: ir not verified"; cat app/generated/verified/domainc-manifest.json; exit 1; }
 grep -q '"backend": "verified"' app/generated/verified/domainc-manifest.json
@@ -113,8 +133,10 @@ r_vs=$(for _ in 1 2 3 4 5; do timed domainc verify; done | sort -n | sed -n 3p)
 r_spec="$(wc -l < spec/Reservation.lean | tr -d ' ') lines, $(grep -c '^theorem ' spec/Reservation.lean) theorems"
 r_step="step_preserves $(thm_lines spec/Reservation.lean step_preserves), step_full $(thm_lines spec/Reservation.lean step_full)"
 r_def=$(timed domainc generate --out app/generated/default)
-r_ver=$(timed domainc generate --backend verified --out app/generated/verified --timings-json "$tmp/r-timings.json")
+r_ver=$(timed domainc generate --backend verified --out app/generated/verified --timings-json "$tmp/r-timings.json" 2>"$tmp/r-cold.err")
+cold_miss "$tmp/r-cold.err"
 r_brk=$(breakdown "$tmp/r-timings.json")
+r_warm=$(warm reservation app/generated/verified app/generated/verified-warm)
 grep -q '"ir": "verified"' app/generated/verified/domainc-manifest.json || { echo "reservation: ir not verified"; cat app/generated/verified/domainc-manifest.json; exit 1; }
 grep -q '"emission": "not_verified"' app/generated/verified/domainc-manifest.json
 r_go=$(timed domainc generate --target go --out goapp/reservation)
@@ -154,8 +176,8 @@ if (ts !== go || ts !== rs) { console.error("reservation TS / Go / Rust traces d
 ' "$tmp/rtrace-ts.json" "$tmp/rtrace-go.json" "$tmp/rtrace-rs.json"
 r_cases=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).cases.length)' fixtures/reservation.fixtures.json)
 r_lines="ts=$(wc -l < app/generated/default/reservation.ts | tr -d ' ') go=$(wc -l < goapp/reservation/reservation.go | tr -d ' ') rust=$(wc -l < rsapp/gen/reservation.rs | tr -d ' ')"
-echo "METRICS approval: check ${a_check}s, step proof lines [${a_step}], generate --backend verified ${a_ver}s [${a_brk}], testgen cases ${a_cases}, generated lines ${a_lines}"
-echo "METRICS reservation: check ${r_check}s, verify ${r_vs}s (median of 5), spec ${r_spec}, step proof lines [${r_step}], generate ts ${r_def}s / verified ${r_ver}s [${r_brk}] / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
+echo "METRICS approval: check ${a_check}s, step proof lines [${a_step}], generate --backend verified cold ${a_ver}s [${a_brk}] / warm ${a_warm}s (cache hit, identical output), testgen cases ${a_cases}, generated lines ${a_lines}"
+echo "METRICS reservation: check ${r_check}s, verify ${r_vs}s (median of 5), spec ${r_spec}, step proof lines [${r_step}], generate ts ${r_def}s / verified cold ${r_ver}s [${r_brk}] / warm ${r_warm}s (cache hit, identical output) / go ${r_go}s / rust ${r_rs}s, testgen ${r_tg}s, testgen cases ${r_cases}, generated lines ${r_lines}"
 echo "USER SMOKE OK (approval from $(basename "$archive"): TS $approval_out; Go and Rust apps; TS = Go = Rust on 200 walks)"
 echo "$out" | head -1
 echo "USER SMOKE OK (reservation: TS $(echo "$out" | tail -1); Go and Rust apps; TS = Go = Rust on 200 x 60 walks; ir=verified; all commands and errors in fixtures)"

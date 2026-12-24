@@ -203,6 +203,44 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 
 `domainc generate --backend verified --timings` で、段階ごと・定義ごとの所要時間（ミリ秒）を標準エラーに表で出します。`--timings-json FILE` で同じ内容を JSON でも書き出します。verified の生成では、多くの場合 `translation validation: tv <定義名>` が大半を占めます（#184）。
 
+### 翻訳検証の結果のキャッシュ（#211、ADR-0043）
+`domainc generate --backend verified` は、翻訳検証（`translation validation: tv … / e2e …`）が成功すると、その検証ソースをキャッシュに保存します。同じ入力でもう一度生成すると、検証ソースの elaborate を省きます。reservation では、生成時間の大半がこの部分です。
+
+- **毎回行うこと:** 仕様のビルド（カーネル検査）、model gate の公理監査（`sorry` はここで拒否されます）、compile_correct の監査、lowering と emission、emit した IR と検証した IR の照合
+- **キャッシュに当たる条件:** 次の 2 つを両方満たすときだけです
+  - 鍵が完全に一致する。鍵は次の入力の sha256 です
+    - 設定されたすべてのドメインのソース
+    - `domainc.toml` の全文（コメントを含む）
+    - domainc と worker のバイナリ
+    - コンパイラの `.olean` すべて（公理の許可リストを含む）
+    - `lean-toolchain` と `lean --version`
+    - entry・target・backend などの引数
+  - worker が今生成した検証ソースが、保存されたものと文字列として一致する
+- **出力:** キャッシュの有無で、manifest と生成コードはバイト単位で同じです
+- **見分け方:** 標準エラーに次のどれかが出ます。`<鍵>` はエントリのファイル名（`<鍵>.json`）でもあります
+  - `translation validation: reused from cache (key <鍵>)`
+  - `validated (cache miss, key <鍵>)`
+  - `not reached (cache key <鍵>)`
+  
+  `--timings` では、キャッシュに当たると `translation validation: reused from cache` の 1 行になります
+- **置き場所:** `$DOMAINC_CACHE_DIR`。なければ `<ユーザーのキャッシュディレクトリ>/domainc/tv` です（macOS は `~/Library/Caches/domainc/tv`、Linux は `~/.cache/domainc/tv`）。0700 のディレクトリと 0600 のファイルで作ります
+- **無効化:** `--no-cache` を付けるとキャッシュを読まず、書きません。`domainc cache clean` は、キャッシュディレクトリの中のエントリ（`<64 桁の 16 進>.json`）だけを消し、ほかのファイルには触れません
+
+**信頼の前提:** キャッシュディレクトリに書ける人は、エントリを偽造できます。ただし、偽造しても通せるのは「worker が今生成した検証ソースそのもの」だけで、別のソースを検査済みにはできません。それでも、キャッシュディレクトリは本人だけが書ける場所に置いてください。domainc は次の場合にキャッシュを使わず、警告を出して検証し直します。
+- ディレクトリがシンボリックリンクである
+- ディレクトリを本人が所有していない
+- group または other が書ける
+
+複数の人で共有するディレクトリや CI 間で共有する場所は、`DOMAINC_CACHE_DIR` に指定しないでください。
+
+**トラブルシュート**
+- **`warning: translation-validation cache entry not used (validating again): … corrupt / fails its checksum / does not belong …`:** エントリが壊れているか、書き換えられています。検証し直して、成功すれば正しいエントリで上書きします。何度も出るなら、ディスクやほかのツールがファイルを書き換えていないか確かめ、`domainc cache clean` で消してください
+- **`warning: … cache directory is not private: … writable by group or others`:** `chmod 700 <ディレクトリ>` で権限を直すか、別の `DOMAINC_CACHE_DIR` を指定してください
+- **`warning: translation-validation cache off: …`:** 鍵の入力（worker、`.olean`、`lean --version` など）を読めませんでした。キャッシュなしで生成は続きます。`domainc doctor` でツールチェーンを確かめてください
+- **同じつもりなのにキャッシュに当たらない:** 鍵には `domainc.toml` のコメントや、entry 以外のドメインのソースも入ります。コンパイラを再ビルドすると worker のハッシュが変わります。どれかが変わっていないか確かめてください
+- **`the inputs of generation … changed while it ran`:** 生成中にソースや設定が書き換えられました。結果は公開していません。もう一度実行してください
+- **キャッシュを疑うとき:** `--no-cache` で生成し直し、manifest と生成コードを比べてください。キャッシュの有無で違いがあれば不具合なので、報告してください
+
 ## よくあるつまずき
 
 | 症状 | 対処 |
