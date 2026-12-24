@@ -8,8 +8,10 @@ part. This module stores the declarations it produced and, for an identical
 validation source, checks them again **without trusting the stored file**:
 
 1. The statements are elaborated from the validation source now, with every
-   tactic proof replaced by `sorry` (`statementSource`). Nothing about what is
-   claimed comes from the cache.
+   theorem proved by tactics turned into an `axiom` of the same statement
+   (`statementSource`). Nothing about what is claimed comes from the cache.
+   These axioms exist only in this throw-away environment, which is used for
+   the comparison and never for checking or auditing a proof.
 2. Every declaration of that statement environment must be in the stored set:
    a theorem with exactly the same type, any other declaration (the IR terms
    `ir_i`, the `ToIR` instances, auxiliary matchers) with the same type and
@@ -23,8 +25,9 @@ Any failure falls back to validating from scratch; it never yields success.
 namespace DomainC.Verified.ProofCache
 open Lean
 
-/-- The validation source with each tactic proof (`... := by` followed by
-indented lines) replaced by `sorry`. Term proofs and definitions are kept. -/
+/-- The validation source with each theorem proved by tactics (`theorem … :=
+by` followed by indented lines) turned into an `axiom` with the same
+statement. Term proofs and definitions are kept. -/
 def statementSource (src : String) : String := Id.run do
   let mut out : Array String := #[]
   let mut skipping := false
@@ -32,12 +35,17 @@ def statementSource (src : String) : String := Id.run do
     if skipping then
       if line.startsWith " " || line.startsWith "\t" then continue
       skipping := false
-    let isThm := line.startsWith "theorem " || line.startsWith "@[simp] theorem "
-    if isThm && line.endsWith ":= by" then
-      out := out.push ((line.dropRight 5) ++ ":= sorry")
-      skipping := true
-    else
-      out := out.push line
+    let pfx := if line.startsWith "theorem " then some "" else if line.startsWith "@[simp] theorem " then some "@[simp] " else none
+    if let some attr := pfx then
+      if line.endsWith ":= by" then
+        let header := (line.drop (attr.length + "theorem ".length)).dropRight 5
+        -- attributes are left out: they do not change the statement, and
+        -- `@[simp]` on an axiom would add auxiliary lemmas of its own
+        let _ := attr
+        out := out.push ("axiom " ++ header.trimRight)
+        skipping := true
+        continue
+    out := out.push line
   return "\n".intercalate out.toList
 
 /-- Declarations added by an elaboration (not those of its imports). -/
@@ -51,7 +59,7 @@ def save (env : Environment) (path : System.FilePath) : IO Unit := do
     { isModule := false, imports := #[], constNames := cs.map (·.name), constants := cs,
       extraConstNames := #[], entries := #[] }
 
-private def usesSorry (e : Expr) : Bool := (e.find? (·.isConstOf ``sorryAx)).isSome
+private def usesSorryAx (e : Expr) : Bool := (e.find? (·.isConstOf ``sorryAx)).isSome
 
 /-- A stored declaration as a kernel declaration; only theorems and safe
 definitions are accepted. -/
@@ -60,17 +68,20 @@ private def toDecl : ConstantInfo → Except String Declaration
   | .defnInfo v => if v.safety == .safe then .ok (.defnDecl v) else .error s!"{v.name} is not a safe definition"
   | c => .error s!"{c.name} is not a theorem or definition"
 
-/-- Check the stored declarations against the statements elaborated now. -/
+/-- Check the stored declarations against the statements elaborated now: a
+statement (an axiom here) needs a stored theorem of the same type, a theorem
+with a term proof a stored theorem of the same type, a definition a stored
+definition with the same type and value. -/
 private def matchStatements (stmts : Array ConstantInfo) (stored : Std.HashMap Name ConstantInfo) : Except String Unit := do
   for s in stmts do
     let some c := stored.get? s.name | throw s!"{s.name} is missing from the cached proofs"
     unless c.levelParams == s.levelParams && c.type == s.type do
       throw s!"the cached {s.name} states something else"
     match s, c with
-    | .thmInfo _, .thmInfo _ => pure ()
+    | .axiomInfo _, .thmInfo _ | .thmInfo _, .thmInfo _ => pure ()
     | .defnInfo sv, .defnInfo cv =>
       unless cv.value == sv.value && cv.safety == sv.safety do throw s!"the cached definition {s.name} differs"
-    | .thmInfo _, _ | .defnInfo _, _ => throw s!"the cached {s.name} is of another kind"
+    | .axiomInfo _, _ | .thmInfo _, _ | .defnInfo _, _ => throw s!"the cached {s.name} is of another kind"
     | _, _ => throw s!"{s.name}: unsupported declaration kind in the validation source"
 
 /-- Add the stored declarations in dependency order; the kernel checks each. -/
@@ -135,9 +146,9 @@ def recheck (src : String) (imports : Array Name) (ndefs : Nat) (path : System.F
     if m.severity == .error then return .error s!"elaborating the statements failed: {(← m.toString).trimRight}"
   let stmts := localConstants r.env
   for c in stmts do
-    if usesSorry c.type then return .error s!"the statement of {c.name} uses sorry"
+    if usesSorryAx c.type then return .error s!"the statement of {c.name} uses sorryAx"
     if let .defnInfo v := c then
-      if usesSorry v.value then return .error s!"the definition {c.name} uses sorry"
+      if usesSorryAx v.value then return .error s!"the definition {c.name} uses sorryAx"
   -- 2.–4. kernel check and audit of the stored declarations
   let (stored, parts) ← match kernel with
     | .ok (.ok x) => pure x

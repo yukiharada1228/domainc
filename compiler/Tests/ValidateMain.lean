@@ -410,7 +410,7 @@ def check_proofCache : IO Bool := do
     return good
   -- the statement-only source replaces exactly the tactic proofs
   let stmt := Verified.ProofCache.statementSource genuine
-  let sOk := (stmt.splitOn "theorem tv_0 : ir_0 = 1 := sorry").length == 2 && (stmt.splitOn "rfl").length == 1
+  let sOk := (stmt.splitOn "axiom tv_0 : ir_0 = 1\n").length == 2 && (stmt.splitOn "rfl").length == 1
     && (stmt.splitOn "theorem tvc_0 : ir_0 = 1 := tv_0").length == 2 && (stmt.splitOn "def ir_0 : Nat := 1").length == 2
   IO.println s!"{if sOk then "PASS" else "FAIL"} statement source keeps statements, definitions and term proofs"
   ok := ok && sOk
