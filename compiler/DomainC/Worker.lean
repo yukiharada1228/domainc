@@ -10,6 +10,7 @@ import DomainC.Explore.Abstract
 import DomainC.TestGen
 import DomainC.Verified.Print
 import DomainC.Verified.Validate
+import DomainC.Verified.ProofCache
 import DomainC.Backend.Native
 import DomainC.Backend.GoIR
 import DomainC.Backend.RustIR
@@ -280,6 +281,37 @@ def projectEntry (entries : List Entry) (p : Json) (method : String) : IO (Excep
                abstraction := abs, abstractDomain := (dstr "abstractDomain").map (·.toName),
                eventSchemas := dnames "eventSchemas", upcasts := dnames "upcasts", irDecls := dnames "irDecls",
                projectRoot := some (System.FilePath.mk root) }
+
+/-- #211 / #217 (ADR-0043): translation validation with the cache. A hit
+still elaborates the statements now, has the kernel check the cached proof
+terms and runs the audit (`ProofCache.recheck`); only the tactic search is
+skipped. Any failure validates afresh. Returns (validated?, messages,
+timings, cache report). -/
+def validateWithCache (module : Name) (defs : List IR.Def) (sigs : List Frontend.LeanSig) (cacheWanted : Bool)
+    (cachedSource : Option String) (cachedProofs saveProofsTo : Option System.FilePath) :
+    IO (Bool × List String × List (String × Nat) × Json) := do
+  let src := Verified.validationSource module defs sigs
+  let imports := #[module, `DomainC.Verified.ToIR, `DomainC.Verified.Compile]
+  let mut reason : Option String := none
+  if cacheWanted && cachedSource == some src then
+    if let some p := cachedProofs then
+      let tR ← IO.monoMsNow
+      match ← Verified.ProofCache.recheck src imports defs.length p with
+      | .ok parts =>
+        let ms := (← IO.monoMsNow) - tR
+        return (true, [], ("translation validation: cached proofs re-checked (statements, kernel, audit)", ms) ::
+            parts.map (fun (n, t) => (s!"translation validation: re-check: {n}", t)),
+          Json.mkObj [("status", Json.str "hit")])
+      | .error m => reason := some m
+  let save : Environment → IO Unit := fun env => match saveProofsTo with
+    | some p => if cacheWanted then Verified.ProofCache.save env p else pure ()
+    | none => pure ()
+  let (ok0, msgs, tv) ← Verified.validateLoweringTimed module defs sigs save
+  let why : List (String × Json) := match reason with | some m => [("reason", Json.str m)] | none => []
+  let base : List (String × Json) := [("status", Json.str "miss")]
+  let rep := if ok0 && saveProofsTo.isSome then Json.mkObj (base ++ [("source", Json.str src)] ++ why)
+    else Json.mkObj (base ++ why)
+  return (ok0, msgs, tv.map fun (n, ms) => (s!"translation validation: {n}", ms), rep)
 
 def handle (entries : List Entry) (req : Request) : IO Response := do
   let tStart ← IO.monoMsNow
@@ -573,6 +605,8 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     let tvCacheParam := (req.params.getObjVal? "tvCache").toOption
     let cacheWanted := tvCacheParam.isSome && backend == "verified"
     let cachedSource := tvCacheParam.bind fun j => (j.getObjValAs? String "source").toOption
+    let cachedProofs : Option System.FilePath := tvCacheParam.bind fun j => (j.getObjValAs? String "proofs").toOption
+    let saveProofsTo : Option System.FilePath := tvCacheParam.bind fun j => (j.getObjValAs? String "saveProofs").toOption
     let mut tvCacheRep : Json := Json.null
     tms := tms.push ("lowering and emission", (← IO.monoMsNow) - tEmit)
     -- D17: translation validation of the lowering (kernel-checked per definition)
@@ -587,15 +621,9 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         -- #211 (ADR-0043): the CLI may send the validation source of an earlier
         -- success under the same context key; elaboration is skipped only when
         -- the source generated now is exactly that text
-        let src := Verified.validationSource e.module defs sigs
-        let hit := cacheWanted && cachedSource == some src
-        let (ok0, msgs, tv) ← if hit then pure (true, [], [("reused from cache", 0)])
-          else Verified.validateLoweringTimed e.module defs sigs
-        tms := tms ++ (tv.map fun (n, ms) => (s!"translation validation: {n}", ms)).toArray
-        if cacheWanted then
-          tvCacheRep := if hit then Json.mkObj [("status", "hit")]
-            else if ok0 then Json.mkObj [("status", "miss"), ("source", Json.str src)]
-            else Json.mkObj [("status", "miss")]
+        let (ok0, msgs, tv, rep) ← validateWithCache e.module defs sigs cacheWanted cachedSource cachedProofs saveProofsTo
+        tms := tms ++ tv.toArray
+        if cacheWanted then tvCacheRep := rep
         -- review B4: the validated IR must be exactly the IR that was emitted
         let emittedDefs ← lowerEntryDefs e
         let same := match emittedDefs with

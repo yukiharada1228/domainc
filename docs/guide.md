@@ -206,27 +206,31 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 ### 翻訳検証の結果のキャッシュ（#211、ADR-0043）
 `domainc generate --backend verified` は、翻訳検証（`translation validation: tv … / e2e …`）が成功すると、その検証ソースをキャッシュに保存します。同じ入力でもう一度生成すると、検証ソースの elaborate を省きます。reservation では、生成時間の大半がこの部分です。
 
-- **毎回行うこと:** 仕様のビルド（カーネル検査）、model gate の公理監査（`sorry` はここで拒否されます）、compile_correct の監査、lowering と emission、emit した IR と検証した IR の照合
-- **キャッシュに当たる条件:** 次の 2 つを両方満たすときだけです
-  - 鍵が完全に一致する。鍵は次の入力の sha256 です
-    - 設定されたすべてのドメインのソース
-    - `domainc.toml` の全文（コメントを含む）
-    - domainc と worker のバイナリ
-    - コンパイラの `.olean` すべて（公理の許可リストを含む）
-    - `lean-toolchain` と `lean --version`
-    - entry・target・backend などの引数
-  - worker が今生成した検証ソースが、保存されたものと文字列として一致する
+- **毎回行うこと:** 仕様のビルド（カーネル検査）、model gate の公理監査（`sorry` はここで拒否されます）、compile_correct の監査、lowering と emission、emit した IR と検証した IR の照合。キャッシュに当たっても、翻訳検証の定理のカーネル検査と公理監査も毎回行います
+- **キャッシュに当たったときに省くもの:** タクティクによる証明の探索だけです（#217）。キャッシュには、前回の elaborate で得た証明項（`<鍵>.proofs`）が入っています。キャッシュに当たると、次をすべて行います
+  - 検証ソースのタクティクで証明した定理を同じ主張の axiom にしたソースから、主張を今回 elaborate する（この axiom は照合だけに使い、証明の検査には使いません）
+  - キャッシュの証明項をカーネルに検査させ、公理監査を行う
+  - キャッシュの宣言が、今回の主張・定義と完全に一致することを確かめる
+  
+  どれかに失敗すれば、警告を出して普通に検証し直します
+- **キャッシュに当たる条件:** 鍵が完全に一致し、worker が今生成した検証ソースが保存されたものと一致し、上の再検査に通ったときだけです。鍵は次の入力の sha256 です
+  - 設定されたすべてのドメインのソース
+  - `domainc.toml` の全文（コメントを含む）
+  - domainc と worker のバイナリ
+  - コンパイラの `.olean` すべて（公理の許可リストを含む）
+  - `lean-toolchain` と `lean --version`
+  - entry・target・backend などの引数
 - **出力:** キャッシュの有無で、manifest と生成コードはバイト単位で同じです
-- **見分け方:** 標準エラーに次のどれかが出ます。`<鍵>` はエントリのファイル名（`<鍵>.json`）でもあります
-  - `translation validation: reused from cache (key <鍵>)`
+- **見分け方:** 標準エラーに次のどれかが出ます。`<鍵>` はエントリのファイル名（`<鍵>.json` と `<鍵>.proofs`）でもあります
+  - `translation validation: reused from cache, proofs re-checked by the kernel (key <鍵>)`
   - `validated (cache miss, key <鍵>)`
   - `not reached (cache key <鍵>)`
   
-  `--timings` では、キャッシュに当たると `translation validation: reused from cache` の 1 行になります
+  `--timings` では、キャッシュに当たると `translation validation: cached proofs re-checked (statements, kernel, audit)` と、その内訳（主張・読み込み・カーネル検査・監査）の行になります
 - **置き場所:** `$DOMAINC_CACHE_DIR`。なければ `<ユーザーのキャッシュディレクトリ>/domainc/tv` です（macOS は `~/Library/Caches/domainc/tv`、Linux は `~/.cache/domainc/tv`）。0700 のディレクトリと 0600 のファイルで作ります
-- **無効化:** `--no-cache` を付けるとキャッシュを読まず、書きません。`domainc cache clean` は、キャッシュディレクトリの中のエントリ（`<64 桁の 16 進>.json`）だけを消し、ほかのファイルには触れません
+- **無効化:** `--no-cache` を付けるとキャッシュを読まず、書きません。`domainc cache clean` は、キャッシュディレクトリの中のエントリ（`<64 桁の 16 進>.json` と `.proofs`）だけを消し、ほかのファイルには触れません
 
-**信頼の前提:** キャッシュディレクトリに書ける人は、エントリを偽造できます。ただし、偽造しても通せるのは「worker が今生成した検証ソースそのもの」だけで、別のソースを検査済みにはできません。それでも、キャッシュディレクトリは本人だけが書ける場所に置いてください。domainc は次の場合にキャッシュを使わず、警告を出して検証し直します。
+**信頼の前提:** キャッシュの中身は信頼していません。証明項はカーネルが毎回検査し、主張は毎回 elaborate し直すので、エントリを偽造しても偽の検証結果は通りません。ただし、意図して作られた不正な証明ファイルによって、worker が異常終了する可能性はあります（その場合も生成は失敗するだけです）。そのため、キャッシュディレクトリは本人だけが書ける場所に置いてください。domainc は次の場合にキャッシュを使わず、警告を出して検証し直します。
 - ディレクトリがシンボリックリンクである
 - ディレクトリを本人が所有していない
 - group または other が書ける
@@ -234,6 +238,7 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 複数の人で共有するディレクトリや CI 間で共有する場所は、`DOMAINC_CACHE_DIR` に指定しないでください。
 
 **トラブルシュート**
+- **`warning: cached proofs not used (validating again): …`:** キャッシュの証明項が再検査に通りませんでした（主張の不一致、カーネルの拒否、監査、読めないファイルなど）。検証し直して、成功すれば上書きします。頻繁に出る場合は報告してください
 - **`warning: translation-validation cache entry not used (validating again): … corrupt / fails its checksum / does not belong …`:** エントリが壊れているか、書き換えられています。検証し直して、成功すれば正しいエントリで上書きします。何度も出るなら、ディスクやほかのツールがファイルを書き換えていないか確かめ、`domainc cache clean` で消してください
 - **`warning: … cache directory is not private: … writable by group or others`:** `chmod 700 <ディレクトリ>` で権限を直すか、別の `DOMAINC_CACHE_DIR` を指定してください
 - **`warning: translation-validation cache off: …`:** 鍵の入力（worker、`.olean`、`lean --version` など）を読めませんでした。キャッシュなしで生成は続きます。`domainc doctor` でツールチェーンを確かめてください

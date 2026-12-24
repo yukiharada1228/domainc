@@ -27,6 +27,7 @@ import DomainC.Verified.Compile
 import DomainC.Verified.Print
 import DomainC.Verified.ToIR
 import DomainC.Verified.Validate
+import DomainC.Verified.ProofCache
 import DomainC.Backend.Native
 import DomainC.Model.KeyedList
 import DomainC.Model.DecideOk

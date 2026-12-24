@@ -104,8 +104,8 @@ func TestTVCache(t *testing.T) {
 			t.Errorf("%s differs between the validated and the cached run", f)
 		}
 	}
-	if ents, _ := os.ReadDir(cache); len(ents) != 1 {
-		t.Fatalf("want exactly one cache entry, got %d", len(ents))
+	if ents, _ := os.ReadDir(cache); len(ents) != 2 {
+		t.Fatalf("want exactly one cache entry (.json and .proofs), got %d files", len(ents))
 	}
 	if fi, err := os.Stat(cache); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Errorf("cache dir mode: %v %v", fi, err)
@@ -161,6 +161,7 @@ func TestTVCache(t *testing.T) {
 		Key          string `json:"key"`
 		Source       string `json:"source"`
 		SourceSHA256 string `json:"sourceSha256"`
+		ProofsSHA256 string `json:"proofsSha256"`
 	}
 	if err := json.Unmarshal(good, &e); err != nil {
 		t.Fatal(err)
@@ -191,6 +192,25 @@ func TestTVCache(t *testing.T) {
 		t.Errorf("foreign entry: no warning\n%s", log)
 	}
 	expect("restored entry", 0, hit)
+	// proof terms that are not valid (here: not a proof file at all) with a
+	// matching checksum: the worker's re-check fails, it validates again
+	proofsPath := filepath.Join(cache, key0+".proofs")
+	goodProofs, err := os.ReadFile(proofsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	junk := []byte("not a proof file")
+	js := sha256.Sum256(junk)
+	if err := os.WriteFile(proofsPath, junk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	forged := e
+	forged.ProofsSHA256 = hex.EncodeToString(js[:])
+	write(forged)
+	if _, _, log := expect("invalid proofs", 0, miss); !strings.Contains(log, "cached proofs not used") {
+		t.Errorf("invalid proofs: no warning\n%s", log)
+	}
+	expect("rewritten proofs", 0, hit)
 	// a group-writable cache directory is not trusted
 	if err := os.Chmod(cache, 0o770); err != nil {
 		t.Fatal(err)
@@ -207,6 +227,9 @@ func TestTVCache(t *testing.T) {
 	planted := e
 	planted.Key = sk
 	b, _ := json.Marshal(planted)
+	if err := os.WriteFile(filepath.Join(cache, sk+".proofs"), goodProofs, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(cache, sk+".json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}

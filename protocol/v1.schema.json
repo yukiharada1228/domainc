@@ -27,7 +27,7 @@
             "tvCache": {
               "description": "#211 (ADR-0043, generate --backend verified): present when the CLI's cache is on; source is the validation source of an earlier success under the same key. The worker skips elaboration only when the source it generates is exactly this text.",
               "type": "object", "additionalProperties": false,
-              "properties": { "source": { "type": "string" } }
+              "properties": { "source": { "type": "string" }, "proofs": { "type": "string", "description": "#217: path of the cached proof terms (re-checked by the kernel)" }, "saveProofs": { "type": "string", "description": "#217: where to write the proof terms of a new success" } }
             }
           }
         }
@@ -102,7 +102,7 @@
         "tvCache": {
           "description": "#211 (ADR-0043): translation-validation cache report, only when the request had params.tvCache",
           "type": "object", "additionalProperties": false, "required": ["status"],
-          "properties": { "status": { "enum": ["hit", "miss"] }, "source": { "type": "string" } }
+          "properties": { "status": { "enum": ["hit", "miss"] }, "source": { "type": "string" }, "reason": { "type": "string" } }
         }
       },
       "allOf": [
