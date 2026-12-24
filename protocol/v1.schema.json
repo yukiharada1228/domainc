@@ -23,7 +23,12 @@
             "maxStates": { "type": "integer", "minimum": 1 },
             "backend": { "enum": ["default", "verified"] },
             "decl": { "type": "string" },
-            "arg": {}
+            "arg": {},
+            "tvCache": {
+              "description": "#211 (ADR-0043, generate --backend verified): present when the CLI's cache is on; source is the validation source of an earlier success under the same key. The worker skips elaboration only when the source it generates is exactly this text.",
+              "type": "object", "additionalProperties": false,
+              "properties": { "source": { "type": "string" } }
+            }
           }
         }
       }
@@ -93,6 +98,11 @@
             "type": "object", "additionalProperties": false, "required": ["name", "ms"],
             "properties": { "name": { "type": "string" }, "ms": { "type": "integer", "minimum": 0 } }
           }
+        },
+        "tvCache": {
+          "description": "#211 (ADR-0043): translation-validation cache report, only when the request had params.tvCache",
+          "type": "object", "additionalProperties": false, "required": ["status"],
+          "properties": { "status": { "enum": ["hit", "miss"] }, "source": { "type": "string" } }
         }
       },
       "allOf": [

@@ -70,6 +70,8 @@ structure Response where
   result : Json := Json.null
   /-- #184: phase and per-definition durations (ms), only when requested. -/
   timings : Array (String × Nat) := #[]
+  /-- #211: translation-validation cache report (`null` = not requested). -/
+  tvCache : Json := Json.null
 
 def Response.toJson (r : Response) : Json :=
   let tm : List (String × Json) := if r.timings.isEmpty then [] else
@@ -80,7 +82,7 @@ def Response.toJson (r : Response) : Json :=
     ("verification", r.verification.toJson),
     ("obligations", Json.arr (r.obligations.map Obligation.toJson)),
     ("artifacts", Json.arr (r.artifacts.map fun (p : String) => Json.mkObj [("path", Json.str p)])),
-    ("result", r.result)] ++ tm
+    ("result", r.result)] ++ tm ++ (if r.tvCache.isNull then [] else [("tvCache", r.tvCache)])
 
 structure Request where
   id : String

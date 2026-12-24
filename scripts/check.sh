@@ -3,6 +3,10 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+# #211: every run starts with its own empty translation-validation cache
+# (never the user's cache, never a previous run's entries)
+DOMAINC_CACHE_DIR="$(mktemp -d)/tv"
+export DOMAINC_CACHE_DIR
 
 echo "== go vet / go test (unit, fake worker)"
 test -z "$(gofmt -l cmd internal tests)" || { echo "gofmt needed:"; gofmt -l cmd internal tests; exit 1; }
