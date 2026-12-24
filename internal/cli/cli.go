@@ -65,6 +65,10 @@ commands:
                                 from the Lean reference semantics
   generate --entry NAME --target typescript --out DIR
                                 generate code after the verification gate
+                                (--backend verified reuses a cached identical translation
+                                validation; --no-cache validates again, ADR-0043)
+  cache clean                   remove the translation-validation cache
+                                ($DOMAINC_CACHE_DIR or <user cache dir>/domainc/tv)
 `
 
 func (a *App) Run(ctx context.Context, args []string) int {
@@ -91,6 +95,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.publishCmd(ctx, args[1:], "testgen")
 	case "graph":
 		return a.graph(ctx, args[1:])
+	case "cache":
+		return a.cacheCmd(args[1:])
 	case "-h", "--help", "help":
 		fmt.Fprint(a.Stdout, usage)
 		return protocol.ExitOK
@@ -260,6 +266,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	backend := fs.String("backend", "default", "TypeScript backend: default | verified (pure IR logic; manifest backend=verified)")
 	timings := fs.Bool("timings", false, "print the duration of each phase (and each definition's translation validation) to stderr")
 	timingsJSON := fs.String("timings-json", "", "also write the durations as JSON to this file")
+	noCache := fs.Bool("no-cache", false, "validate the lowering again even when an identical earlier validation is cached (ADR-0043)")
 	if err := fs.Parse(args); err != nil {
 		return protocol.ExitInput
 	}
@@ -295,12 +302,30 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	defer os.RemoveAll(staging)
 	wantT := *timings || *timingsJSON != ""
 	t0 := time.Now()
-	r, code := a.call(ctx, c, method, map[string]any{
+	params := map[string]any{
 		"entry": *entry, "target": *target, "strict": true, "outDir": staging, "graphErrors": *graphErrors, "backend": *backend,
 		"timings": wantT,
-	})
+	}
+	// #211: only the translation validation of the verified backend is cached
+	var tvc *tvCacheSession
+	if method == "generate" && *backend == "verified" && !*noCache {
+		tvc = a.openTVCache(ctx, c, map[string]any{
+			"method": method, "entry": *entry, "target": *target, "strict": true, "graphErrors": *graphErrors, "backend": *backend,
+		})
+		if tvc != nil {
+			params["tvCache"] = a.tvCacheRequest(tvc)
+		}
+	}
+	r, code := a.call(ctx, c, method, params)
 	if r == nil {
 		return code
+	}
+	if tvc != nil {
+		if err := a.tvCacheFinish(ctx, tvc, r); err != nil {
+			fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
+			fmt.Fprintln(a.Stderr, "domainc: generation refused; existing outputs were left untouched")
+			return protocol.ExitInput
+		}
 	}
 	if wantT {
 		if err := a.reportTimings(r.Timings, time.Since(t0), *timings, *timingsJSON); err != nil {

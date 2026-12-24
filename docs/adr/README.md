@@ -44,3 +44,4 @@
 | [0040](0040-go-rust-facade.md) | Go / Rust の façade | Accepted |
 | [0041](0041-reservation-quantity-invariant-and-ci-actions.md) | reservation の数量の不変条件、KeyedList、CI の actions | Accepted |
 | [0042](0042-decide-ok-tactic.md) | step の証明の定型を展開するタクティク decide_ok | Accepted |
+| [0043](0043-translation-validation-cache.md) | verified 生成の翻訳検証の結果のキャッシュ | Accepted |

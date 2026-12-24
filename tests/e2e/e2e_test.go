@@ -984,8 +984,10 @@ func TestGenerateTimings(t *testing.T) {
 	}
 	o.Reset()
 	e.Reset()
+	// the first run filled the translation-validation cache (#211): validate
+	// again to time each definition
 	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Account", "--backend", "verified", "--out", "timed",
-		"--timings", "--timings-json", "t.json"}); code != 0 {
+		"--timings", "--timings-json", "t.json", "--no-cache"}); code != 0 {
 		t.Fatalf("generate --timings: %d\n%s%s", code, o.String(), e.String())
 	}
 	table := e.String()
@@ -1014,10 +1016,20 @@ func TestGenerateTimings(t *testing.T) {
 			t.Errorf("timings JSON lacks %q: %v", n, names)
 		}
 	}
+	// a cached run shows the reuse as its own row instead of the definitions
+	o.Reset()
+	e.Reset()
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "Domain.Account", "--backend", "verified", "--out", "cached", "--timings"}); code != 0 {
+		t.Fatalf("generate --timings (cached): %d\n%s%s", code, o.String(), e.String())
+	}
+	if c := e.String(); !strings.Contains(c, "translation validation: reused from cache") || strings.Contains(c, "translation validation: tv ") {
+		t.Errorf("cached timings:\n%s", c)
+	}
 	m1, _ := os.ReadFile(filepath.Join(ws, "plain", "domainc-manifest.json"))
 	m2, _ := os.ReadFile(filepath.Join(ws, "timed", "domainc-manifest.json"))
-	if !bytes.Equal(m1, m2) || !bytes.Contains(m2, []byte(`"ir": "verified"`)) {
-		t.Errorf("--timings changed the manifest or ir is not verified:\n%s\n---\n%s", m1, m2)
+	m3, _ := os.ReadFile(filepath.Join(ws, "cached", "domainc-manifest.json"))
+	if !bytes.Equal(m1, m2) || !bytes.Equal(m1, m3) || !bytes.Contains(m2, []byte(`"ir": "verified"`)) {
+		t.Errorf("--timings or the cache changed the manifest or ir is not verified:\n%s\n---\n%s\n---\n%s", m1, m2, m3)
 	}
 }
 

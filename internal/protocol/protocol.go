@@ -63,6 +63,17 @@ type Response struct {
 	// Timings are phase and per-definition durations, present only when the
 	// request asked for them (#184; never written to the manifest).
 	Timings []Timing `json:"timings,omitempty"`
+	// TVCache reports the translation-validation cache (#211, ADR-0043),
+	// present only when the request carried a "tvCache" parameter.
+	TVCache *TVCacheReport `json:"tvCache,omitempty"`
+}
+
+// TVCacheReport: status "hit" (the stored validation source was exactly the
+// one generated now, elaboration skipped) or "miss" (validated now; Source is
+// the validated text when validation succeeded).
+type TVCacheReport struct {
+	Status string `json:"status"`
+	Source string `json:"source,omitempty"`
 }
 
 // Timing is one measured phase of a worker request.

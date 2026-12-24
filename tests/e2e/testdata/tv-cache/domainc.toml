@@ -1,0 +1,21 @@
+schema_version = 1
+
+# #211: translation-validation cache (ADR-0043). Tally imports Limits.
+
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Limits"
+module = "Limits"
+source = "spec/Limits.lean"
+safety = ["Limits.limit_pos"]
+ir_decls = ["Limits.clamp"]
+
+[[domain]]
+name = "Tally"
+module = "Tally"
+source = "spec/Tally.lean"
+data_decider = true
+safety = ["Tally.step_preserves"]
+ir_decls = ["Tally.decide", "Tally.evolve"]

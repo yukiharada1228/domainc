@@ -570,6 +570,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     -- (DomainC.Verified.compile_correct); emission stays not_verified.
     let mut ver := if backend == "verified" then { base.verification with backend := "verified" } else base.verification
     let mut diagsV := diags
+    let tvCacheParam := (req.params.getObjVal? "tvCache").toOption
+    let cacheWanted := tvCacheParam.isSome && backend == "verified"
+    let cachedSource := tvCacheParam.bind fun j => (j.getObjValAs? String "source").toOption
+    let mut tvCacheRep : Json := Json.null
     tms := tms.push ("lowering and emission", (← IO.monoMsNow) - tEmit)
     -- D17: translation validation of the lowering (kernel-checked per definition)
     if backend == "verified" then
@@ -580,8 +584,18 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         diagsV := diagsV.push dg
       | .ok (defs, sigs) =>
         tms := tms.push ("lowering with signatures (validation)", (← IO.monoMsNow) - tLow)
-        let (ok0, msgs, tv) ← Verified.validateLoweringTimed e.module defs sigs
+        -- #211 (ADR-0043): the CLI may send the validation source of an earlier
+        -- success under the same context key; elaboration is skipped only when
+        -- the source generated now is exactly that text
+        let src := Verified.validationSource e.module defs sigs
+        let hit := cacheWanted && cachedSource == some src
+        let (ok0, msgs, tv) ← if hit then pure (true, [], [("reused from cache", 0)])
+          else Verified.validateLoweringTimed e.module defs sigs
         tms := tms ++ (tv.map fun (n, ms) => (s!"translation validation: {n}", ms)).toArray
+        if cacheWanted then
+          tvCacheRep := if hit then Json.mkObj [("status", "hit")]
+            else if ok0 then Json.mkObj [("status", "miss"), ("source", Json.str src)]
+            else Json.mkObj [("status", "miss")]
         -- review B4: the validated IR must be exactly the IR that was emitted
         let emittedDefs ← lowerEntryDefs e
         let same := match emittedDefs with
@@ -602,7 +616,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           diagsV := diagsV.push dg
     tms := tms.push ("total (worker)", (← IO.monoMsNow) - tStart)
     return { base with artifacts := files.map (·.1), verification := ver, obligations := obsV, diagnostics := diagsV, result,
-                       timings := if wantTimings then tms else #[] }
+                       timings := if wantTimings then tms else #[], tvCache := tvCacheRep }
   | m => return errResp req.id .inputError "E_UNKNOWN_METHOD" s!"unknown method '{m}'"
 
 def main (entries : List Entry) : IO UInt32 := do
