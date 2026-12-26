@@ -53,6 +53,9 @@ scripts/e2e-sharded.sh
 echo "== README quickstart (clean demo dir)"
 scripts/readme-smoke.sh | tail -1
 
+echo "== CI job classification (runner not acquired vs test failure)"
+scripts/ci-outcome-test.sh | tail -1
+
 echo "== licenses"
 scripts/license-check.sh
 

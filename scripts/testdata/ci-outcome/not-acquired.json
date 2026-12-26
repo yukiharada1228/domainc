@@ -1,0 +1,23 @@
+{
+  "jobs": [
+    {
+      "conclusion": "success",
+      "id": 159636772214,
+      "name": "check (ubuntu-latest)",
+      "runner_name": "GitHub Actions 1000042066",
+      "step_count": 11,
+      "annotations": []
+    },
+    {
+      "conclusion": "cancelled",
+      "id": 159636772615,
+      "name": "check (macos-latest)",
+      "runner_name": "",
+      "step_count": 0,
+      "annotations": [
+        "The job was not acquired by Runner of type hosted even after multiple attempts",
+        "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      ]
+    }
+  ]
+}

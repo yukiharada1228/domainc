@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "conclusion": "success",
+      "id": 159625333331,
+      "name": "check (macos-latest)",
+      "runner_name": "GitHub Actions 1000042065",
+      "step_count": 11,
+      "annotations": [
+        "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+      ]
+    },
+    {
+      "conclusion": "success",
+      "id": 159625333671,
+      "name": "check (ubuntu-latest)",
+      "runner_name": "GitHub Actions 1000042064",
+      "step_count": 11,
+      "annotations": []
+    }
+  ]
+}
