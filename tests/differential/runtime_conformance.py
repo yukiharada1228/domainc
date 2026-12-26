@@ -6,6 +6,7 @@ contain. Here the same steps run on the generated layers:
   save       -> the generated Projector
   readStream / readSnap -> a process refreshes its copy
   deliver    -> the generated Projector receives an earlier notification (ADR-0053)
+  dispatch   -> a round of the generated Dispatcher (ADR-0055)
   crash      -> a process loses its copies (ADR-0051)
   loseReadModel -> the read model stores are replaced by empty ones
 Each process sees the real in-memory stores through proxies that answer
@@ -79,6 +80,18 @@ def main() -> int:
             # the store of the moment: a lost read model is a fresh store
             return self.stores[self.name].save(aggregate_id, expected_position, snapshot)
 
+    class CurrentStore:
+        """The read model store of the moment (a lost read model is a fresh store)."""
+
+        def __init__(self, stores, name):
+            self.stores, self.name = stores, name
+
+        def load(self, aggregate_id):
+            return self.stores[self.name].load(aggregate_id)
+
+        def save(self, aggregate_id, expected_position, snapshot):
+            return self.stores[self.name].save(aggregate_id, expected_position, snapshot)
+
     for t, trace in enumerate(fx["traces"]):
         events = stores.InMemoryEventStore()
         models = {}
@@ -100,10 +113,16 @@ def main() -> int:
                 p.projector = None
             procs.append(p)
         version = 0
+        # ADR-0055: the generated dispatcher, on the stores of the moment (it reads fresh)
+        dispatcher = None
+        if has_models:
+            current = type(real)(**{field: CurrentStore(models, name) for name, field in zip(names, fields)})
+            dispatcher = app.create_dispatcher(events, current)
         # ADR-0053: the notification of every accepted append (version before, events)
         notifications = []
         for k, step in enumerate(trace["steps"]):
-            p = procs[step["proc"]]
+            # the dispatcher is a process of its own (it has no copies kept between steps)
+            p = procs[step["proc"]] if step["proc"] < len(procs) else None
             steps += 1
             op = step["op"]
             if op == "readStream":
@@ -114,6 +133,11 @@ def main() -> int:
             elif op == "save":
                 if p.projector is not None:
                     p.projector.project(ident, -1, ())
+            elif op == "dispatch":
+                r = dispatcher.run_once()
+                seen[step["outcome"]] = seen.get(step["outcome"], 0) + 1
+                if (r.changes > 0) != (step["outcome"] == "dispatched") or not r.current:
+                    fail(t, k, "dispatcher round", [r.changes, r.checkpoint, r.current], step["outcome"])
             elif op == "deliver":
                 # a notification arrives (again, late, or out of order). If it fits the
                 # process's snapshots it is applied as it is, and the process then knows
@@ -150,7 +174,7 @@ def main() -> int:
                     after = tuple(events.load(ident).events)
                     notifications.append((version, after[version:]))
             else:
-                fail(t, k, "unknown step", op, "readStream | readSnap | save | command | deliver | crash | loseReadModel")
+                fail(t, k, "unknown step", op, "readStream | readSnap | save | command | deliver | dispatch | crash | loseReadModel")
             # what the stores contain now
             stream = events.load(ident)
             want = step["expect"]
@@ -196,7 +220,78 @@ def main() -> int:
         plain = controller.dispatch(first["useCase"], request)
         ok = refused and plain["status"] == "accepted" and real_store.load("a").version > 0
         without_command_ids = "refused with an id, works without" if ok else "WRONG"
-    out = {"traces": len(fx["traces"]), "steps": steps, "failures": failures, "outcomes": seen, "withoutCommandIds": without_command_ids}
+    # ADR-0055: commands that leave the read models to a dispatcher, and a
+    # dispatcher that meets an aggregate it cannot bring up to date.
+    dispatcher_check = "not checked"
+    if has_models and first is not None:
+        problems = []
+        real_events = stores.InMemoryEventStore()
+        rms = app.in_memory_read_models()
+        rm_fields = [f.name for f in dataclasses.fields(rms)]
+        blocked = [False]
+
+        class Guarded:
+            def __init__(self, inner):
+                self.inner = inner
+
+            def load(self, aggregate_id):
+                return self.inner.load(aggregate_id)
+
+            def save(self, aggregate_id, expected_position, snapshot):
+                if blocked[0] and aggregate_id == "b":
+                    raise RuntimeError("read model store is down for b")
+                return self.inner.save(aggregate_id, expected_position, snapshot)
+
+        guarded = type(rms)(**{f: Guarded(getattr(rms, f)) for f in rm_fields})
+        checkpoints = mod("adapters.gateways.in_memory_checkpoint_store").InMemoryCheckpointStore()
+        deferred_controller = app.create_controller(real_events, rms, "deferred")
+        d = app.create_dispatcher(real_events, guarded, checkpoints)
+
+        def position(a):
+            return min((0 if getattr(rms, f).load(a) is None else getattr(rms, f).load(a).position) for f in rm_fields)
+
+        for a in ("a", "b"):
+            req = dict(first["request"])
+            req[fx["idField"]] = a
+            vm = deferred_controller.dispatch(first["useCase"], req)
+            if vm["status"] != "accepted" or vm.get("readModelsCurrent") is not False:
+                problems.append("deferred command on " + a + ": " + json.dumps(vm, sort_keys=True))
+        len_a = real_events.load("a").version
+        len_b = real_events.load("b").version
+        if position("a") != 0 or position("b") != 0:
+            problems.append("a deferred command updated a read model")
+        blocked[0] = True
+        r1 = d.run_once()
+        if (r1.changes, r1.checkpoint, r1.current) != (2, 1, False):
+            problems.append("round with b blocked: " + repr(r1))
+        if position("a") != len_a or position("b") != 0:
+            problems.append("after the blocked round: a must be current, b untouched")
+        if checkpoints.load("read-models") != 1:
+            problems.append("the checkpoint moved past a change that was not applied")
+        blocked[0] = False
+        r2 = d.run_once()
+        if (r2.changes, r2.checkpoint, r2.current) != (1, 2, True):
+            problems.append("round after b recovered: " + repr(r2))
+        if position("b") != len_b:
+            problems.append("b was not brought up to date")
+        r3 = d.run_once()
+        if (r3.changes, r3.checkpoint, r3.current) != (0, 2, True):
+            problems.append("idle round: " + repr(r3))
+
+        class NoChanges:
+            def load(self, aggregate_id):
+                return real_events.load(aggregate_id)
+
+            def append(self, aggregate_id, expected_version, evs):
+                return real_events.append(aggregate_id, expected_version, evs)
+
+        try:
+            app.create_dispatcher(NoChanges(), rms).run_once()
+            problems.append("a store without changes_since was accepted")
+        except RuntimeError:
+            pass
+        dispatcher_check = "ok" if not problems else "; ".join(problems)
+    out = {"traces": len(fx["traces"]), "steps": steps, "failures": failures, "outcomes": seen, "withoutCommandIds": without_command_ids, "dispatcherCheck": dispatcher_check}
     print(json.dumps(out, sort_keys=True, separators=(",", ":")))
     return 0
 

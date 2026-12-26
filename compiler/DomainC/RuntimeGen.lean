@@ -51,6 +51,8 @@ def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed 
   let mut out : List Step := []
   -- commands sent with an id so far (a later step may send one of them again)
   let mut sent : Array (String × Json) := #[]
+  -- ADR-0055: how many recorded appends the dispatcher (process `nProc`) has processed
+  let mut cp : Nat := 0
   for k in [0:len] do
     let r := (TestGen.mix64 (UInt64.ofNat (seed * 7919 + k * 104729 + 1))).toNat
     let i := (r / 100) % nProc
@@ -98,6 +100,15 @@ def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed 
     else if pick < 82 then
       out := out ++ [{ op := "readSnap", proc := i }]
       s := (Runtime.iexec D P s (.other (.readSnap i))).1
+    else if (pick == 82 || pick == 83) && deliveries then
+      -- ADR-0055: a round of the dispatcher: if there are appends after its
+      -- checkpoint it catches the read models up (reading fresh), else nothing
+      out := out ++ [{ op := "dispatch", proc := nProc }]
+      if s.log.length > cp then
+        s := (Runtime.iexec D P s (.other (.readSnap nProc))).1
+        s := (Runtime.iexec D P s (.other (.readStream nProc))).1
+        s := (Runtime.iexec D P s (.other (.save nProc))).1
+        cp := s.log.length
     else if pick ≥ 86 && deliveries && s.log.length > 0 then
       -- ADR-0053: the notification of some earlier append arrives (again, late,
       -- or out of order); the read models are then saved as the generated
@@ -146,12 +157,20 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
       (if models.isEmpty then [trivial] else models.map (·.2)).map fun P => ⟨Runtime.init P, []⟩
     let projs := if models.isEmpty then [trivial] else models.map (·.2)
     let mut out : Array Json := #[]
+    let mut cp : Nat := 0
     for st in steps do
+      let pending := ((sys.head?.map (·.log.length)).getD 0) > cp
       let before := (sys.head?.map (·.sys.stream.length)).getD 0
       let mut outcome := "read"
       let mut next : List (Runtime.ISys String Nat Json Json) := []
       for (P, s) in projs.zip sys do
         let (s', o) : Runtime.ISys String Nat Json Json × Runtime.Outcome := match st.op, st.command with
+          | "dispatch", _ =>
+            if pending then
+              let s₁ := (Runtime.iexec D P s (.other (.readSnap st.proc))).1
+              let s₂ := (Runtime.iexec D P s₁ (.other (.readStream st.proc))).1
+              ((Runtime.iexec D P s₂ (.other (.save st.proc))).1, .dispatched)
+            else (s, .idle)
           | "deliver", _ =>
             let (s₁, o₁) := Runtime.iexec D P s (.deliver st.proc (st.message.getD 0))
             ((Runtime.iexec D P s₁ (.other (.save st.proc))).1, o₁)
@@ -167,6 +186,7 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
         outcome := o.name
         next := next ++ [s']
       sys := next
+      if st.op == "dispatch" && pending then cp := (sys.head?.map (·.log.length)).getD cp
       let some s0 := sys.head? | throw "runtime fixtures: no system"
       let appended ← (s0.sys.stream.drop before).mapM (CleanArch.plainOfWire m.event)
       let rms ← (models.zip sys).mapM fun ((r, _), s) => do
@@ -181,9 +201,10 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
           pure ([("useCase", Json.str uc), ("request", req), ("outcome", Json.str outcome)] ++
             (st.commandId.map fun k => ("commandId", Json.str k)).toList)
         | none => do
-          if st.op == "save" || st.op == "crash" || st.op == "loseReadModel" || st.op == "deliver" then
+          if st.op == "save" || st.op == "crash" || st.op == "loseReadModel" || st.op == "deliver" || st.op == "dispatch" then
             counts := bump counts outcome
-          pure ((st.message.map fun j => [("message", ((j : Nat) : Json)), ("outcome", Json.str outcome)]).getD [])
+          pure (((st.message.map fun j => [("message", ((j : Nat) : Json)), ("outcome", Json.str outcome)]).getD []) ++
+            (if st.op == "dispatch" then [("outcome", Json.str outcome)] else []))
       out := out.push (Json.mkObj (base ++ extra))
     -- the stored stream replays to the same state through `replay` as through the fold
     let some sEnd := sys.head? | throw "runtime fixtures: no system"

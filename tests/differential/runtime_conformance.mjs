@@ -6,6 +6,7 @@
 //   save       -> the generated Projector
 //   readStream / readSnap -> a process refreshes its copy
 //   deliver    -> the generated Projector receives an earlier notification (ADR-0053)
+//   dispatch   -> a round of the generated Dispatcher (ADR-0055)
 //   crash      -> a process loses its copies (ADR-0051)
 //   loseReadModel -> the read model stores are replaced by empty ones
 // Each process sees the real in-memory stores through proxies that answer
@@ -70,6 +71,8 @@ for (let t = 0; t < fx.traces.length; t++) {
     procs.push(p);
   }
   let version = 0;
+  // ADR-0055: the generated dispatcher, on the stores themselves (it reads fresh)
+  const dispatcher = hasModels ? main.createDispatcher(events, models) : undefined;
   // ADR-0053: the notification of every accepted append (version before, events)
   const notifications = [];
   for (let k = 0; k < fx.traces[t].steps.length; k++) {
@@ -82,6 +85,10 @@ for (let t = 0; t < fx.traces.length; t++) {
       for (const name of fx.readModels) p.snaps[name] = await models[name].load(id);
     } else if (step.op === "save") {
       if (p.projector) await p.projector.project(id, -1, []);
+    } else if (step.op === "dispatch") {
+      const r = await dispatcher.runOnce();
+      seen[step.outcome] = (seen[step.outcome] ?? 0) + 1;
+      if ((r.changes > 0) !== (step.outcome === "dispatched") || !r.current) fail(t, k, "dispatcher round", r, step.outcome);
     } else if (step.op === "deliver") {
       // a notification arrives (again, late, or out of order). If it fits the
       // process's snapshots it is applied as it is, and the process then knows
@@ -111,7 +118,7 @@ for (let t = 0; t < fx.traces.length; t++) {
         notifications.push({ from: version, events: after.events.slice(version) });
       }
     } else {
-      fail(t, k, "unknown step", step.op, "readStream | readSnap | save | command | deliver | crash | loseReadModel");
+      fail(t, k, "unknown step", step.op, "readStream | readSnap | save | command | deliver | dispatch | crash | loseReadModel");
     }
     // what the stores contain now
     const stream = await events.load(id);
@@ -147,4 +154,57 @@ let withoutCommandIds = "not checked";
     withoutCommandIds = refused && plain.status === "accepted" && (await real.load("a")).version > 0 ? "refused with an id, works without" : "WRONG";
   }
 }
-console.log(JSON.stringify({ traces: fx.traces.length, steps, failures, outcomes: canonical(seen), withoutCommandIds }));
+// ADR-0055: commands that leave the read models to a dispatcher, and a
+// dispatcher that meets an aggregate it cannot bring up to date.
+let dispatcherCheck = "not checked";
+if (hasModels) {
+  const first = fx.traces.flatMap((t) => t.steps).find((s) => s.op === "command" && s.outcome === "accepted");
+  const problems = [];
+  const real = new InMemoryEventStore();
+  const stores = main.inMemoryReadModels();
+  let blocked = false;
+  const guarded = Object.fromEntries(
+    Object.entries(stores).map(([name, s]) => [
+      name,
+      {
+        load: (a) => s.load(a),
+        save: async (a, expected, snapshot) => {
+          if (blocked && a === "b") throw new Error("read model store is down for b");
+          return s.save(a, expected, snapshot);
+        },
+      },
+    ]),
+  );
+  const { InMemoryCheckpointStore } = await load("adapters", "gateways", "in_memory_checkpoint_store.js");
+  const checkpoints = new InMemoryCheckpointStore();
+  const controller = main.createController(real, stores, "deferred");
+  const d = main.createDispatcher(real, guarded, checkpoints);
+  const position = async (a) => Math.min(...(await Promise.all(Object.values(stores).map(async (s) => (await s.load(a))?.position ?? 0))));
+  for (const a of ["a", "b"]) {
+    const vm = await controller.dispatch(first.useCase, { ...first.request, [fx.idField]: a });
+    if (vm.status !== "accepted" || vm.readModelsCurrent !== false) problems.push(`deferred command on ${a}: ${JSON.stringify(vm)}`);
+  }
+  const lenA = (await real.load("a")).version;
+  const lenB = (await real.load("b")).version;
+  if ((await position("a")) !== 0 || (await position("b")) !== 0) problems.push("a deferred command updated a read model");
+  blocked = true;
+  const r1 = await d.runOnce();
+  if (r1.changes !== 2 || r1.checkpoint !== 1 || r1.current !== false) problems.push(`round with b blocked: ${JSON.stringify(r1)}`);
+  if ((await position("a")) !== lenA || (await position("b")) !== 0) problems.push("after the blocked round: a must be current, b untouched");
+  if ((await checkpoints.load("read-models")) !== 1) problems.push("the checkpoint moved past a change that was not applied");
+  blocked = false;
+  const r2 = await d.runOnce();
+  if (r2.changes !== 1 || r2.checkpoint !== 2 || r2.current !== true) problems.push(`round after b recovered: ${JSON.stringify(r2)}`);
+  if ((await position("b")) !== lenB) problems.push("b was not brought up to date");
+  const r3 = await d.runOnce();
+  if (r3.changes !== 0 || r3.checkpoint !== 2 || r3.current !== true) problems.push(`idle round: ${JSON.stringify(r3)}`);
+  let refused = false;
+  try {
+    await main.createDispatcher({ load: (a) => real.load(a), append: (a, v, e) => real.append(a, v, e) }, stores).runOnce();
+  } catch {
+    refused = true;
+  }
+  if (!refused) problems.push("a store without changesSince was accepted");
+  dispatcherCheck = problems.length === 0 ? "ok" : problems.join("; ");
+}
+console.log(JSON.stringify({ traces: fx.traces.length, steps, failures, outcomes: canonical(seen), withoutCommandIds, dispatcherCheck }));

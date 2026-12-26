@@ -287,7 +287,7 @@ func TestCleanArchitecture(t *testing.T) {
 			for _, id := range []string{"runtime.model.read_model_is_projection", "runtime.model.read_model_history_valid", "runtime.model.read_model_current", "runtime.model.rm_position_mono", "runtime.model.catch_up",
 				"runtime.model.freachable_read_model", "runtime.model.recover",
 				"runtime.model.mreachable_view", "runtime.model.mreachable_read_model", "runtime.model.read_models_consistent",
-				"runtime.model.receive_is_apply", "runtime.model.mcatch_up", "runtime.model.blind_delivery_counts_twice",
+				"runtime.model.receive_is_apply", "runtime.model.mcatch_up", "runtime.model.dispatch_all", "runtime.model.blind_delivery_counts_twice",
 				"runtime.model.creachable_safe", "runtime.model.corrupt_position_defeats_catch_up", "runtime.model.scrub_recovers"} {
 				if proved[id] != (d.query != "") {
 					t.Errorf("%s %s: obligation %s recorded=%v, read models registered=%v", d.name, backend, id, proved[id], d.query != "")
@@ -302,7 +302,8 @@ func TestCleanArchitecture(t *testing.T) {
 			}
 			// ADR-0048: the query side exists exactly when read models are registered
 			for _, f := range []string{"application/queries", "application/read_models.ts", "application/ports/read_model_store.ts",
-				"adapters/gateways/in_memory_read_model_store.ts"} {
+				"adapters/gateways/in_memory_read_model_store.ts", "application/dispatcher.ts", "application/ports/checkpoint_store.ts",
+				"adapters/gateways/in_memory_checkpoint_store.ts"} {
 				_, err := os.Stat(filepath.Join(base, "gen", filepath.FromSlash(f)))
 				if (err == nil) != (d.query != "") {
 					t.Errorf("%s %s: %s present=%v, read models registered=%v", d.name, backend, f, err == nil, d.query != "")
@@ -451,6 +452,7 @@ func TestRuntimeConformance(t *testing.T) {
 		Traces, Steps, Failures int
 		Outcomes                map[string]int
 		WithoutCommandIds       string
+		DispatcherCheck         string
 	}
 	parse := func(out []byte) result {
 		var r result
@@ -513,6 +515,10 @@ func TestRuntimeConformance(t *testing.T) {
 		if d.models > 0 && (fx.Outcomes["delivered"] == 0 || fx.Outcomes["stale"] == 0) {
 			t.Errorf("%s: the traces lack delivered or stale notifications: %v", d.name, fx.Outcomes)
 		}
+		// ... and rounds of the dispatcher, with and without work (ADR-0055)
+		if d.models > 0 && (fx.Outcomes["dispatched"] == 0 || fx.Outcomes["idle"] == 0) {
+			t.Errorf("%s: the traces lack dispatcher rounds: %v", d.name, fx.Outcomes)
+		}
 		if len(fx.ReadModels) != d.models || len(fx.Traces) == 0 {
 			t.Errorf("%s: %d read models, %d traces", d.name, len(fx.ReadModels), len(fx.Traces))
 		}
@@ -534,7 +540,9 @@ func TestRuntimeConformance(t *testing.T) {
 			if r.Failures != 0 || r.Steps == 0 || r.Traces != len(fx.Traces) ||
 				r.Outcomes["accepted"] != fx.Outcomes["accepted"] || r.Outcomes["conflict"] != fx.Outcomes["conflict"] || r.Outcomes["rejected"] != fx.Outcomes["rejected"] ||
 				r.Outcomes["duplicate"] != fx.Outcomes["duplicate"] || r.WithoutCommandIds != "refused with an id, works without" ||
-				r.Outcomes["delivered"] != fx.Outcomes["delivered"] || r.Outcomes["stale"] != fx.Outcomes["stale"] {
+				r.Outcomes["delivered"] != fx.Outcomes["delivered"] || r.Outcomes["stale"] != fx.Outcomes["stale"] ||
+				r.Outcomes["dispatched"] != fx.Outcomes["dispatched"] || r.Outcomes["idle"] != fx.Outcomes["idle"] ||
+				(d.models > 0 && r.DispatcherCheck != "ok") {
 				t.Errorf("%s %s does not follow the runtime model: %+v (model outcomes %v)", d.name, who, r, fx.Outcomes)
 			}
 		}
@@ -555,6 +563,12 @@ func TestRuntimeConformance(t *testing.T) {
 			// a notification applied without checking the read model's position (twice, or out of order)
 			{"ts/dist/application/read_models.js", "attempt === 0 && snapshot.position === fromVersion", "attempt === 0", "typescript"},
 			{pkg + "/application/read_models.py", "if attempt == 0 and snapshot.position == from_version:", "if attempt == 0:", "python"},
+			// a dispatcher that moves its checkpoint past an aggregate it could not bring up to date
+			{"ts/dist/application/dispatcher.js", "if (!ok) {", "if (false) {", "typescript"},
+			{pkg + "/application/dispatcher.py", "                if not ok:", "                if False:", "python"},
+			// an event store that does not list an append: the dispatcher never sees it
+			{"ts/dist/adapters/gateways/in_memory_event_store.js", "this.log.push(aggregateId);", ";", "typescript"},
+			{pkg + "/adapters/gateways/in_memory_event_store.py", "self._log.append(aggregate_id)", "pass", "python"},
 			// a store that does not record command ids applies a re-sent command again
 			{"ts/dist/adapters/gateways/in_memory_event_store.js", "ofAggregate.set(commandId, [...events]);", ";", "typescript"},
 			{pkg + "/adapters/gateways/in_memory_event_store.py", "self._commands[(aggregate_id, command_id)] = tuple(events)", "pass", "python"},
@@ -577,7 +591,7 @@ func TestRuntimeConformance(t *testing.T) {
 				r = runPy()
 			}
 			os.WriteFile(p, orig, 0o644)
-			if r.Failures == 0 {
+			if r.Failures == 0 && r.DispatcherCheck == "ok" {
 				t.Errorf("%s: %q -> %q was not detected: %+v", mu.file, mu.from, mu.to, r)
 			}
 		}

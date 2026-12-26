@@ -56,3 +56,4 @@
 | [0052](0052-command-ids.md) | コマンド ID で、送り直されたコマンドを高々 1 回だけ適用する | Accepted |
 | [0053](0053-read-models-and-delivery.md) | 複数の Read Model と、順序が入れ替わり重複する配信のモデル | Accepted |
 | [0054](0054-non-atomic-writes.md) | 書き込みが「全部か無か」でないとき（1 手の途中の停止） | Accepted |
+| [0055](0055-dispatcher.md) | 配信の層を生成する（イベントストアを読む Dispatcher） | Proposed |

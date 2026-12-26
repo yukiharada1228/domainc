@@ -313,6 +313,12 @@ export type AppendResult<E = unknown> =
   appended; `events` are what that command appended then. */
   | { readonly ok: false; readonly duplicate: true; readonly events: ReadonlyArray<E> };
 
+/** One append, in the order of all appends of the store (ADR-0055). */
+export interface Change {
+  readonly sequence: number;
+  readonly aggregateId: string;
+}
+
 export interface EventStore<E> {
   load(aggregateId: string): Promise<EventStream<E>>;
   /** Appends only if the stream is still at `expectedVersion` (optimistic
@@ -328,6 +334,101 @@ export interface EventStore<E> {
   to run on a store without it); a store used without command ids may omit
   it. */
   findCommand?(aggregateId: string, commandId: string): Promise<ReadonlyArray<E> | undefined>;
+  /** The appends after `sequence` (0: all of them), in order, with increasing
+  sequence numbers. Required only for a dispatcher (it refuses to run on a
+  store without it). */
+  changesSince?(sequence: number): Promise<ReadonlyArray<Change>>;
+}
+"
+
+def checkpointStore (m : Model) : String :=
+  header m "Port: where a dispatcher remembers how far it got (ADR-0055). Implemented in the adapters layer." ++ "
+export interface CheckpointStore {
+  /** The sequence number up to which the dispatcher `name` has processed the
+  changes of the event store (0: nothing yet). */
+  load(name: string): Promise<number>;
+  save(name: string, sequence: number): Promise<void>;
+}
+"
+
+def dispatcher (m : Model) : String :=
+  header m "Dispatcher: brings the read models up to date from the event store, apart from the commands (ADR-0055)." ++
+  "import type { CheckpointStore } from \"./ports/checkpoint_store.js\";
+import type { EventStore } from \"./ports/event_store.js\";
+import type { ReadModelUpdater } from \"./read_models.js\";
+
+export interface DispatchResult {
+  /** Appends listed since the checkpoint. */
+  readonly changes: number;
+  /** The checkpoint after this round. */
+  readonly checkpoint: number;
+  /** False: an aggregate could not be brought up to date; the checkpoint
+  stays before its change, and the next round tries again. */
+  readonly current: boolean;
+}
+
+/** One round reads the appends after the checkpoint and catches up the read
+models of every aggregate they name. It may run at any time, any number of
+times, beside the commands and beside other dispatchers: catching up is
+idempotent and a read model never goes back. The checkpoint moves only past
+changes whose aggregate was caught up; after a crash a round repeats work, it
+does not skip any. Scheduling the rounds is left to the caller. */
+export class Dispatcher<E> {
+  private readonly events: EventStore<E>;
+  private readonly readModels: ReadModelUpdater;
+  private readonly checkpoints: CheckpointStore;
+  private readonly name: string;
+
+  constructor(events: EventStore<E>, readModels: ReadModelUpdater, checkpoints: CheckpointStore, name: string = \"read-models\") {
+    this.events = events;
+    this.readModels = readModels;
+    this.checkpoints = checkpoints;
+    this.name = name;
+  }
+
+  async runOnce(): Promise<DispatchResult> {
+    if (this.events.changesSince === undefined) throw new Error(\"the event store does not list its changes (changesSince is missing)\");
+    const from = await this.checkpoints.load(this.name);
+    const changes = await this.events.changesSince(from);
+    const done = new Set<string>();
+    let checkpoint = from;
+    let current = true;
+    for (const change of changes) {
+      if (!done.has(change.aggregateId)) {
+        let ok = false;
+        try {
+          ok = await this.readModels.catchUp(change.aggregateId);
+        } catch {
+          ok = false;
+        }
+        if (!ok) {
+          current = false;
+          break;
+        }
+        done.add(change.aggregateId);
+      }
+      checkpoint = change.sequence;
+    }
+    if (checkpoint !== from) await this.checkpoints.save(this.name, checkpoint);
+    return { changes: changes.length, checkpoint, current };
+  }
+}
+"
+
+def inMemoryCheckpointStore (m : Model) : String :=
+  header m "Gateway: a checkpoint store in memory (tests, examples). Replace it with a database adapter." ++
+  "import type { CheckpointStore } from \"../../application/ports/checkpoint_store.js\";
+
+export class InMemoryCheckpointStore implements CheckpointStore {
+  private readonly checkpoints = new Map<string, number>();
+
+  async load(name: string): Promise<number> {
+    return this.checkpoints.get(name) ?? 0;
+  }
+
+  async save(name: string, sequence: number): Promise<void> {
+    this.checkpoints.set(name, sequence);
+  }
 }
 "
 
@@ -335,7 +436,7 @@ def commandHandler (m : Model) (info : TSApi.Info) (decide replay : String) : St
   let proj := !m.readModels.isEmpty
   header m "The application rule shared by every command use case." ++ s!"import * as domain from \"../domain/{m.stem}.js\";
 import type \{ EventStore } from \"./ports/event_store.js\";
-" ++ (if proj then "import type { Projector } from \"./read_models.js\";\n" else "") ++ s!"
+" ++ (if proj then "import type { ReadModelUpdater } from \"./read_models.js\";\n" else "") ++ s!"
 export type State = {ty info m.state};
 export type Command = {ty info m.command};
 export type Event = {ty info m.event};
@@ -351,7 +452,7 @@ export type CommandOutputData =
 
 " ++ (if proj then "/** A re-sent command changes nothing; it is a good moment to bring the read
 models up to date (the first attempt may have stopped before doing so). */
-async function duplicate(projector: Projector, aggregateId: string, events: ReadonlyArray<Event>): Promise<CommandOutputData> {
+async function duplicate(projector: ReadModelUpdater, aggregateId: string, events: ReadonlyArray<Event>): Promise<CommandOutputData> {
   let readModelsCurrent = false;
   try {
     readModelsCurrent = await projector.catchUp(aggregateId);
@@ -364,7 +465,7 @@ async function duplicate(projector: Projector, aggregateId: string, events: Read
 /** Load the history, replay it, let the domain decide, append the new events,
 update the read models. With a `commandId`, a command that was already
 applied is answered as a duplicate and applied at most once. */
-export async function execute(store: EventStore<Event>, projector: Projector, aggregateId: string, command: Command, commandId?: string): Promise<CommandOutputData> {
+export async function execute(store: EventStore<Event>, projector: ReadModelUpdater, aggregateId: string, command: Command, commandId?: string): Promise<CommandOutputData> {
   if (commandId !== undefined) {
     // an adapter without command ids would silently apply a re-sent command twice
     if (store.findCommand === undefined) throw new Error(\"the event store does not support command ids (findCommand is missing)\");
@@ -420,15 +521,15 @@ def useCase (m : Model) (info : TSApi.Info) (u : UseCase) : String :=
   header m s!"Use case {u.name}: input data, ports and interactor." ++
   (if usesDomain then s!"import type * as domain from \"../../domain/{m.stem}.js\";\n" else "") ++
   "import * as handler from \"../command_handler.js\";\nimport type { EventStore } from \"../ports/event_store.js\";\n" ++
-  (if proj then "import type { Projector } from \"../read_models.js\";\n" else "") ++ "\n" ++
+  (if proj then "import type { ReadModelUpdater } from \"../read_models.js\";\n" else "") ++ "\n" ++
   s!"export interface {P}InputData \{\n  readonly {m.idKey}: string;\n" ++ String.join (fieldLines.map (· ++ "\n")) ++
   s!"  /** Identifies this command, so that sending it again applies it at most once. */\n  readonly {m.cmdIdKey}?: string;\n}\n\n" ++
   s!"export type {P}OutputData = handler.CommandOutputData;\n\n" ++
   s!"/** Input port: what the controller calls. */\nexport interface {P}InputPort \{\n  handle(input: {P}InputData): Promise<void>;\n}\n\n" ++
   s!"/** Output port: implemented by the presenter. */\nexport interface {P}OutputPort \{\n  complete(output: {P}OutputData): void;\n}\n\n" ++
   s!"export class {P}Interactor implements {P}InputPort \{\n  private readonly store: EventStore<handler.Event>;\n" ++
-  (if proj then "  private readonly projector: Projector;\n" else "") ++ s!"  private readonly output: {P}OutputPort;\n\n" ++
-  s!"  constructor(store: EventStore<handler.Event>, {if proj then "projector: Projector, " else ""}output: {P}OutputPort) \{\n    this.store = store;\n" ++
+  (if proj then "  private readonly projector: ReadModelUpdater;\n" else "") ++ s!"  private readonly output: {P}OutputPort;\n\n" ++
+  s!"  constructor(store: EventStore<handler.Event>, {if proj then "projector: ReadModelUpdater, " else ""}output: {P}OutputPort) \{\n    this.store = store;\n" ++
   (if proj then "    this.projector = projector;\n" else "") ++ "    this.output = output;\n  }\n\n" ++
   s!"  async handle(input: {P}InputData): Promise<void> \{\n    const command: handler.Command = {commandExpr m u};\n" ++
   s!"    this.output.complete(await handler.execute(this.store, {if proj then "this.projector, " else ""}input.{m.idKey}, command, input.{m.cmdIdKey}));\n  }\n}\n"
@@ -511,6 +612,19 @@ async function advance<M>(
   return false;
 }
 
+/** What the command side needs of the read models. */
+export interface ReadModelUpdater {
+  project(aggregateId: string, fromVersion: number, events: ReadonlyArray<Event>): Promise<boolean>;
+  catchUp(aggregateId: string): Promise<boolean>;
+}
+
+/** Leaves the read models to a dispatcher (ADR-0055): the command side does
+not update them, and reports them as not current. */
+export const deferred: ReadModelUpdater = {
+  project: async () => false,
+  catchUp: async () => false,
+};
+
 /** Keeps the read models up to date. The command side calls `project` after
 it appended events; a transport that delivers events later can call it too,
 with the version the stream had before the append and the events appended.
@@ -519,7 +633,7 @@ one that does not fit a read model's position is not applied to it (that
 read model catches up from the event store instead), so nothing is applied
 twice or out of order. `project` and `catchUp` return whether every read
 model is up to date. */
-export class Projector {
+export class Projector implements ReadModelUpdater {
   private readonly events: EventStore<Event>;
   private readonly stores: ReadModelStores;
 
@@ -688,12 +802,14 @@ def controller (m : Model) : String :=
 
 def inMemoryEventStore (m : Model) : String :=
   header m "Gateway: an event store in memory (tests, examples). Replace it with a database adapter." ++
-  "import type { AppendResult, EventStore, EventStream } from \"../../application/ports/event_store.js\";
+  "import type { AppendResult, Change, EventStore, EventStream } from \"../../application/ports/event_store.js\";
 
 export class InMemoryEventStore<E> implements EventStore<E> {
   private readonly streams = new Map<string, ReadonlyArray<E>>();
   /** Per aggregate: command id -> the events that command appended. */
   private readonly commands = new Map<string, Map<string, ReadonlyArray<E>>>();
+  /** The aggregate of every append, in order (its sequence number is its place, from 1). */
+  private readonly log: string[] = [];
 
   async load(aggregateId: string): Promise<EventStream<E>> {
     const events = this.streams.get(aggregateId) ?? [];
@@ -707,6 +823,7 @@ export class InMemoryEventStore<E> implements EventStore<E> {
     if (current.length !== expectedVersion) return { ok: false, actualVersion: current.length };
     const next = [...current, ...events];
     this.streams.set(aggregateId, next);
+    this.log.push(aggregateId);
     if (commandId !== undefined) {
       const ofAggregate = this.commands.get(aggregateId) ?? new Map<string, ReadonlyArray<E>>();
       ofAggregate.set(commandId, [...events]);
@@ -718,6 +835,11 @@ export class InMemoryEventStore<E> implements EventStore<E> {
   async findCommand(aggregateId: string, commandId: string): Promise<ReadonlyArray<E> | undefined> {
     return this.commands.get(aggregateId)?.get(commandId);
   }
+
+  async changesSince(sequence: number): Promise<ReadonlyArray<Change>> {
+    const from = Math.max(0, sequence);
+    return this.log.slice(from).map((aggregateId, i) => ({ sequence: from + i + 1, aggregateId }));
+  }
 }
 "
 
@@ -726,17 +848,21 @@ def main (m : Model) : String :=
   let hasQ := !m.readModels.isEmpty
   header m "Composition root: the only module that knows every layer." ++
   "import type * as handler from \"./application/command_handler.js\";\nimport type { EventStore } from \"./application/ports/event_store.js\";\n" ++
-  (if hasQ then "import { Projector, type ReadModelStores } from \"./application/read_models.js\";\n" else "") ++
+  (if hasQ then "import { Dispatcher } from \"./application/dispatcher.js\";\nimport type { CheckpointStore } from \"./application/ports/checkpoint_store.js\";\n" ++
+    "import { Projector, deferred, type ReadModelStores } from \"./application/read_models.js\";\n" else "") ++
   String.join (m.useCases.map fun u => s!"import \{ {capFirst u.name}Interactor } from \"./application/usecases/{snake u.name}.js\";\n") ++
   String.join (m.queries.map fun (_, x) => s!"import \{ {capFirst x.name}Interactor } from \"./application/queries/{snake x.name}.js\";\n") ++
   s!"import \{ {S}Controller } from \"./adapters/controllers/{m.stem}_controller.js\";\n" ++
   "import { InMemoryEventStore } from \"./adapters/gateways/in_memory_event_store.js\";\n" ++
-  (if hasQ then "import { InMemoryReadModelStore } from \"./adapters/gateways/in_memory_read_model_store.js\";\n\n" ++
+  (if hasQ then "import { InMemoryCheckpointStore } from \"./adapters/gateways/in_memory_checkpoint_store.js\";\nimport { InMemoryReadModelStore } from \"./adapters/gateways/in_memory_read_model_store.js\";\n\n" ++
     "/** A fresh in-memory store for every read model. */\nexport function inMemoryReadModels(): ReadModelStores {\n  return {\n" ++
     String.join (m.readModels.map fun r => s!"    {r.name}: new InMemoryReadModelStore(),\n") ++ "  };\n}\n\n" ++
-    "/** Wires the use cases and queries to the stores (in memory by default; pass database adapters in production). */\n" ++
-    s!"export function createController(\n  store: EventStore<handler.Event> = new InMemoryEventStore<handler.Event>(),\n  readModels: ReadModelStores = inMemoryReadModels(),\n): {S}Controller \{\n" ++
-    "  const projector = new Projector(store, readModels);\n"
+    "/** A dispatcher for these stores: it brings the read models up to date from\nthe event store, apart from the commands (ADR-0055). Call `runOnce` as often\nas you like. */\n" ++
+    "export function createDispatcher(\n  store: EventStore<handler.Event>,\n  readModels: ReadModelStores,\n  checkpoints: CheckpointStore = new InMemoryCheckpointStore(),\n): Dispatcher<handler.Event> {\n" ++
+    "  return new Dispatcher(store, new Projector(store, readModels), checkpoints);\n}\n\n" ++
+    "/** Wires the use cases and queries to the stores (in memory by default; pass\ndatabase adapters in production). With `projection` \"deferred\" a command does\nnot update the read models itself: a dispatcher on the same stores does. */\n" ++
+    s!"export function createController(\n  store: EventStore<handler.Event> = new InMemoryEventStore<handler.Event>(),\n  readModels: ReadModelStores = inMemoryReadModels(),\n  projection: \"sync\" | \"deferred\" = \"sync\",\n): {S}Controller \{\n" ++
+    "  const projector = projection === \"sync\" ? new Projector(store, readModels) : deferred;\n"
    else "\n/** Wires the use cases to `store` (in memory by default; pass a database adapter in production). */\n" ++
     s!"export function createController(store: EventStore<handler.Event> = new InMemoryEventStore<handler.Event>()): {S}Controller \{\n") ++
   s!"  return new {S}Controller(\{\n" ++
@@ -764,7 +890,10 @@ def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (
     ⟨"application/ports/read_model_store.ts", readModelStore m⟩,
     ⟨"application/read_models.ts", readModels m info nm⟩] ++
     (m.queries.map fun (r, x) => ⟨s!"application/queries/{snake x.name}.ts", query m info nm r x⟩) ++ [
-    ⟨"adapters/gateways/in_memory_read_model_store.ts", inMemoryReadModelStore m⟩]
+    ⟨"adapters/gateways/in_memory_read_model_store.ts", inMemoryReadModelStore m⟩,
+    ⟨"application/ports/checkpoint_store.ts", checkpointStore m⟩,
+    ⟨"application/dispatcher.ts", dispatcher m⟩,
+    ⟨"adapters/gateways/in_memory_checkpoint_store.ts", inMemoryCheckpointStore m⟩]
   return [
     ⟨s!"domain/{m.stem}.ts", domainSrc⟩,
     ⟨"application/ports/event_store.ts", eventStore m⟩,
@@ -863,6 +992,14 @@ class VersionConflict:
 
 
 @dataclass(frozen=True)
+class Change:
+    \"\"\"One append, in the order of all appends of the store (ADR-0055).\"\"\"
+
+    sequence: int
+    aggregate_id: str
+
+
+@dataclass(frozen=True)
 class Duplicate:
     \"\"\"The command id is already recorded for the aggregate: nothing was
     appended; `events` are what that command appended then.\"\"\"
@@ -890,8 +1027,101 @@ class EventStore(Protocol[E]):
         For requests that carry a command id the adapter must also offer
         `find_command(aggregate_id, command_id)`, returning what that command
         appended or None (a use case given a command id refuses to run on a
-        store without it). A store used without command ids may omit both.\"\"\"
+        store without it). A store used without command ids may omit both.
+
+        For a dispatcher the adapter must offer `changes_since(sequence)`: the
+        appends after `sequence` (0: all of them) as `Change`s, in order, with
+        increasing sequence numbers.\"\"\"
         ...
+"
+
+def checkpointStore (m : Model) : String :=
+  header m "Port: where a dispatcher remembers how far it got (ADR-0055). Implemented in the adapters layer." ++ future ++
+  "from typing import Protocol
+
+
+class CheckpointStore(Protocol):
+    def load(self, name: str) -> int:
+        \"\"\"The sequence number up to which the dispatcher `name` has processed the
+        changes of the event store (0: nothing yet).\"\"\"
+        ...
+
+    def save(self, name: str, sequence: int) -> None: ...
+"
+
+def dispatcher (m : Model) : String :=
+  header m "Dispatcher: brings the read models up to date from the event store, apart from the commands (ADR-0055)." ++ future ++
+  "from dataclasses import dataclass
+from typing import Any, Set
+
+from .ports.checkpoint_store import CheckpointStore
+from .read_models import ReadModelUpdater
+
+
+@dataclass(frozen=True)
+class DispatchResult:
+    #: Appends listed since the checkpoint.
+    changes: int
+    #: The checkpoint after this round.
+    checkpoint: int
+    #: False: an aggregate could not be brought up to date; the checkpoint stays
+    #: before its change, and the next round tries again.
+    current: bool
+
+
+class Dispatcher:
+    \"\"\"One round reads the appends after the checkpoint and catches up the read
+    models of every aggregate they name. It may run at any time, any number of
+    times, beside the commands and beside other dispatchers: catching up is
+    idempotent and a read model never goes back. The checkpoint moves only past
+    changes whose aggregate was caught up; after a crash a round repeats work, it
+    does not skip any. Scheduling the rounds is left to the caller.\"\"\"
+
+    def __init__(self, events: Any, read_models: ReadModelUpdater, checkpoints: CheckpointStore, name: str = \"read-models\") -> None:
+        self._events = events
+        self._read_models = read_models
+        self._checkpoints = checkpoints
+        self._name = name
+
+    def run_once(self) -> DispatchResult:
+        changes_since = getattr(self._events, \"changes_since\", None)
+        if changes_since is None:
+            raise RuntimeError(\"the event store does not list its changes (changes_since is missing)\")
+        start = self._checkpoints.load(self._name)
+        changes = list(changes_since(start))
+        done: Set[str] = set()
+        checkpoint = start
+        current = True
+        for change in changes:
+            if change.aggregate_id not in done:
+                try:
+                    ok = self._read_models.catch_up(change.aggregate_id)
+                except Exception:
+                    ok = False
+                if not ok:
+                    current = False
+                    break
+                done.add(change.aggregate_id)
+            checkpoint = change.sequence
+        if checkpoint != start:
+            self._checkpoints.save(self._name, checkpoint)
+        return DispatchResult(len(changes), checkpoint, current)
+"
+
+def inMemoryCheckpointStore (m : Model) : String :=
+  header m "Gateway: a checkpoint store in memory (tests, examples). Replace it with a database adapter." ++ future ++
+  "from typing import Dict
+
+
+class InMemoryCheckpointStore:
+    def __init__(self) -> None:
+        self._checkpoints: Dict[str, int] = {}
+
+    def load(self, name: str) -> int:
+        return self._checkpoints.get(name, 0)
+
+    def save(self, name: str, sequence: int) -> None:
+        self._checkpoints[name] = sequence
 "
 
 def commandHandler (m : Model) (f : PythonIR.Facade) (decide replay : String) : Except String String := do
@@ -899,7 +1129,7 @@ def commandHandler (m : Model) (f : PythonIR.Facade) (decide replay : String) : 
   return header m "The application rule shared by every command use case." ++ future ++
     "from dataclasses import dataclass\nfrom typing import Optional, Sequence, Union\n\n" ++
     s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import Duplicate, EventStore, VersionConflict\n" ++
-    (if proj then "from .read_models import Projector\n" else "") ++ "\n" ++
+    (if proj then "from .read_models import ReadModelUpdater\n" else "") ++ "\n" ++
     s!"State = {← ty f m.state}\nCommand = {← ty f m.command}\nEvent = {← ty f m.event}\nDomainError = {← ty f m.error}\n" ++ "
 
 @dataclass(frozen=True)
@@ -936,7 +1166,7 @@ class AlreadyApplied:
 CommandOutputData = Union[Accepted, Rejected, Conflict, AlreadyApplied]
 
 " ++ (if proj then "
-def _duplicate(projector: Projector, aggregate_id: str, events: Sequence[Event]) -> CommandOutputData:
+def _duplicate(projector: ReadModelUpdater, aggregate_id: str, events: Sequence[Event]) -> CommandOutputData:
     \"\"\"A re-sent command changes nothing; it is a good moment to bring the read
     models up to date (the first attempt may have stopped before doing so).\"\"\"
     try:
@@ -947,7 +1177,7 @@ def _duplicate(projector: Projector, aggregate_id: str, events: Sequence[Event])
 
 
 def execute(
-    store: EventStore[Event], projector: Projector, aggregate_id: str, command: Command, command_id: Optional[str] = None
+    store: EventStore[Event], projector: ReadModelUpdater, aggregate_id: str, command: Command, command_id: Optional[str] = None
 ) -> CommandOutputData:
     \"\"\"Load the history, replay it, let the domain decide, append the new events,
     update the read models. With a `command_id`, a command that was already
@@ -1016,13 +1246,13 @@ def useCase (m : Model) (f : PythonIR.Facade) (u : UseCase) : Except String Stri
   return header m s!"Use case {u.name}: input data, ports and interactor." ++ future ++
     "from dataclasses import dataclass\nfrom typing import Optional, Protocol" ++ (if seq then ", Sequence" else "") ++ "\n\n" ++
     s!"from ...domain import {m.stem} as domain\nfrom .. import command_handler as handler\nfrom ..ports.event_store import EventStore\n" ++
-    (if proj then "from ..read_models import Projector\n" else "") ++ "\n\n" ++
+    (if proj then "from ..read_models import ReadModelUpdater\n" else "") ++ "\n\n" ++
     s!"@dataclass(frozen=True)\nclass {P}InputData:\n    {idAttr m}: str\n" ++ String.join fieldLines ++
     s!"    #: Identifies this command, so that sending it again applies it at most once.\n    {snake m.cmdIdKey}: Optional[str] = None\n\n\n" ++
     s!"{P}OutputData = handler.CommandOutputData\n\n\n" ++
     s!"class {P}InputPort(Protocol):\n    \"\"\"Input port: what the controller calls.\"\"\"\n\n    def handle(self, input_data: {P}InputData) -> None: ...\n\n\n" ++
     s!"class {P}OutputPort(Protocol):\n    \"\"\"Output port: implemented by the presenter.\"\"\"\n\n    def complete(self, output_data: {P}OutputData) -> None: ...\n\n\n" ++
-    s!"class {P}Interactor:\n    def __init__(self, store: EventStore[handler.Event], {if proj then "projector: Projector, " else ""}output: {P}OutputPort) -> None:\n" ++
+    s!"class {P}Interactor:\n    def __init__(self, store: EventStore[handler.Event], {if proj then "projector: ReadModelUpdater, " else ""}output: {P}OutputPort) -> None:\n" ++
     "        self._store = store\n" ++ (if proj then "        self._projector = projector\n" else "") ++ "        self._output = output\n\n" ++
     s!"    def handle(self, input_data: {P}InputData) -> None:\n        command: handler.Command = {← commandExpr m f u}\n" ++
     s!"        self._output.complete(handler.execute(self._store, {if proj then "self._projector, " else ""}input_data.{idAttr m}, command, input_data.{snake m.cmdIdKey}))\n"
@@ -1088,7 +1318,7 @@ class InMemoryReadModelStore(Generic[M]):
 def readModels (m : Model) (f : PythonIR.Facade) (nm : String → String) : Except String String := do
   let aliases ← m.readModels.mapM fun r => do return s!"{capFirst r.name}Model = {← ty f r.ty}\n"
   return header m "Read models: their types, their stores, and the projector that applies events to them." ++ future ++
-    "from dataclasses import dataclass\nfrom typing import Callable, Sequence, TypeVar\n\n" ++
+    "from dataclasses import dataclass\nfrom typing import Callable, Protocol, Sequence, TypeVar\n\n" ++
     s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import EventStore\nfrom .ports.read_model_store import ReadModelSnapshot, ReadModelStore\n\n" ++
     s!"Event = {← ty f m.event}\n" ++ String.join aliases ++ "\nM = TypeVar(\"M\")\n\n\n" ++
     "@dataclass(frozen=True)\nclass ReadModelStores:\n    \"\"\"One store per read model.\"\"\"\n\n" ++
@@ -1124,6 +1354,25 @@ def _advance(
         if store.save(aggregate_id, snapshot.position, ReadModelSnapshot(model, snapshot.position + len(pending))):
             return True
     return False
+
+
+class ReadModelUpdater(Protocol):
+    \"\"\"What the command side needs of the read models.\"\"\"
+
+    def project(self, aggregate_id: str, from_version: int, events: Sequence[Event]) -> bool: ...
+
+    def catch_up(self, aggregate_id: str) -> bool: ...
+
+
+class Deferred:
+    \"\"\"Leaves the read models to a dispatcher (ADR-0055): the command side does
+    not update them, and reports them as not current.\"\"\"
+
+    def project(self, aggregate_id: str, from_version: int, events: Sequence[Event]) -> bool:
+        return False
+
+    def catch_up(self, aggregate_id: str) -> bool:
+        return False
 
 
 class Projector:
@@ -1310,9 +1559,9 @@ def controller (m : Model) : String :=
 
 def inMemoryEventStore (m : Model) : String :=
   header m "Gateway: an event store in memory (tests, examples). Replace it with a database adapter." ++ future ++
-  "from typing import Dict, Generic, Optional, Sequence, Tuple, TypeVar
+  "from typing import Dict, Generic, List, Optional, Sequence, Tuple, TypeVar
 
-from ...application.ports.event_store import Appended, AppendResult, Duplicate, EventStream, VersionConflict
+from ...application.ports.event_store import Appended, AppendResult, Change, Duplicate, EventStream, VersionConflict
 
 E = TypeVar(\"E\")
 
@@ -1322,6 +1571,8 @@ class InMemoryEventStore(Generic[E]):
         self._streams: Dict[str, Tuple[E, ...]] = {}
         #: (aggregate id, command id) -> the events that command appended
         self._commands: Dict[Tuple[str, str], Tuple[E, ...]] = {}
+        #: the aggregate of every append, in order (its sequence number is its place, from 1)
+        self._log: List[str] = []
 
     def load(self, aggregate_id: str) -> EventStream[E]:
         events = self._streams.get(aggregate_id, ())
@@ -1337,12 +1588,17 @@ class InMemoryEventStore(Generic[E]):
             return VersionConflict(len(current))
         updated = current + tuple(events)
         self._streams[aggregate_id] = updated
+        self._log.append(aggregate_id)
         if command_id is not None:
             self._commands[(aggregate_id, command_id)] = tuple(events)
         return Appended(len(updated))
 
     def find_command(self, aggregate_id: str, command_id: str) -> Optional[Tuple[E, ...]]:
         return self._commands.get((aggregate_id, command_id))
+
+    def changes_since(self, sequence: int) -> List[Change]:
+        start = max(0, sequence)
+        return [Change(start + i + 1, aggregate_id) for i, aggregate_id in enumerate(self._log[start:])]
 "
 
 def main (m : Model) : String :=
@@ -1350,17 +1606,24 @@ def main (m : Model) : String :=
   let hasQ := !m.readModels.isEmpty
   header m "Composition root: the only module that knows every layer." ++ future ++ "from typing import Optional\n\n" ++
   s!"from .adapters.controllers.{m.stem}_controller import {S}Controller, UseCases\nfrom .adapters.gateways.in_memory_event_store import InMemoryEventStore\n" ++
-  (if hasQ then "from .adapters.gateways.in_memory_read_model_store import InMemoryReadModelStore\n" else "") ++
-  "from .application import command_handler as handler\nfrom .application.ports.event_store import EventStore\n" ++
+  (if hasQ then "from .adapters.gateways.in_memory_checkpoint_store import InMemoryCheckpointStore\nfrom .adapters.gateways.in_memory_read_model_store import InMemoryReadModelStore\n" else "") ++
+  "from .application import command_handler as handler\n" ++
+  (if hasQ then "from .application.dispatcher import Dispatcher\nfrom .application.ports.checkpoint_store import CheckpointStore\n" else "") ++
+  "from .application.ports.event_store import EventStore\n" ++
   String.join (m.queries.map fun (_, x) => s!"from .application.queries.{ident x.name} import {capFirst x.name}Interactor\n") ++
-  (if hasQ then "from .application.read_models import Projector, ReadModelStores\n" else "") ++
+  (if hasQ then "from .application.read_models import Deferred, Projector, ReadModelStores, ReadModelUpdater\n" else "") ++
   String.join (m.useCases.map fun u => s!"from .application.usecases.{ident u.name} import {capFirst u.name}Interactor\n") ++ "\n\n" ++
   (if hasQ then "def in_memory_read_models() -> ReadModelStores:\n    \"\"\"A fresh in-memory store for every read model.\"\"\"\n    return ReadModelStores(\n" ++
     String.join (m.readModels.map fun r => s!"        {snake r.name}=InMemoryReadModelStore(),\n") ++ "    )\n\n\n" ++
-    s!"def create_controller(\n    store: Optional[EventStore[handler.Event]] = None, read_models: Optional[ReadModelStores] = None\n) -> {S}Controller:\n" ++
-    "    \"\"\"Wires the use cases and queries to the stores (in memory by default; pass database adapters in production).\"\"\"\n" ++
+    "def create_dispatcher(\n    store: EventStore[handler.Event], read_models: ReadModelStores, checkpoints: Optional[CheckpointStore] = None\n) -> Dispatcher:\n" ++
+    "    \"\"\"A dispatcher for these stores: it brings the read models up to date from\n    the event store, apart from the commands (ADR-0055). Call `run_once` as often\n    as you like.\"\"\"\n" ++
+    "    return Dispatcher(store, Projector(store, read_models), InMemoryCheckpointStore() if checkpoints is None else checkpoints)\n\n\n" ++
+    s!"def create_controller(\n    store: Optional[EventStore[handler.Event]] = None,\n    read_models: Optional[ReadModelStores] = None,\n    projection: str = \"sync\",\n) -> {S}Controller:\n" ++
+    "    \"\"\"Wires the use cases and queries to the stores (in memory by default; pass\n    database adapters in production). With `projection` \"deferred\" a command does\n    not update the read models itself: a dispatcher on the same stores does.\"\"\"\n" ++
+    "    if projection not in (\"sync\", \"deferred\"):\n        raise ValueError(\"projection must be 'sync' or 'deferred'\")\n" ++
     "    events: EventStore[handler.Event] = InMemoryEventStore() if store is None else store\n" ++
-    "    models = in_memory_read_models() if read_models is None else read_models\n    projector = Projector(events, models)\n"
+    "    models = in_memory_read_models() if read_models is None else read_models\n" ++
+    "    projector: ReadModelUpdater = Projector(events, models) if projection == \"sync\" else Deferred()\n"
    else s!"def create_controller(store: Optional[EventStore[handler.Event]] = None) -> {S}Controller:\n" ++
     "    \"\"\"Wires the use cases to `store` (in memory by default; pass a database adapter in production).\"\"\"\n" ++
     "    events: EventStore[handler.Event] = InMemoryEventStore() if store is None else store\n") ++
@@ -1397,7 +1660,10 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
     pure ([⟨"application/ports/read_model_store.py", readModelStore m⟩,
       ⟨"application/read_models.py", ← readModels m f nm⟩,
       ⟨"application/queries/__init__.py", pkgInit m "One module per query."⟩] ++ qfiles ++
-      [⟨"adapters/gateways/in_memory_read_model_store.py", inMemoryReadModelStore m⟩])
+      [⟨"adapters/gateways/in_memory_read_model_store.py", inMemoryReadModelStore m⟩,
+       ⟨"application/ports/checkpoint_store.py", checkpointStore m⟩,
+       ⟨"application/dispatcher.py", dispatcher m⟩,
+       ⟨"adapters/gateways/in_memory_checkpoint_store.py", inMemoryCheckpointStore m⟩])
   let ucs ← m.useCases.mapM fun u => do return (⟨s!"application/usecases/{ident u.name}.py", ← useCase m f u⟩ : File)
   return [
     ⟨"__init__.py", pkgInit m "Package root: domain (pure logic), application (use cases), adapters, main (composition root)."⟩,
