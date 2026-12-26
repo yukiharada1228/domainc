@@ -276,6 +276,13 @@ theorem runtime_billing_recovers {s : Runtime.Sys Pid Event Billing}
   exact ⟨s₁, s₂, s₃, h₁, h₂, h₃, hs, by rw [hm]; exact (billing_matches_state s.stream).1,
     by rw [hm]; exact (billing_matches_state s.stream).2⟩
 
+/-- However the read model store is damaged (ADR-0054), the stored events
+still satisfy the money invariant: the write side does not depend on it. -/
+theorem runtime_money_safe_despite_read_model_damage {s : Runtime.Sys Pid Event Billing}
+    (r : Runtime.CReachable decider billingProjection s) : Inv (replay s.stream) := by
+  rw [replay_eq]
+  exact Runtime.creachable_safe Inv (by simp [Inv, decider, initial]) step_preserves r
+
 end Runtime
 
 /-! ## Abstraction for the abstract state graph (#85) -/

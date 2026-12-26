@@ -700,6 +700,159 @@ theorem blind_delivery_counts_twice :
     [()].foldl count.apply ([()].foldl count.apply count.initial) ≠ count.run [()] := by
   decide
 
+/-! ## When a write is not all-or-nothing (ADR-0054)
+
+The model takes the conditional append and the conditional save as single
+actions. This section says what that assumption is worth.
+
+* The append: if only some of the events of one append are written, the
+  stream need not be a valid history and business invariants proved for the
+  decider can fail (`torn_append_breaks_invariants`). The event store must
+  write the events of one append all or nothing; nothing in the procedure
+  repairs a torn append.
+* The read model: if the stored read model is damaged in any way (model and
+  position written separately and torn, a bad migration, a bug in an
+  adapter), the write side is untouched (`creachable_safe`), but catching up
+  does not repair it, because the position is trusted
+  (`corrupt_position_defeats_catch_up`). Discarding the read model and every
+  snapshot taken from it, and catching up again, does (`scrub_recovers`).
+  A read model store whose save can be torn is therefore usable, if a torn
+  save is detected and answered by a rebuild. -/
+
+/-- The part of the invariant that does not mention the read model. -/
+structure StreamInv (D : DataDecider S C E Ev) (s : Sys Pid Ev R) : Prop where
+  valid : D.Valid s.stream
+  known : ∀ i, (s.procs i).known <+: s.stream
+  knownValid : ∀ i, D.Valid (s.procs i).known
+
+/-- The stored read model is replaced by anything at all. -/
+inductive Corrupt : Sys Pid Ev R → Sys Pid Ev R → Prop
+  | readModel (s : Sys Pid Ev R) (x : R × Nat) : Corrupt s { s with rm := x }
+
+/-- A step of the system whose read model store can be damaged. -/
+def CStep [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R) (s t : Sys Pid Ev R) : Prop :=
+  FStep D P s t ∨ Corrupt s t
+
+inductive CReachable [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R) : Sys Pid Ev R → Prop
+  | init : CReachable D P (init P)
+  | step {s t : Sys Pid Ev R} : CReachable D P s → CStep D P s t → CReachable D P t
+
+/-- Discard the stored read model and every snapshot a process holds. -/
+def scrub (P : Projection Ev R) (s : Sys Pid Ev R) : Sys Pid Ev R :=
+  { s with rm := (P.initial, 0), procs := fun i => { known := (s.procs i).known, snap := (P.initial, 0) } }
+
+section
+variable [DecidableEq Pid] {D : DataDecider S C E Ev} {P : Projection Ev R}
+
+theorem Step.streamInv {s t : Sys Pid Ev R} (h : StreamInv D s) (st : Step D P s t) : StreamInv D t := by
+  cases st with
+  | readStream i =>
+    refine ⟨h.valid, fun j => ?_, fun j => ?_⟩
+    · by_cases hj : j = i <;> simp [upd, hj, h.known]
+    · by_cases hj : j = i
+      · simpa [upd, hj] using h.valid
+      · simpa [upd, hj] using h.knownValid j
+  | append i c evs hdec hl =>
+    have heq : (s.procs i).known = s.stream := by
+      have := List.prefix_iff_eq_take.1 (h.known i)
+      rw [this, hl, List.take_length]
+    have hval : D.Valid (s.stream ++ evs) := .snoc c evs h.valid (heq ▸ hdec)
+    refine ⟨hval, fun j => ?_, fun j => ?_⟩
+    · by_cases hj : j = i
+      · simp [upd, hj]
+      · simp only [upd, hj, if_false]
+        exact (h.known j).trans (List.prefix_append _ _)
+    · by_cases hj : j = i
+      · simpa [upd, hj] using hval
+      · simpa [upd, hj] using h.knownValid j
+  | conflict i _ => exact h
+  | readSnap i =>
+    refine ⟨h.valid, fun j => ?_, fun j => ?_⟩
+    · by_cases hj : j = i <;> simp [upd, hj, h.known]
+    · by_cases hj : j = i <;> simp [upd, hj, h.knownValid]
+  | save i _ => exact ⟨h.valid, h.known, h.knownValid⟩
+  | saveRefused i _ => exact h
+  | recall i n hv =>
+    refine ⟨h.valid, fun j => ?_, fun j => ?_⟩
+    · by_cases hj : j = i
+      · simpa [upd, hj] using List.take_prefix n s.stream
+      · simpa [upd, hj] using h.known j
+    · by_cases hj : j = i
+      · simpa [upd, hj] using hv
+      · simpa [upd, hj] using h.knownValid j
+
+theorem CStep.streamInv {s t : Sys Pid Ev R} (h : StreamInv D s) (st : CStep D P s t) : StreamInv D t := by
+  rcases st with (st | f) | c
+  · exact st.streamInv h
+  · cases f with
+    | crash i =>
+      refine ⟨h.valid, fun j => ?_, fun j => ?_⟩
+      · by_cases hj : j = i
+        · simp [upd, hj, fresh]
+        · simpa [upd, hj] using h.known j
+      · by_cases hj : j = i
+        · simpa [upd, hj, fresh] using (Valid.nil : D.Valid [])
+        · simpa [upd, hj] using h.knownValid j
+    | loseReadModel => exact ⟨h.valid, h.known, h.knownValid⟩
+  · cases c with
+    | readModel x => exact ⟨h.valid, h.known, h.knownValid⟩
+
+theorem creachable_streamInv {s : Sys Pid Ev R} (r : CReachable D P s) : StreamInv D s := by
+  induction r with
+  | init => exact ⟨.nil, fun _ => List.prefix_refl _, fun _ => .nil⟩
+  | step _ st ih => exact CStep.streamInv ih st
+
+/-- However the read model store is damaged, the write side is not: the
+stored events satisfy every invariant that `step` preserves. -/
+theorem creachable_safe (InvS : S → Prop) (h0 : InvS D.initial)
+    (pres : ∀ s c t, InvS s → D.step s c = .ok t → InvS t)
+    {s : Sys Pid Ev R} (r : CReachable D P s) : InvS (D.replay s.stream) :=
+  D.replay_safe InvS h0 pres (creachable_streamInv r).valid
+
+/-- With the read model and all snapshots discarded, the invariant holds again. -/
+theorem scrub_inv {s : Sys Pid Ev R} (h : StreamInv D s) : Inv D P (scrub P s) :=
+  { valid := h.valid, known := h.known, knownValid := h.knownValid,
+    rm := consistent_initial s.stream, snap := fun _ => consistent_initial s.stream }
+
+/-- Rebuild: after any damage to the read model store, discarding the read
+model and the snapshots and catching up once gives the projection of the
+whole stream. The stream is untouched throughout. -/
+theorem scrub_recovers {s : Sys Pid Ev R} (r : CReachable D P s) (i : Pid) :
+    ∃ s₁ s₂ s₃, Step D P (scrub P s) s₁ ∧ Step D P s₁ s₂ ∧ Step D P s₂ s₃ ∧
+      s₃.stream = s.stream ∧ s₃.rm.2 = s.stream.length ∧ s₃.rm.1 = P.run s.stream :=
+  catch_up (scrub_inv (creachable_streamInv r)) i
+
+end
+
+/-- A decider whose every command appends two events. -/
+def pairs : DataDecider Nat Unit Unit Unit :=
+  { initial := 0, decide := fun _ _ => .ok [(), ()], evolve := fun n _ => n + 1 }
+
+theorem pairs_valid_even {h : List Unit} (hv : pairs.Valid h) : h.length % 2 = 0 := by
+  induction hv with
+  | nil => rfl
+  | snoc c evs _ hdec ih =>
+    simp only [pairs] at hdec
+    injection hdec with he
+    subst he
+    simp only [List.length_append, List.length_cons, List.length_nil]
+    omega
+
+/-- A torn append: the command decided two events and only the first was
+written. The stream is then no valid history, and an invariant that `step`
+preserves (the state is even), which every execution with atomic appends
+keeps (`reachable_safe`), fails. -/
+theorem torn_append_breaks_invariants :
+    ¬ pairs.Valid ([] ++ ([(), ()] : List Unit).take 1) ∧
+    (∀ s c t, s % 2 = 0 → pairs.step s c = .ok t → t % 2 = 0) ∧
+    ¬ (pairs.replay ([] ++ ([(), ()] : List Unit).take 1) % 2 = 0) := by
+  refine ⟨fun hv => ?_, fun s c t hs h => ?_, by decide⟩
+  · have := pairs_valid_even hv
+    simp at this
+  · simp only [DataDecider.step, pairs, Except.map, DataDecider.evolveAll, List.foldl_cons, List.foldl_nil] at h
+    injection h with h
+    omega
+
 /-! ## The model as a function (ADR-0050, ADR-0051)
 
 `exec` performs one action of a numbered process, or a fault. It is the model in
@@ -1089,5 +1242,15 @@ theorem resent_command_with_id_applies_once :
   ⟨iexecAll counter noModel ⟨init noModel, []⟩
       [.other (.readStream 0), .command 0 (some 7) (), .other (.crash 0), .other (.readStream 0), .command 0 (some 7) ()],
    iexecAll_reachable counter noModel .init _, rfl, rfl⟩
+
+/-- A damaged read model whose position claims the end of the stream is not
+repaired by catching up: nothing seems to be pending. (Stored: model 5 at
+position 1; the projection of the one event is 1.) -/
+theorem corrupt_position_defeats_catch_up :
+    let count : Projection Unit Nat := { initial := 0, apply := fun n _ => n + 1 }
+    let s : Sys Nat Unit Nat := { stream := [()], rm := (5, 1), procs := fun _ => fresh count }
+    (execAll counter count s [.readSnap 0, .readStream 0, .save 0]).rm = (5, 1) ∧ count.run [()] ≠ 5 := by
+  intro count s
+  exact ⟨rfl, by decide⟩
 
 end DomainC.Runtime
