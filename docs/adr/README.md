@@ -46,3 +46,4 @@
 | [0042](0042-decide-ok-tactic.md) | step の証明の定型を展開するタクティク decide_ok | Accepted |
 | [0043](0043-translation-validation-cache.md) | verified 生成の翻訳検証の結果のキャッシュ | Accepted |
 | [0044](0044-ci-runner-not-acquired.md) | CI で runner 未割当による打ち切りをテストの失敗と区別する | Accepted |
+| [0045](0045-faster-translation-validation.md) | キャッシュなしの翻訳検証を速くする | Accepted |
