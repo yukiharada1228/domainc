@@ -441,6 +441,51 @@ def check_proofCache : IO Bool := do
   IO.FS.removeDirAll dir
   return ok
 
+/-- #230: writing the long types of the `ir_i` bodies as `abbrev`s changes
+no statement. For Bank and the helper fixture (decide and evolve calling helpers, as in reservation), both sources (types
+abbreviated, and every type written out) are elaborated: every `ir_i`,
+`tv_*`, `e2e_*` and `tvc_*` has the same type, syntactically, and every
+`ir_i` the same value once the `irty_k` are unfolded. -/
+def check_typeAbbrev : IO Bool := do
+  let mut ok := true
+  for (mod, ns) in [(`Bank, [``Domain.Bank.decide, ``Domain.Bank.evolve, ``Domain.Bank.replay, ``Domain.Bank.totalDeposited]),
+      (`Tests.Fixtures.Helpers, [``HelperFix.initial, ``HelperFix.decide, ``HelperFix.evolve, ``HelperFix.replay])] do
+    let env ← Verification.loadEnv #[mod, `DomainC]
+    let (res, _, _) ← (Frontend.lowerDeclsWithSigs ns).toIO ctx { env }
+    let .ok (defs, sigs) := res | IO.eprintln s!"{mod}: lowering failed"; return false
+    let elabSrc (abbreviate : Bool) : IO Environment := do
+      let (pre, thms) := Verified.validationParts mod defs sigs abbreviate
+      let src := pre ++ "\n".intercalate (thms.map fun (_, a, b) => a ++ b)
+      let (r, _) ← Verification.elabChunks [("all", src)] "<typeAbbrev>" `DomainC.IRValidation
+      let errs ← (r.messages.filter (·.severity == .error)).mapM (·.toString)
+      unless errs.isEmpty do throw (IO.userError s!"{mod} (abbreviate {abbreviate}): {errs.take 2}")
+      return r.env
+    let eA ← elabSrc true
+    let eF ← elabSrc false
+    let (preA, _) := Verified.validationParts mod defs sigs true
+    let nAbbrev := (preA.splitOn "abbrev irty_").length - 1
+    -- unfold the abbreviations (their values write the types out)
+    let unfold (e : Expr) : Expr := e.replace fun x => match x with
+      | .const n _ => if n.toString.startsWith "irty_" then (eA.find? n).bind (·.value?) else none
+      | _ => none
+    let names := (List.range defs.length).flatMap fun i =>
+      [s!"ir_{i}", s!"tv_{i}", s!"e2e_{i}", s!"tvc_{i}"] ++ (List.range 16).map (s!"tv_{i}_{·}")
+    let mut compared := 0
+    let mut bad : List String := []
+    for n in names do
+      match eA.find? (Name.mkSimple n), eF.find? (Name.mkSimple n) with
+      | some a, some f =>
+        compared := compared + 1
+        unless a.type == f.type do bad := bad ++ [s!"{n} (type)"]
+        if n.startsWith "ir_" then
+          unless (a.value?.map unfold) == f.value? do bad := bad ++ [s!"{n} (value)"]
+      | none, none => pure ()
+      | _, _ => bad := bad ++ [s!"{n} (only one side)"]
+    let good := bad.isEmpty && nAbbrev > 0 && compared ≥ 4 * defs.length
+    IO.println s!"{if good then "PASS" else "FAIL"} {mod}: {nAbbrev} type abbreviations, {compared} declarations compared, same statements {bad.take 3}"
+    ok := ok && good
+  return ok
+
 /-- Every check: genuine lowering validates and every mutation is rejected.
 #130: `scripts/check.sh` runs each in its own process (memory is not
 reclaimed between environments within one process). -/
@@ -459,7 +504,8 @@ def checks : List (String × IO Bool) := [
   ("enumArgUpdate", check_enumArgUpdate),
   ("recordEnumArg", check_recordEnumArg),
   ("decideOk", check_decideOk),
-  ("proofCache", check_proofCache)
+  ("proofCache", check_proofCache),
+  ("typeAbbrev", check_typeAbbrev)
 ]
 
 def main (args : List String) : IO UInt32 := do

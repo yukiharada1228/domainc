@@ -47,42 +47,83 @@ def varSrc {Γ : Ctx} {τ : Ty} : Var Γ τ → String
 def binSrc {a b c : Ty} (o : BinOp a b c) : String := "." ++ (reprStr o).drop ("DomainC.IR.BinOp.".length)
 def unSrc {a b : Ty} (o : UnOp a b) : String := "." ++ (reprStr o).drop ("DomainC.IR.UnOp.".length)
 
-/-- Typed IR expression as Lean source (elaborated against its type). -/
-partial def exprSrc (calls : List (String × Nat)) {Γ : Ctx} {τ : Ty} : Expr Γ τ → String
+/-- Typed IR expression as Lean source (elaborated against its type). The
+types inside the expression are written by `tyS` (#230: a long type is
+written as the name of an `abbrev` declared once, see `bodyTypeAbbrevs`). -/
+partial def exprSrcWith (tyS : Ty → String) (calls : List (String × Nat)) {Γ : Ctx} {τ : Ty} : Expr Γ τ → String
   | .var x => s!"(.var {varSrc x})"
   | .litBool b => s!"(.litBool {b})"
   | .litNat n => s!"(.litNat {n})"
   | .litInt i => s!"(.litInt ({i}))"
   | .unit => ".unit"
   | .enumLit i => s!"(.enumLit ⟨{i.val}, by decide⟩)"
-  | .enumEq a b => s!"(.enumEq {exprSrc calls a} {exprSrc calls b})"
-  | .let_ e b => s!"(.let_ {exprSrc calls e} {exprSrc calls b})"
-  | .ite c t f => s!"(.ite {exprSrc calls c} {exprSrc calls t} {exprSrc calls f})"
-  | .bin o a b => s!"(.bin {binSrc o} {exprSrc calls a} {exprSrc calls b})"
-  | .un o a => s!"(.un {unSrc o} {exprSrc calls a})"
-  | .pair a b => s!"(.pair {exprSrc calls a} {exprSrc calls b})"
-  | .fst p => s!"(.fst {exprSrc calls p})"
-  | .snd p => s!"(.snd {exprSrc calls p})"
-  | .inl b x => s!"(.inl {tySrc b} {exprSrc calls x})"
-  | .inr a x => s!"(.inr {tySrc a} {exprSrc calls x})"
-  | .caseSum s l r => s!"(.caseSum {exprSrc calls s} {exprSrc calls l} {exprSrc calls r})"
-  | .none a => s!"(.none {tySrc a})"
-  | .some x => s!"(.some {exprSrc calls x})"
-  | .caseOption o n s => s!"(.caseOption {exprSrc calls o} {exprSrc calls n} {exprSrc calls s})"
-  | .ok e x => s!"(.ok {tySrc e} {exprSrc calls x})"
-  | .err a x => s!"(.err {tySrc a} {exprSrc calls x})"
-  | .caseResult r e a => s!"(.caseResult {exprSrc calls r} {exprSrc calls e} {exprSrc calls a})"
-  | .nil a => s!"(.nil {tySrc a})"
-  | .cons x xs => s!"(.cons {exprSrc calls x} {exprSrc calls xs})"
-  | .foldl st i xs => s!"(.foldl {exprSrc calls st} {exprSrc calls i} {exprSrc calls xs})"
-  | @Expr.wrap _ n fs t x => s!"(.wrap (n := {lq n}) (fs := {lstr fs}) {exprSrc calls x})"
-  | .unwrap x => s!"(.unwrap {exprSrc calls x})"
+  | .enumEq a b => s!"(.enumEq {exprSrcWith tyS calls a} {exprSrcWith tyS calls b})"
+  | .let_ e b => s!"(.let_ {exprSrcWith tyS calls e} {exprSrcWith tyS calls b})"
+  | .ite c t f => s!"(.ite {exprSrcWith tyS calls c} {exprSrcWith tyS calls t} {exprSrcWith tyS calls f})"
+  | .bin o a b => s!"(.bin {binSrc o} {exprSrcWith tyS calls a} {exprSrcWith tyS calls b})"
+  | .un o a => s!"(.un {unSrc o} {exprSrcWith tyS calls a})"
+  | .pair a b => s!"(.pair {exprSrcWith tyS calls a} {exprSrcWith tyS calls b})"
+  | .fst p => s!"(.fst {exprSrcWith tyS calls p})"
+  | .snd p => s!"(.snd {exprSrcWith tyS calls p})"
+  | .inl b x => s!"(.inl {tyS b} {exprSrcWith tyS calls x})"
+  | .inr a x => s!"(.inr {tyS a} {exprSrcWith tyS calls x})"
+  | .caseSum s l r => s!"(.caseSum {exprSrcWith tyS calls s} {exprSrcWith tyS calls l} {exprSrcWith tyS calls r})"
+  | .none a => s!"(.none {tyS a})"
+  | .some x => s!"(.some {exprSrcWith tyS calls x})"
+  | .caseOption o n s => s!"(.caseOption {exprSrcWith tyS calls o} {exprSrcWith tyS calls n} {exprSrcWith tyS calls s})"
+  | .ok e x => s!"(.ok {tyS e} {exprSrcWith tyS calls x})"
+  | .err a x => s!"(.err {tyS a} {exprSrcWith tyS calls x})"
+  | .caseResult r e a => s!"(.caseResult {exprSrcWith tyS calls r} {exprSrcWith tyS calls e} {exprSrcWith tyS calls a})"
+  | .nil a => s!"(.nil {tyS a})"
+  | .cons x xs => s!"(.cons {exprSrcWith tyS calls x} {exprSrcWith tyS calls xs})"
+  | .foldl st i xs => s!"(.foldl {exprSrcWith tyS calls st} {exprSrcWith tyS calls i} {exprSrcWith tyS calls xs})"
+  | @Expr.wrap _ n fs t x => s!"(.wrap (n := {lq n}) (fs := {lstr fs}) {exprSrcWith tyS calls x})"
+  | .unwrap x => s!"(.unwrap {exprSrcWith tyS calls x})"
   | @Expr.call _ σ ρ name body arg =>
     -- #114: a call to an already validated definition refers to its `ir_j`
     -- (validated once, used as a rewrite rule) instead of inlining the body
     match calls.lookup name with
-    | some j => s!"(.call {lq name} ir_{j} {exprSrc calls arg})"
-    | none => s!"(.call {lq name} ({exprSrc calls body} : DomainC.IR.Expr [{tySrc σ}] {tySrc ρ}) {exprSrc calls arg})"
+    | some j => s!"(.call {lq name} ir_{j} {exprSrcWith tyS calls arg})"
+    | none => s!"(.call {lq name} ({exprSrcWith tyS calls body} : DomainC.IR.Expr [{tyS σ}] {tyS ρ}) {exprSrcWith tyS calls arg})"
+
+/-- Typed IR expression as Lean source, every type written out. -/
+def exprSrc (calls : List (String × Nat)) {Γ : Ctx} {τ : Ty} (e : Expr Γ τ) : String :=
+  exprSrcWith tySrc calls e
+
+/-- The types written inside an expression (`exprSrcWith`'s `tyS` calls), in
+order of appearance. -/
+partial def exprTys (calls : List (String × Nat)) {Γ : Ctx} {τ : Ty} : Expr Γ τ → List Ty
+  | .var _ | .litBool _ | .litNat _ | .litInt _ | .unit | .enumLit _ => []
+  | .enumEq a b | .bin _ a b | .pair a b | .cons a b => exprTys calls a ++ exprTys calls b
+  | .let_ e b => exprTys calls e ++ exprTys calls b
+  | .ite c t f | .caseSum c t f | .caseOption c t f | .caseResult c t f | .foldl c t f =>
+    exprTys calls c ++ exprTys calls t ++ exprTys calls f
+  | .un _ a | .fst a | .snd a | .some a | .wrap a | .unwrap a => exprTys calls a
+  | .inl b x => b :: exprTys calls x
+  | .inr a x => a :: exprTys calls x
+  | .ok e x => e :: exprTys calls x
+  | .err a x => a :: exprTys calls x
+  | .none a | .nil a => [a]
+  | @Expr.call _ σ ρ name body arg =>
+    match calls.lookup name with
+    | some _ => exprTys calls arg
+    | none => exprTys calls body ++ [σ, ρ] ++ exprTys calls arg
+
+/-- #230: the long types (source over 200 characters) written inside the
+bodies of the `ir_i`, each once, in order of first appearance. They are
+declared as `abbrev irty_k : DomainC.IR.Ty` before the definitions, and the
+bodies refer to them by name, so the elaborator reads each long type once
+instead of at every occurrence. The declared types of the `ir_i` (and hence
+every theorem statement) still write all types out. -/
+def bodyTypeAbbrevs (bodies : List (List Ty)) : List String :=
+  (bodies.flatten.map tySrc).eraseDups.filter (·.length > 200)
+
+/-- Write a type by its abbreviation when it has one. -/
+def tyAbbrev (abbrevs : List String) (t : Ty) : String :=
+  let s := tySrc t
+  match abbrevs.idxOf? s with
+  | some k => s!"irty_{k}"
+  | none => s
 
 /-- User enums and records mentioned by a type (for generated instances). -/
 partial def userTypes : Ty → List Ty
@@ -240,7 +281,8 @@ def depOrder (ts : List Ty) : List Ty := Id.run do
 instances) and, per definition in order, its translation-validation chunk
 (`ir_i`, `tv_i`) and its composition chunk (`e2e_i`, `tvc_i`). Joined, they
 are exactly the file `validationSource` returns. -/
-def validationParts (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) :
+def validationParts (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig)
+    (abbreviate : Bool := true) :
     String × List (String × String × String) :=
   let found := (defs.flatMap fun d => userTypes d.param ++ userTypes d.result).eraseDups
   -- dependencies first: enums, then records innermost-first
@@ -256,12 +298,17 @@ def validationParts (module : Name) (defs : List Def) (sigs : List Frontend.Lean
     | .enum _ cs => String.join ((List.range cs.length).map fun c => s!", inst_{k}_c{c}")
     | _ => "")
   let indexed := (List.range defs.length).zip defs
+  let callsOf (i : Nat) := indexed.filterMap fun (j, dj) => if j < i then some (dj.id, j) else none
+  -- (#230: `abbreviate := false` writes every type out, as before; the
+  -- self-test compares both)
+  let abbrevs := if abbreviate then bodyTypeAbbrevs (indexed.map fun (i, d) => exprTys (callsOf i) d.body) else []
+  let abbrevSrc := String.join (((List.range abbrevs.length).zip abbrevs).map fun (k, t) => s!"abbrev irty_{k} : DomainC.IR.Ty := {t}\n\n")
   let thms := indexed |>.filterMap fun (i, d) => do
     let sig ← sigs.find? (·.id == d.id)
     -- #114: calls to definitions validated before this one (callees are
     -- lowered, hence listed, before their callers) use their theorems
-    let calls := indexed.filterMap fun (j, dj) => if j < i then some (dj.id, j) else none
-    let body := exprSrc calls d.body
+    let calls := callsOf i
+    let body := exprSrcWith (tyAbbrev abbrevs) calls d.body
     let callees := (calls.map (·.2)).filter fun j => (body.splitOn s!" ir_{j} ").length > 1
     let hcs := callees.map (s!"hc_{·}")
     let hcList0 := String.join (hcs.map (", " ++ ·))
@@ -419,7 +466,7 @@ def validationParts (module : Name) (defs : List Def) (sigs : List Frontend.Lean
       | _, _ => none
     pure (d.id, part1 ++ (perCtor.getD (part2 ++ part3 ++ part4)), part5 ++ part6 ++ part7)
   (s!"import {module}\nimport DomainC.Verified.ToIR\nimport DomainC.Verified.Compile\n\nset_option maxHeartbeats 2000000\nset_option Elab.async true\nset_option linter.unusedSimpArgs false\n\n" ++
-    "\n\n".intercalate insts ++ "\n\n", thms)
+    "\n\n".intercalate insts ++ "\n\n" ++ abbrevSrc, thms)
 
 /-- Generate the validation file for an entry. -/
 def validationSource (module : Name) (defs : List Def) (sigs : List Frontend.LeanSig) : String :=
