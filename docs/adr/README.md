@@ -47,6 +47,6 @@
 | [0043](0043-translation-validation-cache.md) | verified 生成の翻訳検証の結果のキャッシュ | Accepted |
 | [0044](0044-ci-runner-not-acquired.md) | CI で runner 未割当による打ち切りをテストの失敗と区別する | Accepted |
 | [0045](0045-faster-translation-validation.md) | キャッシュなしの翻訳検証を速くする | Accepted |
-| [0046](0046-python-backend.md) | Python バックエンド（純粋関数と façade） | Proposed |
-| [0047](0047-clean-architecture-layout.md) | 生成した純粋関数をクリーンアーキテクチャの構成に落とし込む | Proposed |
-| [0048](0048-cqrs-query-side.md) | CQRS の Query 側（Read Model・Projection・クエリ）の生成 | Proposed |
+| [0046](0046-python-backend.md) | Python バックエンド（純粋関数と façade） | Accepted |
+| [0047](0047-clean-architecture-layout.md) | 生成した純粋関数をクリーンアーキテクチャの構成に落とし込む | Accepted |
+| [0048](0048-cqrs-query-side.md) | CQRS の Query 側（Read Model・Projection・クエリ）の生成 | Accepted |
