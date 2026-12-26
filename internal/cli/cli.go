@@ -63,8 +63,11 @@ commands:
   testgen  --entry NAME [--out fixtures]
                                 fixtures (decimal-string bigints) with expected results
                                 from the Lean reference semantics
-  generate --entry NAME --target typescript --out DIR
+  generate --entry NAME --target typescript|python|go|rust --out DIR [--arch clean]
                                 generate code after the verification gate
+                                (--arch clean: the pure logic as the domain layer with use
+                                cases, ports, controller and presenter around it; targets
+                                typescript and python, ADR-0046)
                                 (--backend verified reuses a cached identical translation
                                 validation; --no-cache validates again, ADR-0043)
   cache clean                   remove the translation-validation cache
@@ -264,6 +267,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	out := fs.String("out", defOut, "output directory (relative to the current directory)")
 	graphErrors := fs.Bool("graph-errors", false, "include failing transitions in the Mermaid graph")
 	backend := fs.String("backend", "default", "TypeScript backend: default | verified (pure IR logic; manifest backend=verified)")
+	arch := fs.String("arch", "", "layout of the output: clean (domain / application / adapters around a decider; targets typescript and python, ADR-0046)")
 	timings := fs.Bool("timings", false, "print the duration of each phase (and each definition's translation validation) to stderr")
 	timingsJSON := fs.String("timings-json", "", "also write the durations as JSON to this file")
 	noCache := fs.Bool("no-cache", false, "validate the lowering again even when an identical earlier validation is cached (ADR-0043)")
@@ -306,6 +310,9 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 		"entry": *entry, "target": *target, "strict": true, "outDir": staging, "graphErrors": *graphErrors, "backend": *backend,
 		"timings": wantT,
 	}
+	if method == "generate" && *arch != "" {
+		params["arch"] = *arch
+	}
 	// #211: only the translation validation of the verified backend is cached
 	var tvc *tvCacheSession
 	if method == "generate" && *backend == "verified" && !*noCache {
@@ -344,7 +351,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 		fmt.Fprintln(a.Stderr, "domainc: worker reported ok without a verified model; refusing to publish")
 		return protocol.ExitToolchain
 	}
-	arts, err := project.InspectStaging(staging, r.Artifacts)
+	arts, err := project.InspectStaging(staging, r.Artifacts, method == "generate" && *arch != "")
 	if err != nil {
 		fmt.Fprintf(a.Stderr, "domainc: %v\n", err)
 		return protocol.ExitToolchain
@@ -353,7 +360,11 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	if method == "testgen" {
 		tgt = "fixtures"
 	}
-	m := project.Manifest{SchemaVersion: 1, Entry: *entry, Target: tgt, ProtocolVersion: protocol.Version,
+	archOut := ""
+	if method == "generate" {
+		archOut = *arch
+	}
+	m := project.Manifest{SchemaVersion: 1, Entry: *entry, Target: tgt, Arch: archOut, ProtocolVersion: protocol.Version,
 		Verification: r.Verification, Obligations: r.Obligations, Artifacts: arts, Diagnostics: warningsOf(r.Diagnostics)}
 	es, err := eventSchemasOf(r)
 	if err != nil {

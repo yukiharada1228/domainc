@@ -1,0 +1,20 @@
+{"aggregateId":"board-1","events":[{"amount":"250000","applicant":"10","id":"1","kind":"submitted"}],"state":{"requests":[{"amount":"250000","applicant":"10","approvals":[],"id":"1","status":"pending"}]},"status":"accepted","version":1}
+{"aggregateId":"board-1","error":"duplicateId","status":"rejected"}
+{"aggregateId":"board-1","error":"badAmount","status":"rejected"}
+{"aggregateId":"board-1","error":"selfApproval","status":"rejected"}
+{"aggregateId":"board-1","events":[{"approver":"20","id":"1","kind":"approved"}],"state":{"requests":[{"amount":"250000","applicant":"10","approvals":["20"],"id":"1","status":"pending"}]},"status":"accepted","version":2}
+{"aggregateId":"board-1","error":"insufficientApprovals","status":"rejected"}
+{"actualVersion":2,"aggregateId":"board-1","expectedVersion":1,"status":"conflict"}
+{"aggregateId":"board-1","events":[{"approver":"21","id":"1","kind":"approved"}],"state":{"requests":[{"amount":"250000","applicant":"10","approvals":["20","21"],"id":"1","status":"pending"}]},"status":"accepted","version":3}
+{"aggregateId":"board-1","error":"alreadyApproved","status":"rejected"}
+{"aggregateId":"board-1","events":[{"id":"1","kind":"finalized"}],"state":{"requests":[{"amount":"250000","applicant":"10","approvals":["20","21"],"id":"1","status":"finalized"}]},"status":"accepted","version":4}
+{"aggregateId":"board-1","error":"closed","status":"rejected"}
+{"aggregateId":"board-1","events":[{"amount":"300","applicant":"11","id":"2","kind":"submitted"}],"state":{"requests":[{"amount":"250000","applicant":"10","approvals":["20","21"],"id":"1","status":"finalized"},{"amount":"300","applicant":"11","approvals":[],"id":"2","status":"pending"}]},"status":"accepted","version":5}
+{"aggregateId":"board-1","events":[{"id":"2","kind":"sentBack"}],"state":{"requests":[{"amount":"250000","applicant":"10","approvals":["20","21"],"id":"1","status":"finalized"},{"amount":"300","applicant":"11","approvals":[],"id":"2","status":"returned"}]},"status":"accepted","version":6}
+{"aggregateId":"board-1","events":[{"amount":"400","id":"2","kind":"resubmitted"}],"state":{"requests":[{"amount":"250000","applicant":"10","approvals":["20","21"],"id":"1","status":"finalized"},{"amount":"400","applicant":"11","approvals":[],"id":"2","status":"pending"}]},"status":"accepted","version":7}
+{"aggregateId":"board-1","events":[{"id":"2","kind":"withdrawn"}],"state":{"requests":[{"amount":"250000","applicant":"10","approvals":["20","21"],"id":"1","status":"finalized"},{"amount":"400","applicant":"11","approvals":[],"id":"2","status":"withdrawn"}]},"status":"accepted","version":8}
+{"aggregateId":"board-2","error":"unknownRequest","status":"rejected"}
+{"message":"request: missing field \"amount\"","status":"invalid"}
+{"message":"id: expected a natural number (decimal string or integer)","status":"invalid"}
+{"message":"request: unknown field \"approver\"","status":"invalid"}
+{"message":"unknown use case: Submit","status":"invalid"}

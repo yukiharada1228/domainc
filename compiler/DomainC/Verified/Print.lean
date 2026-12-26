@@ -122,7 +122,7 @@ def prelude : String := include_str "prelude.ts"
 
 /-- Emit a verified-backend module. Every definition must satisfy `enumsWf`
 (precondition of `compile_correct`); otherwise emission is refused. -/
-def emitModule (v : DomainC.Verification.VerifiedIR) : Except String String := do
+def emitModuleWithInfo (v : DomainC.Verification.VerifiedIR) : Except String (String × Backend.TSApi.Info) := do
   let moduleName := v.entry
   let defs := v.defs
   for d in defs do
@@ -154,8 +154,11 @@ def emitModule (v : DomainC.Verification.VerifiedIR) : Except String String := d
   -- bigint; values are non-negative by construction), so application code
   -- can be written once for both backends. Type-level only.
   let natDecl := "/** A natural number (non-negative bigint), as in the default backend. */\nexport type Nat = bigint & { readonly __brand: \"Nat\" };"
-  let api := natDecl :: Backend.TSApi.emit "Nat" reserved (fun n => n.startsWith "f_" || n.startsWith "D_" ||
+  let (api, info) := Backend.TSApi.emitWithInfo "Nat" reserved (fun n => n.startsWith "f_" || n.startsWith "D_" ||
       n.startsWith "decode_" || n.startsWith "encode_") defs callV (tuples := true)
-  return "\n\n".intercalate ([header, prelude] ++ st.fns.toList.map (·.2) ++ entries ++ api) ++ "\n"
+  return ("\n\n".intercalate ([header, prelude] ++ st.fns.toList.map (·.2) ++ entries ++ natDecl :: api) ++ "\n", info)
+
+def emitModule (v : DomainC.Verification.VerifiedIR) : Except String String :=
+  (·.1) <$> emitModuleWithInfo v
 
 end DomainC.Verified

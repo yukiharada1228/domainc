@@ -1,0 +1,347 @@
+//go:build e2e
+
+// Python backend (ADR-0045) and the clean-architecture layout (ADR-0046).
+package e2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/yukiharada1228/domainc/internal/cli"
+	"github.com/yukiharada1228/domainc/internal/project"
+	"github.com/yukiharada1228/domainc/internal/toolchain"
+)
+
+// python3 runs the generated Python in isolated mode (-I: no user site, no
+// environment variables, the script's directory is not on the module path).
+func python3(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatal("python3 is required for the Python backend tests (3.9 or later)")
+	}
+	cmd := exec.Command("python3", append([]string{"-I"}, args...)...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// ADR-0045: the Python backend for pure IR logic, against the Lean fixtures
+// (generated functions and façade) and the coverage of every IR construct.
+func TestPythonIRBackend(t *testing.T) {
+	root := repoRoot(t)
+	harness := filepath.Join(root, "tests", "differential", "py_harness.py")
+	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Domain.Inventory", "inventory"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}, {"Test.ListOps", "listops"}} {
+		worker := ""
+		if strings.HasPrefix(en.entry, "Test.") {
+			worker = "domainc-worker-test"
+		}
+		t.Setenv("DOMAINC_WORKER_NAME", worker)
+		ws := t.TempDir()
+		t.Chdir(ws)
+		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+		var o, e bytes.Buffer
+		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+		if code := a.Run(context.Background(), []string{"generate", "--entry", en.entry, "--target", "python", "--out", "gen"}); code != 0 {
+			t.Fatalf("%s: %d\n%s%s", en.entry, code, o.String(), e.String())
+		}
+		if code := a.Run(context.Background(), []string{"testgen", "--entry", en.entry}); code != 0 {
+			t.Fatalf("testgen %s", en.entry)
+		}
+		src := filepath.Join(ws, "gen", en.stem+".py")
+		b, _ := os.ReadFile(src)
+		// standard library only
+		for _, line := range strings.Split(string(b), "\n") {
+			if (strings.HasPrefix(line, "import ") || strings.HasPrefix(line, "from ")) &&
+				!regexp.MustCompile(`^(from __future__ import annotations|from dataclasses import |from enum import |import re as _re|from typing import )`).MatchString(line) {
+				t.Errorf("%s imports outside the allowed standard modules: %s", en.entry, line)
+			}
+		}
+		fixtures := filepath.Join(ws, "fixtures", en.stem+".fixtures.json")
+		out, err := python3(t, ws, harness, filepath.Join(ws, "gen"), en.stem, fixtures)
+		if err != nil || !strings.Contains(out, `"failures":0`) || strings.Contains(out, `"total":0`) || strings.Contains(out, `"api":0}`) {
+			t.Errorf("%s (every entry also runs through the façade): %v %s", en.entry, err, out)
+		}
+		// a conversion error in the façade is caught by the fixtures: swap the
+		// first two attributes of the first record descriptor
+		if en.entry == "Domain.Inventory" {
+			re := regexp.MustCompile(`(_D_\w+: Any = \("rec", \([^()]*\), \(.*\), \w+, \()("\w+"), ("\w+")`)
+			mut := re.ReplaceAll(b, []byte("${1}${3}, ${2}"))
+			if bytes.Equal(mut, b) {
+				t.Fatalf("façade mutation did not apply")
+			}
+			os.WriteFile(src, mut, 0o644)
+			mo, _ := python3(t, ws, harness, filepath.Join(ws, "gen"), en.stem, fixtures)
+			if !strings.Contains(mo, "facade mismatch") || strings.Contains(mo, `"failures":0`) {
+				t.Errorf("swapped façade attributes were not detected: %s", mo)
+			}
+		}
+	}
+	// every IR construct, and rejection of malformed input
+	ws := t.TempDir()
+	run(t, ws, filepath.Join(root, "compiler", ".lake", "build", "bin", "irts-selftest"), filepath.Join(ws, "gen"))
+	out, err := python3(t, ws, harness, filepath.Join(ws, "gen", "pycover"), "cover", filepath.Join(ws, "gen", "cases.json"))
+	if err != nil || !strings.Contains(out, `"failures":0`) || !strings.Contains(out, `"rejected":6`) {
+		t.Errorf("python coverage: %v %s", err, out)
+	}
+	// a finite state machine has no Python output: refused, nothing written
+	t.Setenv("DOMAINC_WORKER_NAME", "")
+	t.Chdir(t.TempDir())
+	if code, msg := runCLIHere(t, "generate", "--entry", "Domain.Order", "--target", "python", "--out", "gen"); code != 3 || !strings.Contains(msg, "E_TARGET") {
+		t.Errorf("machine entry with --target python: %d %s", code, msg)
+	}
+}
+
+// layerOf maps a file of a layout (path relative to its root) to its layer.
+func layerOf(rel string) string {
+	seg := strings.Split(filepath.ToSlash(rel), "/")[0]
+	if len(strings.Split(filepath.ToSlash(rel), "/")) == 1 {
+		return "main" // main.ts, main.py, __init__.py at the root
+	}
+	return seg
+}
+
+// The dependency rule: imports point inwards only (domain <- application <-
+// adapters <- main), and the domain imports nothing of the layout.
+func checkDependencyRule(t *testing.T, dir string) {
+	t.Helper()
+	violations, n := dependencyViolations(dir)
+	for _, v := range violations {
+		t.Error(v)
+	}
+	if n == 0 {
+		t.Errorf("no imports found in %s", dir)
+	}
+}
+
+// dependencyViolations returns the imports that break the rule and the
+// number of relative imports inspected.
+func dependencyViolations(dir string) ([]string, int) {
+	allowed := map[string][]string{
+		"domain":      {},
+		"application": {"domain", "application"},
+		"adapters":    {"domain", "application", "adapters"},
+		"main":        {"domain", "application", "adapters", "main"},
+	}
+	tsImport := regexp.MustCompile(`(?m)^import .* from "(\.[^"]*)";$`)
+	pyImport := regexp.MustCompile(`(?m)^from (\.+)([\w.]*) import `)
+	n := 0
+	var violations []string
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !(strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".py")) {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		rel = filepath.ToSlash(rel)
+		from := layerOf(rel)
+		b, _ := os.ReadFile(p)
+		var targets []string
+		for _, m := range tsImport.FindAllStringSubmatch(string(b), -1) {
+			targets = append(targets, filepath.ToSlash(filepath.Join(filepath.Dir(rel), m[1])))
+		}
+		for _, m := range pyImport.FindAllStringSubmatch(string(b), -1) {
+			base := filepath.Dir(rel)
+			for i := 1; i < len(m[1]); i++ {
+				base = filepath.Dir(base)
+			}
+			mod := strings.ReplaceAll(m[2], ".", "/")
+			if mod == "" {
+				mod = "x" // `from .. import name`: a module of that package
+			}
+			targets = append(targets, filepath.ToSlash(filepath.Join(base, mod, "x")))
+		}
+		for _, tgt := range targets {
+			n++
+			to := layerOf(tgt)
+			ok := false
+			for _, a := range allowed[from] {
+				ok = ok || a == to
+			}
+			if !ok || strings.HasPrefix(tgt, "..") {
+				violations = append(violations, fmt.Sprintf("%s (%s layer) imports %s (%s layer)", rel, from, tgt, to))
+			}
+		}
+		return nil
+	})
+	return violations, n
+}
+
+// The checker itself: it must report an import that points outwards.
+func TestDependencyRuleChecker(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"domain/d.ts":                 "export const x = 1;\n",
+		"application/usecases/ok.ts":  "import * as d from \"../../domain/d.js\";\nimport type { P } from \"../ports/p.js\";\n",
+		"application/usecases/bad.ts": "import { S } from \"../../adapters/gateways/s.js\";\n",
+		"domain/bad.ts":               "import * as h from \"../application/command_handler.js\";\n",
+		"adapters/bad.py":             "from ..main import create_controller\n",
+		"application/usecases/bad.py": "from ...adapters import schema\n",
+		"application/usecases/ok.py":  "from ...domain import d as domain\nfrom .. import command_handler as handler\nfrom ..ports.event_store import EventStore\n",
+		"adapters/controllers/ok.py":  "from ...application.usecases.x import XInputPort\nfrom .. import schema\n",
+		"application/escape.py":       "from ...elsewhere import x\n",
+	}
+	for n, c := range files {
+		p := filepath.Join(dir, filepath.FromSlash(n))
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(c), 0o644)
+	}
+	violations, n := dependencyViolations(dir)
+	got := strings.Join(violations, "\n")
+	for _, bad := range []string{"application/usecases/bad.ts", "domain/bad.ts", "adapters/bad.py", "application/usecases/bad.py", "application/escape.py"} {
+		if !strings.Contains(got, bad+" (") {
+			t.Errorf("%s was not reported:\n%s", bad, got)
+		}
+	}
+	if len(violations) != 5 || n != 12 {
+		t.Errorf("want 5 violations among 12 imports, got %d among %d:\n%s", len(violations), n, got)
+	}
+}
+
+func runScenario(t *testing.T, name string, cmd *exec.Cmd) string {
+	t.Helper()
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, out)
+	}
+	return string(out)
+}
+
+// ADR-0046: `generate --arch clean` for a decider with a `kind` record
+// command (Subscription, registered), one with variant commands (Approval, a
+// project-side domain), and the other command shapes (an enum, a record
+// without `kind`, names that collide with the layout's own). The TypeScript
+// output compiles under strict tsc; the same scenario driven through the
+// controller gives the same view models in TypeScript (both backends for the
+// examples) and Python, equal to the recorded ones; imports obey the
+// dependency rule.
+func TestCleanArchitecture(t *testing.T) {
+	root := repoRoot(t)
+	data := filepath.Join(root, "tests", "e2e", "testdata", "cleanarch")
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	shapes := filepath.Join("tests", "e2e", "testdata", "cleanarch-shapes")
+	for _, d := range []struct {
+		name     string
+		entry    []string // extra CLI arguments selecting the entry
+		project  string   // project to copy (project-side domain), relative to the repository
+		useCase  string   // one of its use case files
+		backends []string // TypeScript backends to run
+	}{
+		{"subscription", []string{"--entry", "Domain.Subscription"}, "", "start_trial", []string{"default", "verified"}},
+		{"approval", nil, filepath.Join("examples", "approval"), "send_back", []string{"default", "verified"}},
+		// the other command shapes (see the project's domainc.toml)
+		{"tricky", []string{"--entry", "Tricky"}, shapes, "pass", []string{"default"}},
+		{"toggle", []string{"--entry", "Toggle"}, shapes, "turn_on", []string{"default"}},
+		{"meter", []string{"--entry", "Meter"}, shapes, "execute", []string{"default"}},
+	} {
+		ws := t.TempDir()
+		if d.project != "" {
+			for _, f := range []string{"spec", "domainc.toml"} {
+				if err := exec.Command("cp", "-R", filepath.Join(root, d.project, f), ws).Run(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		t.Chdir(ws)
+		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+		scenario := filepath.Join(data, d.name+".scenario.json")
+		outputs := map[string]string{}
+		for _, backend := range d.backends {
+			base := filepath.Join(ws, "ts_"+backend)
+			args := append([]string{"generate", "--arch", "clean", "--backend", backend, "--out", "ts_" + backend + "/gen"}, d.entry...)
+			if code, msg := runCLIHere(t, args...); code != 0 {
+				t.Fatalf("%s %s: %d\n%s", d.name, backend, code, msg)
+			}
+			var m project.Manifest
+			mb, _ := os.ReadFile(filepath.Join(base, "gen", "domainc-manifest.json"))
+			json.Unmarshal(mb, &m)
+			if m.Arch != "clean" || m.Target != "typescript" || m.Verification.Model != "verified" || m.Verification.Emission != "not_verified" ||
+				(backend == "verified") != (m.Verification.Backend == "verified") {
+				t.Errorf("%s %s manifest: arch=%q target=%q %+v", d.name, backend, m.Arch, m.Target, m.Verification)
+			}
+			for _, f := range []string{"domain/" + d.name + ".ts", "application/command_handler.ts", "application/ports/event_store.ts",
+				"application/usecases/" + d.useCase + ".ts", "adapters/controllers/" + d.name + "_controller.ts",
+				"adapters/presenters/" + d.name + "_presenter.ts", "adapters/gateways/in_memory_event_store.ts", "main.ts"} {
+				if _, err := os.Stat(filepath.Join(base, "gen", filepath.FromSlash(f))); err != nil {
+					t.Errorf("%s %s: missing %s", d.name, backend, f)
+				}
+			}
+			checkDependencyRule(t, filepath.Join(base, "gen"))
+			os.Remove(filepath.Join(base, "gen", "domainc-manifest.json"))
+			cfg, _ := os.ReadFile(filepath.Join(data, "tsconfig.json"))
+			os.WriteFile(filepath.Join(base, "tsconfig.json"), cfg, 0o644)
+			run(t, base, tsc, "-p", filepath.Join(base, "tsconfig.json"))
+			outputs["typescript "+backend] = runScenario(t, d.name+" ts "+backend,
+				exec.Command("node", filepath.Join(root, "tests", "differential", "cleanarch_runner.mjs"), filepath.Join(base, "dist"), scenario))
+		}
+		pkg := d.name + "_py"
+		args := append([]string{"generate", "--arch", "clean", "--target", "python", "--out", pkg}, d.entry...)
+		if code, msg := runCLIHere(t, args...); code != 0 {
+			t.Fatalf("%s python: %d\n%s", d.name, code, msg)
+		}
+		checkDependencyRule(t, filepath.Join(ws, pkg))
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Fatal("python3 is required for the clean architecture test (3.9 or later)")
+		}
+		outputs["python"] = runScenario(t, d.name+" python",
+			exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "cleanarch_runner.py"), ws, pkg, scenario))
+		golden := filepath.Join(data, d.name+".expected.jsonl")
+		if *update {
+			os.WriteFile(golden, []byte(outputs["typescript default"]), 0o644)
+		}
+		want, _ := os.ReadFile(golden)
+		steps := strings.Count(string(want), "\n")
+		for _, status := range []string{`"status":"accepted"`, `"status":"rejected"`, `"status":"conflict"`, `"status":"invalid"`} {
+			if !strings.Contains(string(want), status) {
+				t.Errorf("%s: the recorded scenario has no %s step", d.name, status)
+			}
+		}
+		for who, got := range outputs {
+			if got != string(want) {
+				t.Errorf("%s: %s differs from the recorded view models (%d steps):\n%s", d.name, who, steps, got)
+			}
+		}
+		// regeneration is byte-identical (no time stamps, no ordering noise)
+		before, _ := os.ReadFile(filepath.Join(ws, pkg, "domainc-manifest.json"))
+		if code, msg := runCLIHere(t, args...); code != 0 {
+			t.Fatalf("%s python again: %d\n%s", d.name, code, msg)
+		}
+		after, _ := os.ReadFile(filepath.Join(ws, pkg, "domainc-manifest.json"))
+		if !bytes.Equal(before, after) || len(before) == 0 {
+			t.Errorf("%s: regenerating changed the manifest", d.name)
+		}
+	}
+}
+
+// ADR-0046: what `--arch clean` refuses, with nothing written.
+func TestCleanArchitectureRefusals(t *testing.T) {
+	root := repoRoot(t)
+	t.Chdir(t.TempDir())
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		// pure functions without a decider
+		{[]string{"generate", "--entry", "Domain.Account", "--arch", "clean", "--out", "o"}, "no exported definition named `decide`"},
+		// a finite state machine
+		{[]string{"generate", "--entry", "Domain.Order", "--arch", "clean", "--out", "o"}, "needs a decider"},
+		// targets without a layout
+		{[]string{"generate", "--entry", "Domain.Bank", "--arch", "clean", "--target", "go", "--out", "o"}, "typescript and python"},
+		{[]string{"generate", "--entry", "Domain.Bank", "--arch", "hexagonal", "--out", "o"}, "unknown architecture"},
+	} {
+		code, msg := runCLIHere(t, c.args...)
+		if code != 3 || !strings.Contains(msg, "E_ARCH") || !strings.Contains(msg, c.want) {
+			t.Errorf("%v: exit %d, want 3 with E_ARCH and %q:\n%s", c.args, code, c.want, msg)
+		}
+		if es, _ := os.ReadDir("o"); len(es) != 0 {
+			t.Errorf("%v: files were written: %v", c.args, es)
+		}
+	}
+}

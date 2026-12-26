@@ -340,12 +340,21 @@ def nestArgs : List String → String
   | [x] => x
   | x :: rest => s!"[{x}, {nestArgs rest}]"
 
+/-- Names of the façade, for generators that build on it (ADR-0046). -/
+structure Info where
+  aliases : List (Ty × String) := []
+  /-- Definition id ↦ façade function (or constant) name. -/
+  fns : List (String × String) := []
+  /-- Alias ↦ (encode function, decode function). -/
+  codecs : List (String × String × String) := []
+  deriving Inhabited
+
 /-- The façade: aliases, then one function (or const) per exported definition.
 `call d arg` is the backend's expression calling `d` on the wire argument
 `arg`. Definitions whose short name is reserved, not an identifier, or
 shared are skipped (their long-name export remains). -/
-def emit (natT : String) (reserved : List String) (bad : String → Bool) (defs : List Def)
-    (call : Def → String → String) (tuples : Bool := false) : List String := Id.run do
+def emitWithInfo (natT : String) (reserved : List String) (bad : String → Bool) (defs : List Def)
+    (call : Def → String → String) (tuples : Bool := false) : List String × Info := Id.run do
   let exported := defs.filter (·.export_)
   let al := (aliases reserved (exported.flatMap fun d => userTypes d.param ++ userTypes d.result)).filter (!bad ·.2)
   let shorts := exported.map (lastComp ·.id)
@@ -354,6 +363,7 @@ def emit (natT : String) (reserved : List String) (bad : String → Bool) (defs 
     ["domaincApi", "ApiDesc", "API_RECORD_TUPLES", "apiTag", "apiIn", "apiOut", "JsonDesc", "JSON_DECIMAL", "jsonObj", "jsonEnc", "jsonDec"]
   let bad := fun (n : String) => bad n || n.startsWith "A_" || n.startsWith "R_" || n.startsWith "J_"
   let mut table : List String := []
+  let mut fns : List (String × String) := []
   for d in exported do
     let some names := d.paramNames | continue
     let short := lastComp d.id
@@ -380,6 +390,7 @@ def emit (natT : String) (reserved : List String) (bad : String → Bool) (defs 
       let ps := ", ".intercalate ((ids.zip cs).map fun (x, t) => s!"{x}: {apiTy natT al none t}")
       out := out ++ [s!"{descs}{doc}\nexport function {short}({ps}): {r} \{\n  return {body (nestArgs ids)};\n}"]
     used := used ++ [short]
+    fns := fns ++ [(d.id, short)]
     let extra := if conv then s!", arg: A_{w}, res: R_{w}" else ""
     table := table ++ [s!"  {w}: \{ fn: \"{short}\", arity: {cs.length}{extra} }"]
   let anyVariant := exported.any fun d => hasVariant d.param || hasVariant d.result
@@ -388,12 +399,19 @@ def emit (natT : String) (reserved : List String) (bad : String → Bool) (defs 
     ",\n".intercalate table ++ (if table.isEmpty then "" else "\n") ++ "};"
   -- #165: JSON of every named façade type
   let mut codecs : List String := []
+  let mut codecNames : List (String × String × String) := []
   for (t, a) in al do
     let (enc, dec) := (s!"encode{a}", s!"decode{a}")
     if used.contains enc || used.contains dec || bad enc || bad dec then continue
     used := used ++ [enc, dec]
+    codecNames := codecNames ++ [(a, enc, dec)]
     codecs := codecs ++ [s!"const J_{a}: JsonDesc = {jsonDesc t};\n/** {a} -> the JSON value format of the fixtures (JSON.stringify gives the text). Not verified. */\nexport function {enc}(v: {a}): unknown \{\n  return jsonEnc(J_{a}, v);\n}\n/** {a} from the JSON value format (from JSON.parse). Not verified. */\nexport function {dec}(j: unknown): Result<{a}, string> \{\n  return jsonDec(J_{a}, j) as Result<{a}, string>;\n}"]
   let jsonPart := if codecs.isEmpty then [] else jsonRuntime :: codecs
-  return aliasDecls natT al ++ (if anyVariant then [apiRuntime tuples] else []) ++ out ++ jsonPart ++ [tableSrc]
+  return (aliasDecls natT al ++ (if anyVariant then [apiRuntime tuples] else []) ++ out ++ jsonPart ++ [tableSrc],
+    { aliases := al, fns, codecs := codecNames })
+
+def emit (natT : String) (reserved : List String) (bad : String → Bool) (defs : List Def)
+    (call : Def → String → String) (tuples : Bool := false) : List String :=
+  (emitWithInfo natT reserved bad defs call tuples).1
 
 end DomainC.Backend.TSApi

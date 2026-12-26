@@ -1,0 +1,10 @@
+[
+  {"useCase": "turnOff", "request": {"aggregateId": "lamp"}},
+  {"useCase": "turnOn", "request": {"aggregateId": "lamp"}},
+  {"useCase": "turnOn", "stale": true, "request": {"aggregateId": "lamp"}},
+  {"useCase": "turnOn", "request": {"aggregateId": "lamp"}},
+  {"useCase": "turnOff", "request": {"aggregateId": "lamp"}},
+  {"useCase": "reset", "request": {"aggregateId": "lamp"}},
+  {"useCase": "reset", "request": {"aggregateId": "lamp", "now": true}},
+  {"useCase": "turnOn", "request": {}}
+]

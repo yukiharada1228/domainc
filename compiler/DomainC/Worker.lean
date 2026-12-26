@@ -14,6 +14,8 @@ import DomainC.Verified.ProofCache
 import DomainC.Backend.Native
 import DomainC.Backend.GoIR
 import DomainC.Backend.RustIR
+import DomainC.Backend.PythonIR
+import DomainC.Backend.CleanArch
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -518,10 +520,21 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       | .error m => return errResp req.id .inputError "E_BAD_VALUE" m
   | "generate" =>
     let target := (req.params.getObjValAs? String "target").toOption.getD ""
-    unless target == "typescript" || target == "go" || target == "rust" do
-      return errResp req.id .unsupported "E_TARGET" s!"target '{target}' is not supported (typescript | go | rust)"
+    unless target == "typescript" || target == "go" || target == "rust" || target == "python" do
+      return errResp req.id .unsupported "E_TARGET" s!"target '{target}' is not supported (typescript | go | rust | python)"
+    if target == "python" && mdata.isSome then
+      return errResp req.id .unsupported "E_TARGET" "target 'python' supports pure IR logic only (entries without a finite state machine)"
     if (target == "go" || target == "rust") && !e.irDecls.isEmpty && e.machine.isSome then
       return errResp req.id .unsupported "E_TARGET" s!"target '{target}' supports either a finite machine or pure IR logic per entry, not both"
+    -- ADR-0046: `arch = "clean"` lays the output out as domain / application / adapters
+    let arch := (req.params.getObjValAs? String "arch").toOption.getD ""
+    unless arch == "" || arch == "clean" do
+      return errResp req.id .unsupported "E_ARCH" s!"unknown architecture '{arch}' (clean)"
+    if arch == "clean" then
+      unless target == "typescript" || target == "python" do
+        return errResp req.id .unsupported "E_ARCH" s!"--arch clean is implemented for the targets typescript and python (got '{target}')"
+      if mdata.isSome || e.irDecls.isEmpty then
+        return errResp req.id .unsupported "E_ARCH" (Backend.CleanArch.need "the entry has no pure IR definitions, or is a finite state machine")
     let strict := (req.params.getObjValAs? Bool "strict").toOption.getD true
     unless strict do
       return errResp req.id .unsupported "E_MODE" "only strict verification mode is implemented"
@@ -571,12 +584,28 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         let v ← match Verification.certifyIR e.name defs obs errors with
           | .ok v => pure v
           | .error m => return { base with status := .proofFailed, diagnostics := diags.push { code := "E_GATE", message := m } }
+        if arch == "clean" then
+          let laid : Except String (List Backend.CleanArch.File) := do
+            let m ← Backend.CleanArch.analyze e.name e.fileStem v.defs
+            let _ ← Backend.Native.pkgName e.fileStem
+            if target == "python" then
+              let (src, f) ← Backend.PythonIR.emitModuleWithFacade v
+              Backend.CleanArch.Py.files m f src
+            else
+              let (src, info) ← if backend == "verified" then Verified.emitModuleWithInfo v else Backend.IRTS.emitModuleWithInfo v
+              Backend.CleanArch.TS.files m info src
+          match laid with
+          | .ok fs => files := files ++ (fs.map fun x => (x.path, x.content)).toArray
+          | .error m => return errResp req.id .unsupported "E_ARCH" m
+        else
         let emitted := if target == "go" then (do Backend.GoIR.emitModule v (← Backend.Native.pkgName e.fileStem))
           else if target == "rust" then (do let _ ← Backend.Native.pkgName e.fileStem; Backend.RustIR.emitModule v)
+          else if target == "python" then (do let _ ← Backend.Native.pkgName e.fileStem; Backend.PythonIR.emitModule v)
           else if backend == "verified" then Verified.emitModule v else Backend.IRTS.emitModule v
         match emitted with
         | .ok ts =>
           let name := if target == "go" then e.fileStem ++ ".go" else if target == "rust" then e.fileStem ++ ".rs"
+            else if target == "python" then e.fileStem ++ ".py"
             else if e.machine.isSome then e.fileStem ++ ".logic.ts" else e.fileStem ++ ".ts"
           files := files.push (name, ts)
         | .error m => return errResp req.id .unsupported "E_EMIT" m
@@ -597,7 +626,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         | .error d => return errResp req.id .unsupported "E_SCHEMA" d.render
         | .ok t => vs := vs.push (Json.mkObj [("version", (i + 1 : Nat)), ("type", n.toString), ("ir", t.toJson)])
       result := Json.mkObj [("eventSchemas", Json.arr vs)]
-    for (n, c) in files do IO.FS.writeFile (dir / n) c
+    for (n, c) in files do
+      -- ADR-0046: artifacts of a layout live in subdirectories of the staging dir
+      if let some parent := (dir / n).parent then IO.FS.createDirAll parent
+      IO.FS.writeFile (dir / n) c
     -- backend=verified only when every artifact came from the proved compile
     -- (DomainC.Verified.compile_correct); emission stays not_verified.
     let mut ver := if backend == "verified" then { base.verification with backend := "verified" } else base.verification

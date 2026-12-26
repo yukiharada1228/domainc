@@ -1,6 +1,6 @@
 # domainc
 
-Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の TypeScript**・状態遷移図（Mermaid）を生成し、明示した不変条件・安全性を Lean で証明するコンパイラです。特定のアプリケーションフレームワークに依存せず、生成コードは外部ランタイム依存を持ちません。
+Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の TypeScript**（Go・Rust・Python にも出力できます）・状態遷移図（Mermaid）を生成し、明示した不変条件・安全性を Lean で証明するコンパイラです。特定のアプリケーションフレームワークに依存せず、生成コードは外部ランタイム依存を持ちません。`--arch clean` で、生成した純粋関数をドメイン層とするクリーンアーキテクチャの構成（ユースケース・ポート・コントローラ・プレゼンタ）も TypeScript と Python で生成します（ADR-0046）。
 
 > 状態: **P0/P1（有限状態の垂直スライス）**。計画書: [docs/implementation-plan.md](docs/implementation-plan.md)。設計判断: [docs/adr](docs/adr/README.md)。
 
@@ -21,7 +21,7 @@ Go バイナリだけでは動作しません。ビルド済みの Lean worker �
 
 - [elan](https://github.com/leanprover/elan)（`compiler/lean-toolchain` の Lean 4.24.0 を使用）
 - Go 1.26
-- テストのみ: Node.js 24 系と npm（TypeScript 5.9.3 を `tests/ts` に固定）
+- テストのみ: Node.js 24 系と npm（TypeScript 5.9.3 を `tests/ts` に固定）、Rust（`rustc`）、Python 3.9 以降（`python3`。外部パッケージは不要）
 
 ## クイックスタート
 リポジトリのルートで実行します（`scripts/readme-smoke.sh` が CI でこのブロックをそのまま実行します）。
@@ -74,6 +74,16 @@ const r = decide(s, { kind: "deposit", amount: 10n } as Command); // Result<Read
 
 レコードと enum は `export type`（Lean 名の最後の成分）、関数は Lean の引数名を使った位置引数になります。`Domain_Bank_decide(arg)` と `decode_…` / `encode_…` は JSON 境界用のワイヤ形式です。façade は印字だけで意味を持たないため、`emission` と同じく `not_verified` です。
 
+## クリーンアーキテクチャの構成で生成する
+データ付き Decider（`decide` と `replay`）からは、アプリの骨組みごと生成できます（TypeScript と Python。ADR-0046）。
+
+```sh
+domainc generate --entry Domain.Subscription --arch clean --out app
+domainc generate --entry Domain.Subscription --arch clean --target python --out sub_app
+```
+
+`domain/`（生成した純粋関数）、`application/`（コマンドごとのユースケース、イベントストアのポート）、`adapters/`（コントローラ、プレゼンタ、メモリ上のイベントストア）、`main`（Composition Root）ができます。フレームワークやデータベースは含みません。詳しくは [docs/guide.md](docs/guide.md) の 6 章にあります。
+
 ## 実ドメインを書く
 自分の業務ドメインを仕様にしてコードを生成し、アプリから使うまでの手順は [docs/guide.md](docs/guide.md) にあります（例: `examples/subscription/`）。不変条件の証明の定型は [docs/proof-recipe.md](docs/proof-recipe.md) にあります。
 
@@ -84,7 +94,7 @@ const r = decide(s, { kind: "deposit", amount: 10n } as Command); // Result<Read
 | `doctor` | toolchain の固定、`lean`/`lake`、worker、プロトコル、Lean のバージョンを点検 |
 | `check` | ビルド済みの成果物の公理監査と lowering の検査（古いビルドは拒否） |
 | `verify` | ソースを再エラボレートし、失敗した義務と未解決ゴールを報告（`--format sarif` で IDE・code scanning 向けの SARIF を出力） |
-| `generate` | 検証ゲートを通ったエントリから TS・Mermaid を生成（`--backend verified` で、純粋関数を意味保存が証明済みのコンパイラで出力。`--target go|rust` で状態機械を Go/Rust に出力） |
+| `generate` | 検証ゲートを通ったエントリから TS・Mermaid を生成（`--backend verified` で、純粋関数を意味保存が証明済みのコンパイラで出力。`--target go|rust` で状態機械と純粋関数を Go/Rust に、`--target python` で純粋関数を Python に出力。`--arch clean` で、純粋関数をドメイン層とするクリーンアーキテクチャの構成を TypeScript / Python で出力） |
 | `explore` | 有限の到達可能性。最短の反例、上限に達したら inconclusive |
 | `testgen` | fixture（bigint は十進文字列、期待値は Lean の参照意味論） |
 | `version` | CLI・プロトコル・コンパイラのバージョン |
