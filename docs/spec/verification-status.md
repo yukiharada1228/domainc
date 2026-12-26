@@ -89,3 +89,7 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 - 証明済み（Lean kernel）: プロセスのクラッシュ（写しを失って再開）と Read Model の消失が、いつ・何回起きても、不変条件は保たれる（`freachable_inv`、`freachable_safe`、`freachable_read_model`）。故障は保存されたイベントを変えない（`Fault.stream_eq`）。どの状態からでも、1 回邪魔されずに追いつけば、Read Model はイベント列全体の Projection になる（`recover`）。
 - Subscription への具体化: `runtime_money_safe`・`runtime_billing_refunded_le_charged`（故障を含む形に強めた）、`runtime_billing_recovers`。
 - 証明されて**いない**こと: 1 手の途中での停止、イベントストアの消失、コマンドの再送による二重適用、活性。生成した層については、故障を含むトレースでの検査だけ（ADR-0050）。
+
+## コマンド ID（ADR-0052）
+- 証明済み（Lean kernel）: コマンド ID を追記と同じ不可分な書き込みで記録する系では、到達可能なすべての状態で、記録された ID に重複がない（`applied_at_most_once`）。イベント列は記録された追記の並びに等しい（`stream_is_log`）。ID ごとの記録は変わらない（`IStep.result_stable`）。ID がなければ送り直しで二重に適用されること（`resent_command_applies_twice`）と、ID があれば 1 回であること（`resent_command_with_id_applies_once`）も、カウンタの例で示している。
+- 証明されて**いない**こと: 生成した層と自分で書いたアダプタが、ID の記録を追記と原子的に行うこと（生成したメモリ上のストアについては、送り直しを含むトレースで検査している）。最初の試行と同じ答えが返ること（保証するのは、効果が高々 1 回であること）。

@@ -276,7 +276,9 @@ func TestCleanArchitecture(t *testing.T) {
 				}
 			}
 			for _, id := range []string{"runtime.model.reachable_inv", "runtime.model.reachable_safe", "runtime.model.stream_prefix", "runtime.model.append_decided_on_stream",
-				"runtime.model.freachable_inv", "runtime.model.freachable_safe", "runtime.model.fault_keeps_stream"} {
+				"runtime.model.freachable_inv", "runtime.model.freachable_safe", "runtime.model.fault_keeps_stream",
+				"runtime.model.applied_at_most_once", "runtime.model.stream_is_log", "runtime.model.result_stable", "runtime.model.ireachable_freachable",
+				"runtime.model.resent_command_applies_twice", "runtime.model.resent_command_with_id_applies_once"} {
 				if !proved[id] {
 					t.Errorf("%s %s: manifest lacks the proved obligation %s", d.name, backend, id)
 				}
@@ -444,6 +446,7 @@ func TestRuntimeConformance(t *testing.T) {
 	type result struct {
 		Traces, Steps, Failures int
 		Outcomes                map[string]int
+		WithoutCommandIds       string
 	}
 	parse := func(out []byte) result {
 		var r result
@@ -496,7 +499,8 @@ func TestRuntimeConformance(t *testing.T) {
 		}
 		// the traces exercise every outcome of the model, also the two refused writes
 		// ... and the faults (ADR-0051): a process crashing, the read model lost
-		for _, o := range []string{"accepted", "rejected", "conflict", "saved", "refused", "crashed", "lost"} {
+		// ... and a command sent again with its id (ADR-0052)
+		for _, o := range []string{"accepted", "rejected", "conflict", "saved", "refused", "crashed", "lost", "duplicate"} {
 			if fx.Outcomes[o] == 0 {
 				t.Errorf("%s: no %q step in the traces: %v", d.name, o, fx.Outcomes)
 			}
@@ -520,7 +524,8 @@ func TestRuntimeConformance(t *testing.T) {
 		}
 		for who, r := range map[string]result{"typescript": runTS(), "python": runPy()} {
 			if r.Failures != 0 || r.Steps == 0 || r.Traces != len(fx.Traces) ||
-				r.Outcomes["accepted"] != fx.Outcomes["accepted"] || r.Outcomes["conflict"] != fx.Outcomes["conflict"] || r.Outcomes["rejected"] != fx.Outcomes["rejected"] {
+				r.Outcomes["accepted"] != fx.Outcomes["accepted"] || r.Outcomes["conflict"] != fx.Outcomes["conflict"] || r.Outcomes["rejected"] != fx.Outcomes["rejected"] ||
+				r.Outcomes["duplicate"] != fx.Outcomes["duplicate"] || r.WithoutCommandIds != "refused with an id, works without" {
 				t.Errorf("%s %s does not follow the runtime model: %+v (model outcomes %v)", d.name, who, r, fx.Outcomes)
 			}
 		}
@@ -538,6 +543,9 @@ func TestRuntimeConformance(t *testing.T) {
 			{pkg + "/adapters/gateways/in_memory_event_store.py", "!= expected_version:", "!= expected_version and False:", "python"},
 			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "!= expected_position:", "!= expected_position and False:", "python"},
 			{pkg + "/application/read_models.py", "[snapshot.position :]", "[snapshot.position + 1 :]", "python"},
+			// a store that does not record command ids applies a re-sent command again
+			{"ts/dist/adapters/gateways/in_memory_event_store.js", "ofAggregate.set(commandId, [...events]);", ";", "typescript"},
+			{pkg + "/adapters/gateways/in_memory_event_store.py", "self._commands[(aggregate_id, command_id)] = tuple(events)", "pass", "python"},
 			// a lost read model must be rebuilt from the initial model, not from a remembered one
 			{"ts/dist/adapters/gateways/in_memory_read_model_store.js", "?.position ?? 0) !== expectedPosition", "?.position ?? 1) !== expectedPosition", "typescript"},
 			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "(0 if current is None else current.position)", "(1 if current is None else current.position)", "python"},

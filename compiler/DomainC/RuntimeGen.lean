@@ -37,13 +37,17 @@ structure Step where
   proc : Nat
   /-- For a command: the value (fixture format). -/
   command : Option Json := none
+  /-- For a command: its command id, if it carries one (ADR-0052). -/
+  commandId : Option String := none
 
 /-- Pseudo-random actions of `nProc` processes; commands are drawn from
 `pool`, preferring one the process's copy of the stream accepts. -/
 def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed nProc len : Nat) : List Step := Id.run do
   let P : DataDecider.Projection Json Json := { initial := Json.null, apply := fun m _ => m }
-  let mut s : Runtime.Sys Nat Json Json := Runtime.init P
+  let mut s : Runtime.ISys String Nat Json Json := ⟨Runtime.init P, []⟩
   let mut out : List Step := []
+  -- commands sent with an id so far (a later step may send one of them again)
+  let mut sent : Array (String × Json) := #[]
   for k in [0:len] do
     let r := (TestGen.mix64 (UInt64.ofNat (seed * 7919 + k * 104729 + 1))).toNat
     let i := (r / 100) % nProc
@@ -51,16 +55,16 @@ def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed 
     -- ADR-0051: now and then a process crashes, or the read model is lost
     if pick ≥ 97 then
       out := out ++ [{ op := "loseReadModel", proc := i }]
-      s := (Runtime.exec D P s .loseReadModel).1
+      s := (Runtime.iexec D P s (.other .loseReadModel)).1
     else if pick ≥ 91 then
       out := out ++ [{ op := "crash", proc := i }]
-      s := (Runtime.exec D P s (.crash i)).1
+      s := (Runtime.iexec D P s (.other (.crash i))).1
     else if pick < 22 then
       out := out ++ [{ op := "readStream", proc := i }]
-      s := (Runtime.exec D P s (.readStream i)).1
+      s := (Runtime.iexec D P s (.other (.readStream i))).1
     else if pick < 66 && pool.size > 0 then
       let start := (r / 10000) % pool.size
-      let state := D.replay (s.procs i).known
+      let state := D.replay (s.sys.procs i).known
       -- three times in four: a command the copy accepts, if the pool has one
       let wantOk := (r / 1000000) % 4 != 0
       let mut c := pool[start]!
@@ -70,16 +74,30 @@ def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed 
           if (D.decide state cand).toOption.isSome then
             c := cand
             break
-      out := out ++ [{ op := "command", proc := i, command := some c }]
-      let (s', o) := Runtime.exec D P s (.command i c)
-      -- the generated use case updates the read models right after an accepted append
-      s := if o == .accepted then (Runtime.exec D P s' (.save i)).1 else s'
+      -- ADR-0052: half of the commands carry an id; one in three of those is an
+      -- earlier command sent again (by any process), with its id
+      let mode := (r / 100000000) % 6
+      let mut k : Option String := none
+      if mode < 3 then
+        if mode == 0 && sent.size > 0 then
+          let (k0, c0) := sent[(r / 1000000000) % sent.size]!
+          k := some k0
+          c := c0
+        else
+          let fresh := s!"c{sent.size}"
+          k := some fresh
+          sent := sent.push (fresh, c)
+      out := out ++ [{ op := "command", proc := i, command := some c, commandId := k }]
+      let (s', o) := Runtime.iexec D P s (.command i k c)
+      -- the generated use case updates the read models right after an accepted
+      -- append, and catches them up when it answers a duplicate
+      s := if o == .accepted || o == .duplicate then (Runtime.iexec D P s' (.other (.save i))).1 else s'
     else if pick < 82 then
       out := out ++ [{ op := "readSnap", proc := i }]
-      s := (Runtime.exec D P s (.readSnap i)).1
+      s := (Runtime.iexec D P s (.other (.readSnap i))).1
     else
       out := out ++ [{ op := "save", proc := i }]
-      s := (Runtime.exec D P s (.save i)).1
+      s := (Runtime.iexec D P s (.other (.save i))).1
   return out
 
 /-- The runtime fixtures of an entry: traces with the expected contents of
@@ -113,50 +131,52 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
   for t in [0:nTraces] do
     let steps := chooseSteps D pool t nProc len
     -- one run of the model per read model (the stream part is the same in each)
-    let mut sys : List (Runtime.Sys Nat Json Json) := (if models.isEmpty then [trivial] else models.map (·.2)).map Runtime.init
+    let mut sys : List (Runtime.ISys String Nat Json Json) :=
+      (if models.isEmpty then [trivial] else models.map (·.2)).map fun P => ⟨Runtime.init P, []⟩
     let projs := if models.isEmpty then [trivial] else models.map (·.2)
     let mut out : Array Json := #[]
     for st in steps do
-      let before := (sys.head?.map (·.stream.length)).getD 0
+      let before := (sys.head?.map (·.sys.stream.length)).getD 0
       let mut outcome := "read"
-      let mut next : List (Runtime.Sys Nat Json Json) := []
+      let mut next : List (Runtime.ISys String Nat Json Json) := []
       for (P, s) in projs.zip sys do
-        let (s', o) : Runtime.Sys Nat Json Json × Runtime.Outcome := match st.op, st.command with
-          | "readStream", _ => Runtime.exec D P s (.readStream st.proc)
-          | "readSnap", _ => Runtime.exec D P s (.readSnap st.proc)
-          | "save", _ => Runtime.exec D P s (.save st.proc)
-          | "crash", _ => Runtime.exec D P s (.crash st.proc)
-          | "loseReadModel", _ => Runtime.exec D P s .loseReadModel
+        let (s', o) : Runtime.ISys String Nat Json Json × Runtime.Outcome := match st.op, st.command with
+          | "readStream", _ => Runtime.iexec D P s (.other (.readStream st.proc))
+          | "readSnap", _ => Runtime.iexec D P s (.other (.readSnap st.proc))
+          | "save", _ => Runtime.iexec D P s (.other (.save st.proc))
+          | "crash", _ => Runtime.iexec D P s (.other (.crash st.proc))
+          | "loseReadModel", _ => Runtime.iexec D P s (.other .loseReadModel)
           | _, some c =>
-            let (s₁, o₁) := Runtime.exec D P s (.command st.proc c)
-            if o₁ == .accepted then ((Runtime.exec D P s₁ (.save st.proc)).1, o₁) else (s₁, o₁)
+            let (s₁, o₁) := Runtime.iexec D P s (.command st.proc st.commandId c)
+            if o₁ == .accepted || o₁ == .duplicate then ((Runtime.iexec D P s₁ (.other (.save st.proc))).1, o₁) else (s₁, o₁)
           | _, none => (s, .read)
         outcome := o.name
         next := next ++ [s']
       sys := next
       let some s0 := sys.head? | throw "runtime fixtures: no system"
-      let appended ← (s0.stream.drop before).mapM (CleanArch.plainOfWire m.event)
+      let appended ← (s0.sys.stream.drop before).mapM (CleanArch.plainOfWire m.event)
       let rms ← (models.zip sys).mapM fun ((r, _), s) => do
-        return (r.name, Json.mkObj [("position", (s.rm.2 : Nat)), ("model", ← CleanArch.plainOfWire r.ty s.rm.1)])
-      let expect := Json.mkObj [("version", (s0.stream.length : Nat)), ("appended", Json.arr appended.toArray),
+        return (r.name, Json.mkObj [("position", (s.sys.rm.2 : Nat)), ("model", ← CleanArch.plainOfWire r.ty s.sys.rm.1)])
+      let expect := Json.mkObj [("version", (s0.sys.stream.length : Nat)), ("appended", Json.arr appended.toArray),
         ("readModels", Json.mkObj rms)]
       let base : List (String × Json) := [("op", st.op), ("proc", (st.proc : Nat)), ("expect", expect)]
       let extra ← match st.command with
         | some c => do
           let (uc, req) ← CleanArch.requestOfCommand m c
           counts := bump counts outcome
-          pure [("useCase", Json.str uc), ("request", req), ("outcome", Json.str outcome)]
+          pure ([("useCase", Json.str uc), ("request", req), ("outcome", Json.str outcome)] ++
+            (st.commandId.map fun k => ("commandId", Json.str k)).toList)
         | none => do
           if st.op == "save" || st.op == "crash" || st.op == "loseReadModel" then counts := bump counts outcome
           pure []
       out := out.push (Json.mkObj (base ++ extra))
     -- the stored stream replays to the same state through `replay` as through the fold
     let some sEnd := sys.head? | throw "runtime fixtures: no system"
-    let viaReplay ← rep.evalJson (Json.arr sEnd.stream.toArray)
-    unless viaReplay == D.replay sEnd.stream do
+    let viaReplay ← rep.evalJson (Json.arr sEnd.sys.stream.toArray)
+    unless viaReplay == D.replay sEnd.sys.stream do
       throw s!"runtime fixtures: {m.replayId} differs from the fold of evolve over the trace's events"
     traces := traces.push (Json.mkObj [("steps", Json.arr out), ("state", ← CleanArch.plainOfWire m.state viaReplay)])
-  return Json.mkObj [("kind", "runtime"), ("entry", m.entry), ("idField", m.idKey), ("processes", (nProc : Nat)),
+  return Json.mkObj [("kind", "runtime"), ("entry", m.entry), ("idField", m.idKey), ("commandIdField", m.cmdIdKey), ("processes", (nProc : Nat)),
     ("readModels", Json.arr (m.readModels.map fun r => Json.str r.name).toArray),
     ("outcomes", Json.mkObj (counts.map fun (k, n) => (k, (n : Nat)))), ("traces", Json.arr traces)]
 

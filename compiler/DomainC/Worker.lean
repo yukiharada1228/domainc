@@ -121,7 +121,14 @@ def runtimeObligations : List (String × Name) := [
   -- ADR-0051: with crashes and a lost read model
   ("runtime.model.freachable_inv", ``DomainC.Runtime.freachable_inv),
   ("runtime.model.freachable_safe", ``DomainC.Runtime.freachable_safe),
-  ("runtime.model.fault_keeps_stream", ``DomainC.Runtime.Fault.stream_eq)]
+  ("runtime.model.fault_keeps_stream", ``DomainC.Runtime.Fault.stream_eq),
+  -- ADR-0052: command ids
+  ("runtime.model.resent_command_applies_twice", ``DomainC.Runtime.resent_command_applies_twice),
+  ("runtime.model.resent_command_with_id_applies_once", ``DomainC.Runtime.resent_command_with_id_applies_once),
+  ("runtime.model.applied_at_most_once", ``DomainC.Runtime.applied_at_most_once),
+  ("runtime.model.stream_is_log", ``DomainC.Runtime.stream_is_log),
+  ("runtime.model.result_stable", ``DomainC.Runtime.IStep.result_stable),
+  ("runtime.model.ireachable_freachable", ``DomainC.Runtime.ireachable_freachable)]
 
 def runtimeReadModelObligations : List (String × Name) := [
   ("runtime.model.read_model_is_projection", ``DomainC.Runtime.read_model_is_projection),

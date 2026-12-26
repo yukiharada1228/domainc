@@ -405,13 +405,13 @@ inductive Action (C : Type) where
   | loseReadModel
 
 inductive Outcome where
-  | read | accepted | rejected | conflict | saved | refused | crashed | lost
+  | read | accepted | rejected | conflict | saved | refused | crashed | lost | duplicate
   deriving DecidableEq, Repr
 
 def Outcome.name : Outcome → String
   | .read => "read" | .accepted => "accepted" | .rejected => "rejected"
   | .conflict => "conflict" | .saved => "saved" | .refused => "refused"
-  | .crashed => "crashed" | .lost => "lost"
+  | .crashed => "crashed" | .lost => "lost" | .duplicate => "duplicate"
 
 def exec (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) : Action C → Sys Nat Ev R × Outcome
   | .readStream i => ({ s with procs := upd s.procs i { s.procs i with known := s.stream } }, .read)
@@ -469,5 +469,255 @@ theorem execAll_reachable (D : DataDecider S C E Ev) (P : Projection Ev R) {s : 
     rcases exec_sound D P s a with h | h
     · rw [h]; exact r
     · exact .step r h
+
+/-! ## Command ids: a re-sent command is applied at most once (ADR-0052)
+
+After a crash the caller does not know whether its command was applied, and
+sends it again. In the model so far the second copy is decided again on the
+stream as it then is, and unless the domain refuses it, its events are
+appended a second time (`resent_command_applies_twice`).
+
+With a command id the store records, in the same atomic append, which id
+produced which events, and refuses an id it has recorded. `ISys` adds that
+record (`log`) to the system; the stream is the concatenation of the recorded
+batches. Appends without an id are recorded without one and are not
+protected. -/
+
+/-- The system with the record of appends: who (which command id, if any)
+appended which events, in order. -/
+structure ISys (K Pid Ev R : Type) where
+  sys : Sys Pid Ev R
+  log : List (Option K × List Ev)
+
+/-- The command ids recorded so far. -/
+def ids {K : Type} (log : List (Option K × List Ev)) : List K := log.filterMap (·.1)
+
+/-- The events of the recorded appends, in order. -/
+def flat {K : Type} (log : List (Option K × List Ev)) : List Ev := log.flatMap (·.2)
+
+/-- What the command with id `k` appended, if it was applied. -/
+def resultOf {K : Type} [DecidableEq K] (log : List (Option K × List Ev)) (k : K) : Option (List Ev) :=
+  (log.find? (fun e => e.1 = some k)).map (·.2)
+
+/-- The system after process `i` appended `evs` (as in `Step.append`). -/
+def appended [DecidableEq Pid] (s : Sys Pid Ev R) (i : Pid) (evs : List Ev) : Sys Pid Ev R :=
+  { s with stream := s.stream ++ evs, procs := upd s.procs i { s.procs i with known := s.stream ++ evs } }
+
+/-- Steps of the system with command ids. `append` is the conditional append
+that also refuses a recorded id; `duplicate` is that refusal (or the check
+before deciding); `plain` is every step that does not append. -/
+inductive IStep {K : Type} [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R) :
+    ISys K Pid Ev R → ISys K Pid Ev R → Prop
+  | plain (s : ISys K Pid Ev R) (t : Sys Pid Ev R) :
+      FStep D P s.sys t → t.stream = s.sys.stream → IStep D P s ⟨t, s.log⟩
+  | append (s : ISys K Pid Ev R) (i : Pid) (k : Option K) (c : C) (evs : List Ev) :
+      D.decide (D.replay (s.sys.procs i).known) c = .ok evs →
+      (s.sys.procs i).known.length = s.sys.stream.length →
+      (∀ k', k = some k' → k' ∉ ids s.log) →
+      IStep D P s ⟨appended s.sys i evs, s.log ++ [(k, evs)]⟩
+  | duplicate (s : ISys K Pid Ev R) (k : K) : k ∈ ids s.log → IStep D P s s
+
+inductive IReachable {K : Type} [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R) :
+    ISys K Pid Ev R → Prop
+  | init : IReachable D P ⟨init P, []⟩
+  | step {s t : ISys K Pid Ev R} : IReachable D P s → IStep D P s t → IReachable D P t
+
+/-- The record and the stream agree, and no id is recorded twice. -/
+structure IInv {K : Type} (s : ISys K Pid Ev R) : Prop where
+  stream : s.sys.stream = flat s.log
+  nodup : (ids s.log).Nodup
+
+section
+variable {K : Type} [DecidableEq Pid] {D : DataDecider S C E Ev} {P : Projection Ev R}
+
+/-- A step with command ids is a step of the system without them, or changes
+nothing there: everything proved for `FReachable` carries over. -/
+theorem IStep.sys {s t : ISys K Pid Ev R} (st : IStep D P s t) : t.sys = s.sys ∨ FStep D P s.sys t.sys := by
+  cases st with
+  | plain t f _ => exact .inr f
+  | append i k c evs hdec hl _ => exact .inr (.inl (.append s.sys i c evs hdec hl))
+  | duplicate k _ => exact .inl rfl
+
+theorem ireachable_freachable {s : ISys K Pid Ev R} (r : IReachable D P s) : FReachable D P s.sys := by
+  induction r with
+  | init => exact .init
+  | step _ st ih =>
+    rcases st.sys with h | h
+    · rw [h]; exact ih
+    · exact .step ih h
+
+theorem IStep.iinv {s t : ISys K Pid Ev R} (h : IInv s) (st : IStep D P s t) : IInv t := by
+  cases st with
+  | plain t _ hs => exact ⟨by rw [hs]; exact h.stream, h.nodup⟩
+  | append i k c evs _ _ hk =>
+    refine ⟨by simp [appended, flat, h.stream], ?_⟩
+    cases k with
+    | none => simpa [ids] using h.nodup
+    | some k' =>
+      have hk' := hk k' rfl
+      simp only [ids, List.filterMap_append, List.filterMap_cons, List.filterMap_nil] at hk' ⊢
+      exact List.nodup_append.2 ⟨h.nodup, by simp, by
+        intro a ha b hb
+        simp at hb
+        subst hb
+        intro hab
+        exact hk' (hab ▸ ha)⟩
+  | duplicate k _ => exact h
+
+theorem ireachable_iinv {s : ISys K Pid Ev R} (r : IReachable D P s) : IInv s := by
+  induction r with
+  | init => exact ⟨rfl, by simp [ids]⟩
+  | step _ st ih => exact IStep.iinv ih st
+
+/-- At most once: however often a command is re-sent, by whichever process,
+after whatever crashes, its id is recorded at most once: its events were
+appended at most once. -/
+theorem applied_at_most_once {s : ISys K Pid Ev R} (r : IReachable D P s) : (ids s.log).Nodup :=
+  (ireachable_iinv r).nodup
+
+/-- The stream is exactly the recorded appends, in order. -/
+theorem stream_is_log {s : ISys K Pid Ev R} (r : IReachable D P s) : s.sys.stream = flat s.log :=
+  (ireachable_iinv r).stream
+
+/-- The record only grows. -/
+theorem IStep.log_prefix {s t : ISys K Pid Ev R} (st : IStep D P s t) : s.log <+: t.log := by
+  cases st <;> first | exact List.prefix_refl _ | exact List.prefix_append _ _
+
+/-- The answer to a re-sent command never changes: what a command id
+appended stays what it appended. -/
+theorem IStep.result_stable [DecidableEq K] {s t : ISys K Pid Ev R} (st : IStep D P s t) {k : K} {evs : List Ev}
+    (h : resultOf s.log k = some evs) : resultOf t.log k = some evs := by
+  obtain ⟨rest, hr⟩ := st.log_prefix
+  simp only [resultOf] at h ⊢
+  rw [← hr, List.find?_append]
+  cases hf : s.log.find? (fun e => e.1 = some k) with
+  | none => simp [hf] at h
+  | some e => simpa [hf] using h
+
+/-- Business invariants hold for the stored events with command ids too. -/
+theorem ireachable_safe (InvS : S → Prop) (h0 : InvS D.initial)
+    (pres : ∀ s c t, InvS s → D.step s c = .ok t → InvS t)
+    {s : ISys K Pid Ev R} (r : IReachable D P s) : InvS (D.replay s.sys.stream) :=
+  freachable_safe InvS h0 pres (ireachable_freachable r)
+
+end
+
+/-! ### The model with command ids as a function -/
+
+/-- An action with command ids: a command with an optional id, or any other
+action (`.command` there is a command without an id). -/
+inductive IAction (K C : Type) where
+  | command (i : Nat) (k : Option K) (c : C)
+  | other (a : Action C)
+
+/-- Whether a command id (if any) is already recorded. -/
+def recorded {K : Type} [DecidableEq K] (log : List (Option K × List Ev)) : Option K → Bool
+  | some k => decide (k ∈ ids log)
+  | none => false
+
+def iexecCommand {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (s : ISys K Nat Ev R)
+    (i : Nat) (k : Option K) (c : C) : ISys K Nat Ev R × Outcome :=
+  if recorded s.log k then (s, .duplicate)
+  else match D.decide (D.replay (s.sys.procs i).known) c with
+    | .error _ => (s, .rejected)
+    | .ok evs =>
+      if (s.sys.procs i).known.length = s.sys.stream.length then
+        (⟨appended s.sys i evs, s.log ++ [(k, evs)]⟩, .accepted)
+      else (s, .conflict)
+
+def iexec {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (P : Projection Ev R) (s : ISys K Nat Ev R) :
+    IAction K C → ISys K Nat Ev R × Outcome
+  | .command i k c => iexecCommand D s i k c
+  | .other (.command i c) => iexecCommand D s i none c
+  | .other a => (⟨(exec D P s.sys a).1, s.log⟩, (exec D P s.sys a).2)
+
+theorem iexecCommand_sound {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (P : Projection Ev R)
+    (s : ISys K Nat Ev R) (i : Nat) (k : Option K) (c : C) :
+    (iexecCommand D s i k c).1 = s ∨ IStep D P s (iexecCommand D s i k c).1 := by
+  unfold iexecCommand
+  by_cases hd : recorded s.log k = true
+  · simp [hd]
+  · simp only [hd]
+    cases hdec : D.decide (D.replay (s.sys.procs i).known) c with
+    | error e => exact .inl rfl
+    | ok evs =>
+      by_cases hl : (s.sys.procs i).known.length = s.sys.stream.length
+      · simp only [hl, if_true]
+        refine .inr (.append s i k c evs hdec hl ?_)
+        intro k' hk hmem
+        subst hk
+        exact hd (by simp [recorded, hmem])
+      · simp [hl]
+
+/-- A non-command action does not touch the stream. -/
+theorem exec_stream_eq (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (a : Action C)
+    (h : ∀ i c, a ≠ .command i c) : (exec D P s a).1.stream = s.stream := by
+  cases a with
+  | command i c => exact absurd rfl (h i c)
+  | save i =>
+    simp only [exec]
+    by_cases hp : (s.procs i).snap.2 = s.rm.2 <;> simp [hp]
+  | _ => rfl
+
+/-- Every action of `iexec` is a step of the model with command ids, or
+changes nothing. -/
+theorem iexec_sound {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (P : Projection Ev R)
+    (s : ISys K Nat Ev R) (a : IAction K C) : (iexec D P s a).1 = s ∨ IStep D P s (iexec D P s a).1 := by
+  cases a with
+  | command i k c => exact iexecCommand_sound D P s i k c
+  | other a =>
+    cases a with
+    | command i c => exact iexecCommand_sound D P s i none c
+    | readStream i =>
+      exact .inr (.plain s _ (.inl (.readStream s.sys i)) rfl)
+    | readSnap i =>
+      exact .inr (.plain s _ (.inl (.readSnap s.sys i)) rfl)
+    | crash i =>
+      exact .inr (.plain s _ (.inr (.crash s.sys i)) rfl)
+    | loseReadModel =>
+      exact .inr (.plain s _ (.inr (.loseReadModel s.sys)) rfl)
+    | save i =>
+      rcases exec_sound D P s.sys (.save i) with h | h
+      · left
+        show (⟨(exec D P s.sys (.save i)).1, s.log⟩ : ISys K Nat Ev R) = s
+        rw [h]
+      · exact .inr (.plain s _ h (exec_stream_eq D P s.sys (.save i) (by intro i c hc; cases hc)))
+
+def iexecAll {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (P : Projection Ev R) (s : ISys K Nat Ev R)
+    (as : List (IAction K C)) : ISys K Nat Ev R :=
+  as.foldl (fun s a => (iexec D P s a).1) s
+
+theorem iexecAll_reachable {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (P : Projection Ev R)
+    {s : ISys K Nat Ev R} (r : IReachable D P s) (as : List (IAction K C)) : IReachable D P (iexecAll D P s as) := by
+  induction as generalizing s with
+  | nil => exact r
+  | cons a as ih =>
+    simp only [iexecAll, List.foldl_cons]
+    apply ih
+    rcases iexec_sound D P s a with h | h
+    · rw [h]; exact r
+    · exact .step r h
+
+/-! ### The problem and its fix, on a counter -/
+
+/-- A counter: every command is accepted and adds one event. -/
+def counter : DataDecider Nat Unit Unit Unit := { initial := 0, decide := fun _ _ => .ok [()], evolve := fun n _ => n + 1 }
+
+def noModel : Projection Unit Unit := { initial := (), apply := fun _ _ => () }
+
+/-- Without ids: a process appends, crashes, reads again and sends the same
+command again. It is applied twice. -/
+theorem resent_command_applies_twice :
+    ∃ s : Sys Nat Unit Unit, FReachable counter noModel s ∧ s.stream = [(), ()] :=
+  ⟨execAll counter noModel (init noModel) [.readStream 0, .command 0 (), .crash 0, .readStream 0, .command 0 ()],
+   execAll_reachable counter noModel .init _, rfl⟩
+
+/-- With the same id on both copies: the second is refused as a duplicate and
+the stream has the one event. -/
+theorem resent_command_with_id_applies_once :
+    ∃ s : ISys Nat Nat Unit Unit, IReachable counter noModel s ∧ s.sys.stream = [()] ∧ ids s.log = [7] :=
+  ⟨iexecAll counter noModel ⟨init noModel, []⟩
+      [.other (.readStream 0), .command 0 (some 7) (), .other (.crash 0), .other (.readStream 0), .command 0 (some 7) ()],
+   iexecAll_reachable counter noModel .init _, rfl, rfl⟩
 
 end DomainC.Runtime

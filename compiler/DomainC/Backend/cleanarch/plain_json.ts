@@ -206,12 +206,20 @@ export function toPlain(d: PlainDesc, v: unknown): JsonValue {
 }
 
 /** A request: an object with the aggregate id (a non-empty string) under
-`idField` and the input fields of `d`. */
-export function parseRequest(idField: string, d: RecordDesc, j: unknown): Parsed<Record<string, unknown>> {
+`idField` and the input fields of `d`. With `commandIdField`, the request may
+also carry a command id (a non-empty string) under that name. */
+export function parseRequest(idField: string, d: RecordDesc, j: unknown, commandIdField?: string): Parsed<Record<string, unknown>> {
   if (!isObject(j)) return fail("", "expected an object");
-  const problem = keyProblem(j, [idField, ...d.fs]);
+  const withCommandId = commandIdField !== undefined && has(j, commandIdField);
+  const problem = keyProblem(j, withCommandId ? [idField, ...d.fs, commandIdField] : [idField, ...d.fs]);
   if (problem !== undefined) return fail("", problem);
   const id = j[idField];
   if (typeof id !== "string" || id === "") return fail(idField, "expected a non-empty string");
-  return fields(d, j, "", { [idField]: id });
+  const into: Record<string, unknown> = { [idField]: id };
+  if (withCommandId) {
+    const commandId = j[commandIdField];
+    if (typeof commandId !== "string" || commandId === "") return fail(commandIdField, "expected a non-empty string");
+    into[commandIdField] = commandId;
+  }
+  return fields(d, j, "", into);
 }

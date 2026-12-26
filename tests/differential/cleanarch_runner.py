@@ -31,8 +31,11 @@ def main() -> int:
                 return s
             return ports.EventStream(tuple(s.events)[:-1], s.version - 1)
 
-        def append(self, aggregate_id, expected_version, events):
-            return self.inner.append(aggregate_id, expected_version, events)
+        def append(self, aggregate_id, expected_version, events, command_id=None):
+            return self.inner.append(aggregate_id, expected_version, events, command_id)
+
+        def find_command(self, aggregate_id, command_id):
+            return self.inner.find_command(aggregate_id, command_id)
 
     # ADR-0048: with "failProjection": true saving a read model raises during
     # this step; with "contendProjection": true the first save of the step is

@@ -273,6 +273,7 @@ app/
   - `accepted`: イベント・新しい状態・版
   - `rejected`: ドメインのエラー
   - `conflict`: ほかの書き込みが先に入った（期待した版と実際の版）
+  - `duplicate`: 同じ `commandId` のコマンドがすでに適用されている（下の「コマンドの送り直し」）
   - `invalid`: リクエストの形が違う（どのフィールドかをメッセージで示す）
 - **リクエストと ViewModel の JSON**: Nat / Int は 10 進の文字列です（リクエストでは、安全な整数なら数値でも受け付けます）。TypeScript と Python で同じ形式です。イベントを保存する形式ではありません。保存には、ドメインのモジュールの `encodeEvent` / `encode_event`（ワイヤ形式）を使ってください。
 - **自分で書くもの**: データベースに保存するなら、`EventStore` のポートを実装したアダプタを書き、`createController(store)` / `create_controller(store)` に渡します。HTTP などの通信は、コントローラを呼ぶ層として生成物の外に書きます。
@@ -349,6 +350,22 @@ theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid E
 - 版を条件とする追記と、position を条件とする保存が、ストアの側で原子的に行われる。
 - イベント列の版は、イベントの件数に等しい。
 - イベントストアに保存したものは失われない（Read Model のストアは、失われても作り直せます）。
+
+### コマンドの送り直し（コマンド ID。ADR-0052）
+タイムアウトやクラッシュのあと、呼び出し側は結果を知らないまま同じコマンドを送り直します。リクエストに `commandId`（空でない文字列）を付けると、同じ ID のコマンドは高々 1 回だけ適用されます。
+
+```ts
+await controller.startTrial({ aggregateId: "sub-1", plan: "basic", day: 1, commandId: "cmd-1" });  // accepted
+await controller.startTrial({ aggregateId: "sub-1", plan: "basic", day: 1, commandId: "cmd-1" });  // duplicate
+// { status: "duplicate", aggregateId: "sub-1", events: [{ kind: "trialStarted", plan: "basic" }], readModelsCurrent: true }
+```
+
+- `duplicate` は、その ID が最初に追記したイベントを返します。何も追記しません。Read Model があれば、このときに追いつかせます。
+- `commandId` は省略できます。省略すると、これまでと同じ動作です（送り直しは、そのときの状態でもう一度判定されます）。
+- ID は、呼び出し側が 1 つの意図に 1 つ付けます。同じ ID を別の内容に使うと、2 つ目は重複として扱われます。ID は集約ごとに記録します。
+- 拒否されたコマンドは記録しません。
+- **自分でイベントストアのアダプタを書くとき**: `append` の 4 番目の引数 `commandId` を受け取り、**イベントの追記と同じトランザクションで** ID を記録し、記録済みの ID なら何も追記せずに「記録済み」（そのときのイベントつき）を返します。`findCommand` / `find_command` も実装します。SQL なら、同じトランザクションで `(aggregate_id, command_id)` に一意制約のある行を挿入します。`findCommand` のないストアに `commandId` つきのリクエストが来ると、ユースケースは例外を送出します（黙って二重に適用しないため）。
+- モデルでは、どう送り直しても、どうクラッシュしても、1 つの ID の追記が高々 1 回であることを証明しています（`Runtime.applied_at_most_once`）。
 
 ### モデルと生成した層の対応を検査する（ADR-0050）
 `domainc testgen --runtime` は、上のモデルを実行したトレース（`<stem>.runtime.fixtures.json`）を出力します。2 つの処理の手（読む・コマンド・Read Model の保存）を並べ、各手のあとにストアが持つべき中身（イベント列の版、追記されたイベント、Read Model と position）を記録したものです。
