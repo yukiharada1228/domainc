@@ -1,6 +1,6 @@
 # ADR-0046: Python バックエンド（純粋関数と façade）
 
-- 状態: Proposed（2026-12-27。既定案で実装した。所有者の確認待ち）
+- 状態: Accepted（2026-12-27 所有者が既定案を追認）
 - 関連: ADR-0025（Go / Rust バックエンド）、ADR-0040（Go / Rust の façade）、ADR-0032（TS の façade）、ADR-0030（emission は not_verified）、ADR-0047（クリーンアーキテクチャの構成）
 
 ## 背景

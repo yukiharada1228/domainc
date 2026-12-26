@@ -1,6 +1,6 @@
 # ADR-0047: 生成した純粋関数をクリーンアーキテクチャの構成に落とし込む（`--arch clean`）
 
-- 状態: Proposed（2026-12-27。既定案で実装した。下の「所有者に求める判断」を参照）
+- 状態: Accepted（2026-12-27 所有者が既定案を追認）
 - 関連: ADR-0018（Decider）、ADR-0028（データ付き Decider）、ADR-0032 / ADR-0046（façade）、ADR-0030（emission は not_verified）、ADR-0003（Go は薄い shell）
 - 参考: nrslib/clarc-laravel-plugin（ユースケースごとに Controller・InputData・InputPort・Interactor・OutputPort・OutputData・Presenter・ViewModel をスキャフォールドする）
 
@@ -65,11 +65,11 @@ domainc が生成するのは純粋関数（`decide` / `evolve` / `replay`）で
 - e2e `TestCleanArchitectureRefusals`: Decider のないエントリ、有限状態機械、対応していない target、未知の構成を拒否し、何も書き出さない。
 - Go の unit テスト: サブディレクトリの公開、手書きのファイルを上書きしないこと、古いユースケースのファイルの削除、シンボリックリンクのディレクトリの拒否、失敗時のロールバック。
 
-## 所有者に求める判断
-- 成果物のサブディレクトリを認めること（上の条件つき）。「平坦な名前だけ」は安全のための規則だったので、緩める範囲を確認してほしい。
+## 所有者が追認した既定案
+- 成果物のサブディレクトリを認めること（上の条件つき）。「平坦な名前だけ」は安全のための規則だったので、緩める範囲を上の条件に限る。
 - フラグの名前（`--arch clean`）と、ディレクトリ・ファイルの名前。
 - Python を同期、TypeScript を非同期とする既定。
-- 参照系のユースケース（状態の取得など）は生成していない。Projection（ADR-0028）からの生成と合わせて、後で扱う。
+- 参照系のユースケースは、この ADR では生成しない。ADR-0048 で、Read Model とクエリからの生成を追加した。
 
 ## 対象外（後回し）
 - Web フレームワーク、データベースのアダプタ、クラウドのリソース。

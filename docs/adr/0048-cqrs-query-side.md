@@ -1,6 +1,6 @@
 # ADR-0048: CQRS の Query 側（Read Model・Projection・クエリ）を `--arch clean` で生成する
 
-- 状態: Proposed（2026-12-27。既定案で実装した。下の「所有者に求める判断」を参照）
+- 状態: Accepted（2026-12-27 所有者が既定案を追認）
 - 関連: ADR-0047（クリーンアーキテクチャの構成。Command 側）、ADR-0028（Projection）、ADR-0018（Decider）、ADR-0030（emission は not_verified）
 
 ## 背景
@@ -52,7 +52,7 @@ Read Model とクエリをエントリに登録すると、`generate --arch clea
 - e2e `TestCleanArchitectureReadModelRefusals`: ステップの型が違う、クエリの最初の引数が Read Model でない、IR の定義に入っていない、という登録を拒否し、何も書き出さない。
 - Go の unit テスト: `domainc.toml` の `projections` / `queries` の検査。
 
-## 所有者に求める判断
+## 所有者が追認した既定案
 - 登録の書き方（文字列の配列を 3 つ組・2 つ組として読む）。
 - クエリを「関数ごとに 1 つ」とすること。
 - Read Model の更新を、既定で Command 側と同期にすること。
