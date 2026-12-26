@@ -97,3 +97,7 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 ## 複数の Read Model と配信（ADR-0053）
 - 証明済み（Lean kernel）: Read Model が複数あり、通知が任意の順序・回数で届く（または届かない）系で、どの Read Model も常にイベント列の正当な接頭辞の Projection である（`mreachable_read_model`）。Read Model どうしは矛盾しない（`read_models_consistent`）。版の合った通知の適用は、イベントをそのまま適用したものに等しい（`receive_is_apply`）。どの Read Model も、1 回追いつけば最新になる（`mcatch_up`）。
 - 証明されて**いない**こと: 2 つの Read Model が同じ時点を見ていること、複数の集約をまたぐ Read Model、配信の層の実装、活性。生成した層については、通知の配達を含むトレースでの検査だけ。
+
+## 書き込みが「全部か無か」でないとき（ADR-0054）
+- 証明済み（Lean kernel）: 1 回の追記が一部だけ書かれると、イベント列が正当な履歴でなくなり、`step` が保つ不変条件が破れる（`torn_append_breaks_invariants`。反例）。Read Model のストアがどう壊れても、保存されたイベント列は不変条件を満たす（`creachable_safe`）。壊れた Read Model は追いつきでは直らない（`corrupt_position_defeats_catch_up`。反例）が、Read Model とスナップショットを捨てて追いつけば直る（`scrub_recovers`）。
+- 証明されて**いない**こと: 自分で書いたアダプタが、追記を全部か無かで行うこと。壊れたことの検出。イベントストアの消失からの復旧（できない）。

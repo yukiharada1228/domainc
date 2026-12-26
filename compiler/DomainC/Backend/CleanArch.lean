@@ -316,7 +316,10 @@ export type AppendResult<E = unknown> =
 export interface EventStore<E> {
   load(aggregateId: string): Promise<EventStream<E>>;
   /** Appends only if the stream is still at `expectedVersion` (optimistic
-  concurrency). With a `commandId`: in the same atomic write, records that
+  concurrency). All or nothing: the events of one append become visible
+  together or not at all, also when the process stops in the middle (a
+  partly written append breaks the invariants proved for the domain, and
+  nothing repairs it). With a `commandId`: in the same atomic write, records that
   this command appended these events, and refuses an id already recorded for
   the aggregate (a re-sent command is applied at most once). */
   append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string): Promise<AppendResult<E>>;
@@ -446,7 +449,10 @@ export interface ReadModelStore<M> {
   /** Stores `snapshot` only if the stored read model is still at
   `expectedPosition` (0: nothing stored yet). Returns false, storing nothing,
   when another writer got in first: an older projection never overwrites a
-  newer one. */
+  newer one. The model and its position are stored together. If a save can
+  be torn, or the stored read model is damaged in any other way, catching up
+  does not repair it (the position is trusted): clear the store and catch up
+  again (the read model is rebuilt from the events). */
   save(aggregateId: string, expectedPosition: number, snapshot: ReadModelSnapshot<M>): Promise<boolean>;
 }
 "
@@ -874,7 +880,10 @@ class EventStore(Protocol[E]):
         self, aggregate_id: str, expected_version: int, events: Sequence[E], command_id: Optional[str] = None
     ) -> AppendResult:
         \"\"\"Appends only if the stream is still at `expected_version` (optimistic
-        concurrency). With a `command_id`: in the same atomic write, records
+        concurrency). All or nothing: the events of one append become visible
+        together or not at all, also when the process stops in the middle (a
+        partly written append breaks the invariants proved for the domain, and
+        nothing repairs it). With a `command_id`: in the same atomic write, records
         that this command appended these events, and refuses an id already
         recorded for the aggregate (a re-sent command is applied at most once).
 
@@ -1045,7 +1054,10 @@ class ReadModelStore(Protocol[M]):
         \"\"\"Stores `snapshot` only if the stored read model is still at
         `expected_position` (0: nothing stored yet). Returns False, storing
         nothing, when another writer got in first: an older projection never
-        overwrites a newer one.\"\"\"
+        overwrites a newer one. The model and its position are stored together.
+        If a save can be torn, or the stored read model is damaged in any other
+        way, catching up does not repair it (the position is trusted): clear
+        the store and catch up again (the read model is rebuilt from the events).\"\"\"
         ...
 "
 

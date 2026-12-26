@@ -278,7 +278,8 @@ func TestCleanArchitecture(t *testing.T) {
 			for _, id := range []string{"runtime.model.reachable_inv", "runtime.model.reachable_safe", "runtime.model.stream_prefix", "runtime.model.append_decided_on_stream",
 				"runtime.model.freachable_inv", "runtime.model.freachable_safe", "runtime.model.fault_keeps_stream",
 				"runtime.model.applied_at_most_once", "runtime.model.stream_is_log", "runtime.model.result_stable", "runtime.model.ireachable_freachable",
-				"runtime.model.resent_command_applies_twice", "runtime.model.resent_command_with_id_applies_once"} {
+				"runtime.model.resent_command_applies_twice", "runtime.model.resent_command_with_id_applies_once",
+				"runtime.model.torn_append_breaks_invariants"} {
 				if !proved[id] {
 					t.Errorf("%s %s: manifest lacks the proved obligation %s", d.name, backend, id)
 				}
@@ -286,7 +287,8 @@ func TestCleanArchitecture(t *testing.T) {
 			for _, id := range []string{"runtime.model.read_model_is_projection", "runtime.model.read_model_history_valid", "runtime.model.read_model_current", "runtime.model.rm_position_mono", "runtime.model.catch_up",
 				"runtime.model.freachable_read_model", "runtime.model.recover",
 				"runtime.model.mreachable_view", "runtime.model.mreachable_read_model", "runtime.model.read_models_consistent",
-				"runtime.model.receive_is_apply", "runtime.model.mcatch_up", "runtime.model.blind_delivery_counts_twice"} {
+				"runtime.model.receive_is_apply", "runtime.model.mcatch_up", "runtime.model.blind_delivery_counts_twice",
+				"runtime.model.creachable_safe", "runtime.model.corrupt_position_defeats_catch_up", "runtime.model.scrub_recovers"} {
 				if proved[id] != (d.query != "") {
 					t.Errorf("%s %s: obligation %s recorded=%v, read models registered=%v", d.name, backend, id, proved[id], d.query != "")
 				}

@@ -128,7 +128,9 @@ def runtimeObligations : List (String × Name) := [
   ("runtime.model.applied_at_most_once", ``DomainC.Runtime.applied_at_most_once),
   ("runtime.model.stream_is_log", ``DomainC.Runtime.stream_is_log),
   ("runtime.model.result_stable", ``DomainC.Runtime.IStep.result_stable),
-  ("runtime.model.ireachable_freachable", ``DomainC.Runtime.ireachable_freachable)]
+  ("runtime.model.ireachable_freachable", ``DomainC.Runtime.ireachable_freachable),
+  -- ADR-0054: what the atomicity of the append is worth
+  ("runtime.model.torn_append_breaks_invariants", ``DomainC.Runtime.torn_append_breaks_invariants)]
 
 def runtimeReadModelObligations : List (String × Name) := [
   ("runtime.model.read_model_is_projection", ``DomainC.Runtime.read_model_is_projection),
@@ -144,7 +146,11 @@ def runtimeReadModelObligations : List (String × Name) := [
   ("runtime.model.read_models_consistent", ``DomainC.Runtime.read_models_consistent),
   ("runtime.model.receive_is_apply", ``DomainC.Runtime.receive_is_apply),
   ("runtime.model.mcatch_up", ``DomainC.Runtime.mcatch_up),
-  ("runtime.model.blind_delivery_counts_twice", ``DomainC.Runtime.blind_delivery_counts_twice)]
+  ("runtime.model.blind_delivery_counts_twice", ``DomainC.Runtime.blind_delivery_counts_twice),
+  -- ADR-0054: a damaged read model store
+  ("runtime.model.creachable_safe", ``DomainC.Runtime.creachable_safe),
+  ("runtime.model.corrupt_position_defeats_catch_up", ``DomainC.Runtime.corrupt_position_defeats_catch_up),
+  ("runtime.model.scrub_recovers", ``DomainC.Runtime.scrub_recovers)]
 
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }
