@@ -50,9 +50,9 @@
 | [0046](0046-python-backend.md) | Python バックエンド（純粋関数と façade） | Accepted |
 | [0047](0047-clean-architecture-layout.md) | 生成した純粋関数をクリーンアーキテクチャの構成に落とし込む | Accepted |
 | [0048](0048-cqrs-query-side.md) | CQRS の Query 側（Read Model・Projection・クエリ）の生成 | Accepted |
-| [0049](0049-runtime-model.md) | 生成するアプリケーションの実行規則のモデル化と証明 | Proposed |
-| [0050](0050-runtime-conformance.md) | 実行規則のモデルと、生成した層の対応の検査 | Proposed |
-| [0051](0051-runtime-faults.md) | 実行規則のモデルに、クラッシュと Read Model の消失を入れる | Proposed |
-| [0052](0052-command-ids.md) | コマンド ID で、送り直されたコマンドを高々 1 回だけ適用する | Proposed |
-| [0053](0053-read-models-and-delivery.md) | 複数の Read Model と、順序が入れ替わり重複する配信のモデル | Proposed |
-| [0054](0054-non-atomic-writes.md) | 書き込みが「全部か無か」でないとき（1 手の途中の停止） | Proposed |
+| [0049](0049-runtime-model.md) | 生成するアプリケーションの実行規則のモデル化と証明 | Accepted |
+| [0050](0050-runtime-conformance.md) | 実行規則のモデルと、生成した層の対応の検査 | Accepted |
+| [0051](0051-runtime-faults.md) | 実行規則のモデルに、クラッシュと Read Model の消失を入れる | Accepted |
+| [0052](0052-command-ids.md) | コマンド ID で、送り直されたコマンドを高々 1 回だけ適用する | Accepted |
+| [0053](0053-read-models-and-delivery.md) | 複数の Read Model と、順序が入れ替わり重複する配信のモデル | Accepted |
+| [0054](0054-non-atomic-writes.md) | 書き込みが「全部か無か」でないとき（1 手の途中の停止） | Accepted |
