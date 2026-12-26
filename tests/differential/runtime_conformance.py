@@ -5,6 +5,8 @@ contain. Here the same steps run on the generated layers:
   command    -> the generated controller (use case, execute, projector)
   save       -> the generated Projector
   readStream / readSnap -> a process refreshes its copy
+  crash      -> a process loses its copies (ADR-0051)
+  loseReadModel -> the read model stores are replaced by empty ones
 Each process sees the real in-memory stores through proxies that answer
 reads from the process's copy (so a process can act on stale data, exactly
 as in the model) and pass conditional writes through.
@@ -62,14 +64,15 @@ def main() -> int:
             return r
 
     class ModelProxy:
-        def __init__(self, proc, name, store):
-            self.proc, self.name, self.store = proc, name, store
+        def __init__(self, proc, name, stores):
+            self.proc, self.name, self.stores = proc, name, stores
 
         def load(self, aggregate_id):
             return self.proc.snaps.get(self.name)
 
         def save(self, aggregate_id, expected_position, snapshot):
-            return self.store.save(aggregate_id, expected_position, snapshot)
+            # the store of the moment: a lost read model is a fresh store
+            return self.stores[self.name].save(aggregate_id, expected_position, snapshot)
 
     for t, trace in enumerate(fx["traces"]):
         events = stores.InMemoryEventStore()
@@ -84,7 +87,7 @@ def main() -> int:
             p = Proc()
             event_proxy = EventProxy(p, events)
             if has_models:
-                proxies = type(real)(**{field: ModelProxy(p, name, models[name]) for name, field in zip(names, fields)})
+                proxies = type(real)(**{field: ModelProxy(p, name, models) for name, field in zip(names, fields)})
                 p.controller = app.create_controller(event_proxy, proxies)
                 p.projector = read_models.Projector(event_proxy, proxies)
             else:
@@ -104,6 +107,16 @@ def main() -> int:
             elif op == "save":
                 if p.projector is not None:
                     p.projector.project(ident, -1, ())
+            elif op == "crash":
+                # the process restarts with nothing in hand; what it wrote stays stored
+                p.known = ()
+                p.snaps = {}
+            elif op == "loseReadModel":
+                # the stored read models are gone (fresh stores); the events are not
+                if has_models:
+                    lost = app.in_memory_read_models()
+                    for name, field in zip(names, fields):
+                        models[name] = getattr(lost, field)
             elif op == "command":
                 request = dict(step["request"])
                 request[fx["idField"]] = ident
@@ -112,7 +125,7 @@ def main() -> int:
                 if vm["status"] != step["outcome"]:
                     fail(t, k, "status of " + step["useCase"], vm, step["outcome"])
             else:
-                fail(t, k, "unknown step", op, "readStream | readSnap | save | command")
+                fail(t, k, "unknown step", op, "readStream | readSnap | save | command | crash | loseReadModel")
             # what the stores contain now
             stream = events.load(ident)
             want = step["expect"]

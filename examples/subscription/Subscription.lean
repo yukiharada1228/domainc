@@ -243,24 +243,38 @@ theorem billing_refunded_le_charged {h : List Event} (hv : decider.Valid h) :
 
 `DomainC.Runtime` models the procedure `--arch clean` generates (load,
 decide, conditional append; conditional save of the read model) with any
-number of processes interleaved in any order. Instantiated here: the
+number of processes interleaved in any order, crashing at any moment, and
+with the read model lost at any moment (ADR-0051). Instantiated here: the
 theorems about the decider and about the read model hold for what is stored. -/
 
 section Runtime
 variable {Pid : Type} [DecidableEq Pid]
 
-/-- However commands race, the stored events satisfy the money invariant. -/
+/-- However commands race and processes crash, the stored events satisfy the
+money invariant. -/
 theorem runtime_money_safe {s : Runtime.Sys Pid Event Billing}
-    (r : Runtime.Reachable decider billingProjection s) : Inv (replay s.stream) := by
+    (r : Runtime.FReachable decider billingProjection s) : Inv (replay s.stream) := by
   rw [replay_eq]
-  exact Runtime.reachable_safe Inv (by simp [Inv, decider, initial]) step_preserves r
+  exact Runtime.freachable_safe Inv (by simp [Inv, decider, initial]) step_preserves r
 
 /-- What a billing query reads never shows more refunds than charges, also
-while the read model lags behind the events. -/
+while the read model lags behind the events, after crashes, and while it is
+being rebuilt. -/
 theorem runtime_billing_refunded_le_charged {s : Runtime.Sys Pid Event Billing}
-    (r : Runtime.Reachable decider billingProjection s) : s.rm.1.refunded ≤ s.rm.1.charged := by
-  rw [Runtime.read_model_is_projection r]
-  exact billing_refunded_le_charged (Runtime.read_model_history_valid r)
+    (r : Runtime.FReachable decider billingProjection s) : s.rm.1.refunded ≤ s.rm.1.charged := by
+  rw [(Runtime.freachable_read_model r).1]
+  exact billing_refunded_le_charged (Runtime.freachable_read_model r).2
+
+/-- After any crashes and losses of the read model, one undisturbed catch-up
+gives a billing read model that agrees with the write model. -/
+theorem runtime_billing_recovers {s : Runtime.Sys Pid Event Billing}
+    (r : Runtime.FReachable decider billingProjection s) (i : Pid) :
+    ∃ s₁ s₂ s₃, Runtime.Step decider billingProjection s s₁ ∧ Runtime.Step decider billingProjection s₁ s₂ ∧
+      Runtime.Step decider billingProjection s₂ s₃ ∧ s₃.stream = s.stream ∧
+      s₃.rm.1.charged = (replay s.stream).charged ∧ s₃.rm.1.refunded = (replay s.stream).refunded := by
+  obtain ⟨s₁, s₂, s₃, h₁, h₂, h₃, hs, _, hm⟩ := Runtime.recover r i
+  exact ⟨s₁, s₂, s₃, h₁, h₂, h₃, hs, by rw [hm]; exact (billing_matches_state s.stream).1,
+    by rw [hm]; exact (billing_matches_state s.stream).2⟩
 
 end Runtime
 

@@ -48,7 +48,14 @@ def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed 
     let r := (TestGen.mix64 (UInt64.ofNat (seed * 7919 + k * 104729 + 1))).toNat
     let i := (r / 100) % nProc
     let pick := r % 100
-    if pick < 22 then
+    -- ADR-0051: now and then a process crashes, or the read model is lost
+    if pick ≥ 97 then
+      out := out ++ [{ op := "loseReadModel", proc := i }]
+      s := (Runtime.exec D P s .loseReadModel).1
+    else if pick ≥ 91 then
+      out := out ++ [{ op := "crash", proc := i }]
+      s := (Runtime.exec D P s (.crash i)).1
+    else if pick < 22 then
       out := out ++ [{ op := "readStream", proc := i }]
       s := (Runtime.exec D P s (.readStream i)).1
     else if pick < 66 && pool.size > 0 then
@@ -118,6 +125,8 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
           | "readStream", _ => Runtime.exec D P s (.readStream st.proc)
           | "readSnap", _ => Runtime.exec D P s (.readSnap st.proc)
           | "save", _ => Runtime.exec D P s (.save st.proc)
+          | "crash", _ => Runtime.exec D P s (.crash st.proc)
+          | "loseReadModel", _ => Runtime.exec D P s .loseReadModel
           | _, some c =>
             let (s₁, o₁) := Runtime.exec D P s (.command st.proc c)
             if o₁ == .accepted then ((Runtime.exec D P s₁ (.save st.proc)).1, o₁) else (s₁, o₁)
@@ -138,7 +147,7 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
           counts := bump counts outcome
           pure [("useCase", Json.str uc), ("request", req), ("outcome", Json.str outcome)]
         | none => do
-          if st.op == "save" then counts := bump counts outcome
+          if st.op == "save" || st.op == "crash" || st.op == "loseReadModel" then counts := bump counts outcome
           pure []
       out := out.push (Json.mkObj (base ++ extra))
     -- the stored stream replays to the same state through `replay` as through the fold

@@ -330,15 +330,17 @@ queries = ["billing", "S.billingNet", "billing", "S.billingCovers"]     # 2 つ�
 - Read Model の position は後退しない。
 - 邪魔されずに追いつけば、Read Model は最新になる。
 
+故障も入っています（ADR-0051）。処理がどの時点で止まっても（イベントを追記したあと、Read Model を保存する前を含む）、Read Model のストアが空になっても、上の性質は保たれます。どの状態からでも、1 回邪魔されずに追いつけば、Read Model はイベント列全体の Projection に戻ります（`Runtime.recover`）。イベント列そのものが失われる場合は扱っていません。
+
 自分のドメインに当てはめるには、`import DomainC.Model.Runtime` して、汎用の定理に Decider と Projection を渡します。
 
 ```lean
 import DomainC.Model.Runtime
 
 theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid Event Billing}
-    (r : Runtime.Reachable decider billingProjection s) : Inv (replay s.stream) := by
+    (r : Runtime.FReachable decider billingProjection s) : Inv (replay s.stream) := by
   rw [replay_eq]
-  exact Runtime.reachable_safe Inv (by simp [Inv, decider, initial]) step_preserves r
+  exact Runtime.freachable_safe Inv (by simp [Inv, decider, initial]) step_preserves r
 ```
 
 `--arch clean` の manifest には、汎用の定理が `runtime.model.*` として載ります。
@@ -346,7 +348,7 @@ theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid E
 **これはモデルについての証明です。** 生成された TypeScript / Python がモデルどおりに動くことは証明していません（シナリオのテストで確かめています）。また、モデルは次を前提にしています。`EventStore` や `ReadModelStore` のアダプタを自分で書くときは、満たすようにしてください。
 - 版を条件とする追記と、position を条件とする保存が、ストアの側で原子的に行われる。
 - イベント列の版は、イベントの件数に等しい。
-- 保存したものは失われない。
+- イベントストアに保存したものは失われない（Read Model のストアは、失われても作り直せます）。
 
 ### モデルと生成した層の対応を検査する（ADR-0050）
 `domainc testgen --runtime` は、上のモデルを実行したトレース（`<stem>.runtime.fixtures.json`）を出力します。2 つの処理の手（読む・コマンド・Read Model の保存）を並べ、各手のあとにストアが持つべき中身（イベント列の版、追記されたイベント、Read Model と position）を記録したものです。
