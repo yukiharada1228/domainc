@@ -232,13 +232,15 @@ func TestCleanArchitecture(t *testing.T) {
 		project  string   // project to copy (project-side domain), relative to the repository
 		useCase  string   // one of its use case files
 		backends []string // TypeScript backends to run
+		query    string   // one of its query files (ADR-0047); empty: command side only
 	}{
-		{"subscription", []string{"--entry", "Domain.Subscription"}, "", "start_trial", []string{"default", "verified"}},
-		{"approval", nil, filepath.Join("examples", "approval"), "send_back", []string{"default", "verified"}},
-		// the other command shapes (see the project's domainc.toml)
-		{"tricky", []string{"--entry", "Tricky"}, shapes, "pass", []string{"default"}},
-		{"toggle", []string{"--entry", "Toggle"}, shapes, "turn_on", []string{"default"}},
-		{"meter", []string{"--entry", "Meter"}, shapes, "execute", []string{"default"}},
+		{"subscription", []string{"--entry", "Domain.Subscription"}, "", "start_trial", []string{"default", "verified"}, "billing_covers"},
+		{"approval", nil, filepath.Join("examples", "approval"), "send_back", []string{"default", "verified"}, ""},
+		// the other command shapes (see the project's domainc.toml); Tricky
+		// has two read models, Meter registers its write model's fold as one
+		{"tricky", []string{"--entry", "Tricky"}, shapes, "pass", []string{"default"}, "first_at_least"},
+		{"toggle", []string{"--entry", "Toggle"}, shapes, "turn_on", []string{"default"}, ""},
+		{"meter", []string{"--entry", "Meter"}, shapes, "execute", []string{"default"}, "room_under"},
 	} {
 		ws := t.TempDir()
 		if d.project != "" {
@@ -272,6 +274,19 @@ func TestCleanArchitecture(t *testing.T) {
 					t.Errorf("%s %s: missing %s", d.name, backend, f)
 				}
 			}
+			// ADR-0047: the query side exists exactly when read models are registered
+			for _, f := range []string{"application/queries", "application/read_models.ts", "application/ports/read_model_store.ts",
+				"adapters/gateways/in_memory_read_model_store.ts"} {
+				_, err := os.Stat(filepath.Join(base, "gen", filepath.FromSlash(f)))
+				if (err == nil) != (d.query != "") {
+					t.Errorf("%s %s: %s present=%v, read models registered=%v", d.name, backend, f, err == nil, d.query != "")
+				}
+			}
+			if d.query != "" {
+				if _, err := os.Stat(filepath.Join(base, "gen", "application", "queries", d.query+".ts")); err != nil {
+					t.Errorf("%s %s: missing query %s", d.name, backend, d.query)
+				}
+			}
 			checkDependencyRule(t, filepath.Join(base, "gen"))
 			os.Remove(filepath.Join(base, "gen", "domainc-manifest.json"))
 			cfg, _ := os.ReadFile(filepath.Join(data, "tsconfig.json"))
@@ -297,7 +312,20 @@ func TestCleanArchitecture(t *testing.T) {
 		}
 		want, _ := os.ReadFile(golden)
 		steps := strings.Count(string(want), "\n")
-		for _, status := range []string{`"status":"accepted"`, `"status":"rejected"`, `"status":"conflict"`, `"status":"invalid"`} {
+		statuses := []string{`"status":"accepted"`, `"status":"rejected"`, `"status":"conflict"`, `"status":"invalid"`}
+		if d.query != "" {
+			// queries; the in-memory read model store refuses a stale save
+			statuses = append(statuses, `"status":"ok"`, `"readModelsCurrent":true`,
+				`{"check":"readModelStore","first":true,"next":true,"stale":false,"stored":"m2"}`)
+			// a failed read model update leaves the command accepted (subscription, tricky)
+			if d.name != "meter" {
+				statuses = append(statuses, `"readModelsCurrent":false`)
+			}
+			if _, err := os.Stat(filepath.Join(ws, pkg, "application", "queries", d.query+".py")); err != nil {
+				t.Errorf("%s python: missing query %s", d.name, d.query)
+			}
+		}
+		for _, status := range statuses {
 			if !strings.Contains(string(want), status) {
 				t.Errorf("%s: the recorded scenario has no %s step", d.name, status)
 			}
@@ -342,6 +370,37 @@ func TestCleanArchitectureRefusals(t *testing.T) {
 		}
 		if es, _ := os.ReadDir("o"); len(es) != 0 {
 			t.Errorf("%v: files were written: %v", c.args, es)
+		}
+	}
+}
+
+// ADR-0047: registrations of read models and queries that `--arch clean`
+// refuses (project-side domains over the Meter module), with nothing written.
+func TestCleanArchitectureReadModelRefusals(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	for _, f := range []string{"spec", "domainc.toml"} {
+		if err := exec.Command("cp", "-R", filepath.Join(root, "tests", "e2e", "testdata", "cleanarch-shapes", f), ws).Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	for _, c := range []struct{ entry, target, want string }{
+		{"MeterBadStep", "typescript", "Meter.decide must have the type ReadModel → Event → ReadModel"},
+		{"MeterBadQuery", "typescript", "the query Meter.replay must take the read model 'level' as its first parameter"},
+		{"MeterUnlisted", "typescript", "Meter.levelOf is registered as a projection or query but is not among the IR definitions"},
+	} {
+		code, msg := runCLIHere(t, "generate", "--entry", c.entry, "--arch", "clean", "--target", c.target, "--out", "o")
+		if code != 3 || !strings.Contains(msg, "E_ARCH") || !strings.Contains(msg, c.want) {
+			t.Errorf("%s: exit %d, want 3 with E_ARCH and %q:\n%s", c.entry, code, c.want, msg)
+		}
+		if es, _ := os.ReadDir("o"); len(es) != 0 {
+			t.Errorf("%s: files were written: %v", c.entry, es)
+		}
+		// without --arch the registration is not used: plain generation works
+		if code, msg := runCLIHere(t, "generate", "--entry", c.entry, "--target", c.target, "--out", "plain_"+c.entry); code != 0 {
+			t.Errorf("%s without --arch: %d\n%s", c.entry, code, msg)
 		}
 	}
 }

@@ -41,6 +41,25 @@ structure UseCase where
   fields : List (String × Ty)
   deriving Inhabited
 
+/-- A query (ADR-0047): a function whose first parameter is the read model;
+its other parameters are the input. -/
+structure Query where
+  /-- Last component of the Lean name (`billingNet`). -/
+  name : String
+  defId : String
+  fields : List (String × Ty)
+  result : Ty
+  deriving Inhabited
+
+/-- A read model (ADR-0047): a fold of `apply` over the events from `initial`. -/
+structure ReadModel where
+  name : String
+  initialId : String
+  applyId : String
+  ty : Ty
+  queries : List Query
+  deriving Inhabited
+
 structure Model where
   entry : String
   stem : String
@@ -54,7 +73,12 @@ structure Model where
   useCases : List UseCase
   /-- JSON key (and TS field) of the aggregate id in requests. -/
   idKey : String
+  /-- Query side (empty: the layout has the command side only). -/
+  readModels : List ReadModel := []
   deriving Inhabited
+
+def Model.queries (m : Model) : List (ReadModel × Query) :=
+  m.readModels.flatMap fun r => r.queries.map fun x => (r, x)
 
 def capFirst := PythonIR.capFirst
 def snake := PythonIR.snake
@@ -68,7 +92,8 @@ def need (what : String) : String :=
   s!"--arch clean needs a decider among the entry's IR definitions: `decide : State → Command → Except Error (List Event)` " ++
   s!"and `replay : List Event → State` ({what}). See docs/guide.md."
 
-def analyze (entry stem : String) (defs : List Def) : Except String Model := do
+def analyze (entry stem : String) (defs : List Def) (projections : List (String × String × String) := [])
+    (queries : List (String × String) := []) : Except String Model := do
   let exported := defs.filter (·.export_)
   let one (n : String) : Except String Def :=
     match exported.filter (fun d => TSApi.lastComp d.id == n) with
@@ -102,13 +127,51 @@ def analyze (entry stem : String) (defs : List Def) : Except String Model := do
     unless TSApi.isIdent u.name && u.fields.all (TSApi.isIdent ·.1) do
       throw s!"--arch clean: use case '{u.name}' has a name that is not an ASCII identifier"
   let distinct (xs : List String) := xs.eraseDups.length == xs.length
-  unless distinct (useCases.map (capFirst ·.name)) && distinct (useCases.map (snake ·.name)) do
-    throw "--arch clean: two commands would get the same use case name (names must differ beyond letter case and underscores)"
-  let fieldNames := useCases.flatMap (·.fields.map (·.1))
+  -- ADR-0047: read models (initial, apply) and the queries on them
+  let find (id what : String) : Except String Def :=
+    match exported.find? (·.id == id) with
+    | some d => pure d
+    | none => throw s!"--arch clean: the {what} {id} is not an exported IR definition of the entry"
+  let mut readModels : List ReadModel := []
+  for (name, initId, applyId) in projections do
+    unless TSApi.isIdent name && name.front.isLower do
+      throw s!"--arch clean: read model name '{name}' must be an identifier starting with a lower-case letter"
+    let ini ← find initId "initial value of a read model"
+    let app ← find applyId "step of a read model"
+    unless ini.param == .unit && ini.paramNames == some [] do
+      throw s!"--arch clean: {initId} must be a constant (the initial value of the read model '{name}')"
+    let r := ini.result
+    unless app.param.components 2 == some [r, event] && app.result == r && app.paramNames.map (·.length) == some 2 do
+      throw s!"--arch clean: {applyId} must have the type ReadModel → Event → ReadModel, with the type of {initId} and the decider's event type"
+    let mut qs : List Query := []
+    for (rm, qid) in queries do
+      if rm != name then continue
+      let qd ← find qid "query"
+      let bad := s!"--arch clean: the query {qid} must take the read model '{name}' as its first parameter"
+      let some names := qd.paramNames | throw bad
+      match names, qd.param.components names.length with
+      | _ :: restN, some (t :: restT) =>
+        unless t == r do throw bad
+        qs := qs ++ [{ name := TSApi.lastComp qid, defId := qid, fields := restN.zip restT, result := qd.result }]
+      | _, _ => throw bad
+    readModels := readModels ++ [{ name, initialId := initId, applyId, ty := r, queries := qs }]
+  for (rm, qid) in queries do
+    unless projections.any (·.1 == rm) do
+      throw s!"--arch clean: the query {qid} names the read model '{rm}', which is not registered"
+  unless distinct (readModels.map (capFirst ·.name)) && distinct (readModels.map (snake ·.name)) do
+    throw "--arch clean: two read models would get the same name"
+  let allQueries := readModels.flatMap (·.queries)
+  for x in allQueries do
+    unless TSApi.isIdent x.name && x.fields.all (TSApi.isIdent ·.1) do
+      throw s!"--arch clean: query '{x.name}' has a name that is not an ASCII identifier"
+  let ucNames := useCases.map (·.name) ++ allQueries.map (·.name)
+  unless distinct (ucNames.map capFirst) && distinct (ucNames.map snake) do
+    throw "--arch clean: two commands or queries would get the same use case name (names must differ beyond letter case and underscores)"
+  let fieldNames := useCases.flatMap (·.fields.map (·.1)) ++ allQueries.flatMap (·.fields.map (·.1))
   let some idKey := ["aggregateId", "streamId", "aggregateKey", "domaincAggregateId"].find? fun k =>
       !fieldNames.contains k && !(fieldNames.map snake).contains (snake k)
     | throw "--arch clean: no free name for the aggregate id field"
-  return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey }
+  return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey, readModels }
 
 /-- Whether the plain JSON of a type can be `null` (an option around it then
 needs the `{"some": …}` form). -/
@@ -181,9 +244,10 @@ export interface EventStore<E> {
 "
 
 def commandHandler (m : Model) (info : TSApi.Info) (decide replay : String) : String :=
+  let proj := !m.readModels.isEmpty
   header m "The application rule shared by every command use case." ++ s!"import * as domain from \"../domain/{m.stem}.js\";
 import type \{ EventStore } from \"./ports/event_store.js\";
-
+" ++ (if proj then "import type { Projector } from \"./read_models.js\";\n" else "") ++ s!"
 export type State = {ty info m.state};
 export type Command = {ty info m.command};
 export type Event = {ty info m.event};
@@ -191,19 +255,29 @@ export type DomainError = {ty info m.error};
 " ++ "
 /** What a command use case reports to its output port. */
 export type CommandOutputData =
-  | { readonly kind: \"accepted\"; readonly aggregateId: string; readonly events: ReadonlyArray<Event>; readonly state: State; readonly version: number }
+  | { readonly kind: \"accepted\"; readonly aggregateId: string; readonly events: ReadonlyArray<Event>; readonly state: State; readonly version: number" ++ (if proj then "; readonly readModelsCurrent: boolean" else "") ++ " }
   | { readonly kind: \"rejected\"; readonly aggregateId: string; readonly error: DomainError }
   | { readonly kind: \"conflict\"; readonly aggregateId: string; readonly expectedVersion: number; readonly actualVersion: number };
 
-/** Load the history, replay it, let the domain decide, append the new events. */
+" ++ (if proj then "/** Load the history, replay it, let the domain decide, append the new events, update the read models. */
+export async function execute(store: EventStore<Event>, projector: Projector, aggregateId: string, command: Command): Promise<CommandOutputData> {
+" else "/** Load the history, replay it, let the domain decide, append the new events. */
 export async function execute(store: EventStore<Event>, aggregateId: string, command: Command): Promise<CommandOutputData> {
-  const stream = await store.load(aggregateId);
+") ++ "  const stream = await store.load(aggregateId);
 " ++ s!"  const decision = domain.{decide}(domain.{replay}(stream.events), command);
 " ++ "  if (decision._tag === \"Error\") return { kind: \"rejected\", aggregateId, error: decision.error };
   const appended = await store.append(aggregateId, stream.version, decision.value);
   if (!appended.ok) return { kind: \"conflict\", aggregateId, expectedVersion: stream.version, actualVersion: appended.actualVersion };
-" ++ s!"  const state = domain.{replay}([...stream.events, ...decision.value]);
-" ++ "  return { kind: \"accepted\", aggregateId, events: decision.value, state, version: appended.version };
+" ++ (if proj then "  // The events are stored: a failure to update the read models must not turn the
+  // accepted command into an error. The read models catch up on the next update.
+  let readModelsCurrent = false;
+  try {
+    readModelsCurrent = await projector.project(aggregateId, stream.version, decision.value);
+  } catch {
+    readModelsCurrent = false;
+  }
+" else "") ++ s!"  const state = domain.{replay}([...stream.events, ...decision.value]);
+" ++ "  return { kind: \"accepted\", aggregateId, events: decision.value, state, version: appended.version" ++ (if proj then ", readModelsCurrent" else "") ++ " };
 }
 "
 
@@ -220,17 +294,137 @@ def useCase (m : Model) (info : TSApi.Info) (u : UseCase) : String :=
   let P := capFirst u.name
   let fieldLines := u.fields.map fun (f, t) => s!"  readonly {f}: {ty info t};"
   let usesDomain := fieldLines.any fun l => (l.splitOn "domain.").length > 1
+  let proj := !m.readModels.isEmpty
   header m s!"Use case {u.name}: input data, ports and interactor." ++
   (if usesDomain then s!"import type * as domain from \"../../domain/{m.stem}.js\";\n" else "") ++
-  "import * as handler from \"../command_handler.js\";\nimport type { EventStore } from \"../ports/event_store.js\";\n\n" ++
+  "import * as handler from \"../command_handler.js\";\nimport type { EventStore } from \"../ports/event_store.js\";\n" ++
+  (if proj then "import type { Projector } from \"../read_models.js\";\n" else "") ++ "\n" ++
   s!"export interface {P}InputData \{\n  readonly {m.idKey}: string;\n" ++ String.join (fieldLines.map (· ++ "\n")) ++ "}\n\n" ++
   s!"export type {P}OutputData = handler.CommandOutputData;\n\n" ++
   s!"/** Input port: what the controller calls. */\nexport interface {P}InputPort \{\n  handle(input: {P}InputData): Promise<void>;\n}\n\n" ++
   s!"/** Output port: implemented by the presenter. */\nexport interface {P}OutputPort \{\n  complete(output: {P}OutputData): void;\n}\n\n" ++
-  s!"export class {P}Interactor implements {P}InputPort \{\n  private readonly store: EventStore<handler.Event>;\n  private readonly output: {P}OutputPort;\n\n" ++
-  s!"  constructor(store: EventStore<handler.Event>, output: {P}OutputPort) \{\n    this.store = store;\n    this.output = output;\n  }\n\n" ++
+  s!"export class {P}Interactor implements {P}InputPort \{\n  private readonly store: EventStore<handler.Event>;\n" ++
+  (if proj then "  private readonly projector: Projector;\n" else "") ++ s!"  private readonly output: {P}OutputPort;\n\n" ++
+  s!"  constructor(store: EventStore<handler.Event>, {if proj then "projector: Projector, " else ""}output: {P}OutputPort) \{\n    this.store = store;\n" ++
+  (if proj then "    this.projector = projector;\n" else "") ++ "    this.output = output;\n  }\n\n" ++
   s!"  async handle(input: {P}InputData): Promise<void> \{\n    const command: handler.Command = {commandExpr m u};\n" ++
-  s!"    this.output.complete(await handler.execute(this.store, input.{m.idKey}, command));\n  }\n}\n"
+  s!"    this.output.complete(await handler.execute(this.store, {if proj then "this.projector, " else ""}input.{m.idKey}, command));\n  }\n}\n"
+
+/-! ### Query side (ADR-0047) -/
+
+def readModelStore (m : Model) : String :=
+  header m "Port: where the read models live. Implemented in the adapters layer." ++ "
+/** A read model of one aggregate and how many of its events it has seen. */
+export interface ReadModelSnapshot<M> {
+  readonly model: M;
+  readonly position: number;
+}
+
+export interface ReadModelStore<M> {
+  /** `undefined`: no event of the aggregate has been applied yet. */
+  load(aggregateId: string): Promise<ReadModelSnapshot<M> | undefined>;
+  /** Stores `snapshot` only if the stored read model is still at
+  `expectedPosition` (0: nothing stored yet). Returns false, storing nothing,
+  when another writer got in first: an older projection never overwrites a
+  newer one. */
+  save(aggregateId: string, expectedPosition: number, snapshot: ReadModelSnapshot<M>): Promise<boolean>;
+}
+"
+
+def inMemoryReadModelStore (m : Model) : String :=
+  header m "Gateway: a read model store in memory (tests, examples). Replace it with a database adapter." ++
+  "import type { ReadModelSnapshot, ReadModelStore } from \"../../application/ports/read_model_store.js\";
+
+export class InMemoryReadModelStore<M> implements ReadModelStore<M> {
+  private readonly snapshots = new Map<string, ReadModelSnapshot<M>>();
+
+  async load(aggregateId: string): Promise<ReadModelSnapshot<M> | undefined> {
+    return this.snapshots.get(aggregateId);
+  }
+
+  async save(aggregateId: string, expectedPosition: number, snapshot: ReadModelSnapshot<M>): Promise<boolean> {
+    if ((this.snapshots.get(aggregateId)?.position ?? 0) !== expectedPosition) return false;
+    this.snapshots.set(aggregateId, snapshot);
+    return true;
+  }
+}
+"
+
+/-- Read model types, their stores and the projector. `nm` gives the façade
+name of a definition. -/
+def readModels (m : Model) (info : TSApi.Info) (nm : String → String) : String :=
+  header m "Read models: their types, their stores, and the projector that applies events to them." ++
+  s!"import * as domain from \"../domain/{m.stem}.js\";\nimport type \{ EventStore } from \"./ports/event_store.js\";\nimport type \{ ReadModelStore } from \"./ports/read_model_store.js\";\n\n" ++
+  s!"type Event = {ty info m.event};\n\n" ++
+  String.join (m.readModels.map fun r => s!"export type {capFirst r.name}Model = {ty info r.ty};\n") ++
+  "\n/** One store per read model. */\nexport interface ReadModelStores {\n" ++
+  String.join (m.readModels.map fun r => s!"  readonly {r.name}: ReadModelStore<{capFirst r.name}Model>;\n") ++ "}\n" ++ "
+/** One read model, one aggregate: apply `events` (appended when the stream
+was at `fromVersion`). A read model that is not at that position catches up
+from the event store instead, so a missed update repairs itself. The save is
+conditional on the position read; when another writer got in first, the read
+model is read again (a few times). Returns whether it is up to date. */
+async function advance<M>(
+  eventStore: EventStore<Event>,
+  store: ReadModelStore<M>,
+  initial: M,
+  step: (model: M, event: Event) => M,
+  aggregateId: string,
+  fromVersion: number,
+  events: ReadonlyArray<Event>,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const snapshot = (await store.load(aggregateId)) ?? { model: initial, position: 0 };
+    const pending =
+      attempt === 0 && snapshot.position === fromVersion ? events : (await eventStore.load(aggregateId)).events.slice(snapshot.position);
+    if (pending.length === 0) return true;
+    let model = snapshot.model;
+    for (const event of pending) model = step(model, event);
+    if (await store.save(aggregateId, snapshot.position, { model, position: snapshot.position + pending.length })) return true;
+  }
+  return false;
+}
+
+/** Keeps the read models up to date. The command side calls `project` after
+it appended events; a transport that delivers events later can call it too.
+`project` and `catchUp` return whether every read model is up to date. */
+export class Projector {
+  private readonly events: EventStore<Event>;
+  private readonly stores: ReadModelStores;
+
+  constructor(events: EventStore<Event>, stores: ReadModelStores) {
+    this.events = events;
+    this.stores = stores;
+  }
+
+  async project(aggregateId: string, fromVersion: number, events: ReadonlyArray<Event>): Promise<boolean> {
+    let current = true;
+" ++ String.join (m.readModels.map fun r =>
+    s!"    current = (await advance(this.events, this.stores.{r.name}, domain.{nm r.initialId}, (model, event) => domain.{nm r.applyId}(model, event), aggregateId, fromVersion, events)) && current;\n") ++
+  "    return current;
+  }
+
+  /** Brings the read models of the aggregate up to date from the event store (after a failure, or to rebuild them). */
+  catchUp(aggregateId: string): Promise<boolean> {
+    return this.project(aggregateId, -1, []);
+  }
+}
+"
+
+def query (m : Model) (info : TSApi.Info) (nm : String → String) (r : ReadModel) (x : Query) : String :=
+  let P := capFirst x.name
+  let args := String.join (x.fields.map fun (f, _) => s!", input.{f}")
+  header m s!"Query {x.name} on the read model {r.name}: input data, ports and interactor." ++
+  s!"import * as domain from \"../../domain/{m.stem}.js\";\nimport type \{ ReadModelStore } from \"../ports/read_model_store.js\";\nimport type * as models from \"../read_models.js\";\n\n" ++
+  s!"export interface {P}InputData \{\n  readonly {m.idKey}: string;\n" ++ String.join (x.fields.map fun (f, t) => s!"  readonly {f}: {ty info t};\n") ++ "}\n\n" ++
+  s!"export interface {P}OutputData \{\n  readonly aggregateId: string;\n  /** How many events of the aggregate the read model had seen. */\n  readonly position: number;\n  readonly result: {ty info x.result};\n}\n\n" ++
+  s!"/** Input port: what the controller calls. */\nexport interface {P}InputPort \{\n  handle(input: {P}InputData): Promise<void>;\n}\n\n" ++
+  s!"/** Output port: implemented by the presenter. */\nexport interface {P}OutputPort \{\n  complete(output: {P}OutputData): void;\n}\n\n" ++
+  s!"export class {P}Interactor implements {P}InputPort \{\n  private readonly store: ReadModelStore<models.{capFirst r.name}Model>;\n  private readonly output: {P}OutputPort;\n\n" ++
+  s!"  constructor(store: ReadModelStore<models.{capFirst r.name}Model>, output: {P}OutputPort) \{\n    this.store = store;\n    this.output = output;\n  }\n\n" ++
+  s!"  async handle(input: {P}InputData): Promise<void> \{\n    const snapshot = (await this.store.load(input.{m.idKey})) ?? \{ model: domain.{nm r.initialId}, position: 0 };\n" ++
+  s!"    const result = domain.{nm x.defId}(snapshot.model{args});\n" ++
+  s!"    this.output.complete(\{ aggregateId: input.{m.idKey}, position: snapshot.position, result });\n  }\n}\n"
 
 def schema (m : Model) : String :=
   header m "Plain JSON shapes of the requests and of the view model's parts." ++
@@ -238,20 +432,23 @@ def schema (m : Model) : String :=
   s!"/** The request field holding the aggregate id. */\nexport const idField = {q m.idKey};\n\n" ++
   s!"export const state: PlainDesc = {desc m.state};\n\nexport const event: PlainDesc = {desc m.event};\n\nexport const error: PlainDesc = {desc m.error};\n" ++
   String.join (m.useCases.map fun u =>
-    s!"\n/** Input fields of use case {u.name} (the request also carries {q m.idKey}). */\nexport const {u.name}Input: RecordDesc = {recDesc u.fields};\n")
+    s!"\n/** Input fields of use case {u.name} (the request also carries {q m.idKey}). */\nexport const {u.name}Input: RecordDesc = {recDesc u.fields};\n") ++
+  String.join (m.queries.map fun (_, x) =>
+    s!"\n/** Input fields and result of query {x.name}. */\nexport const {x.name}Input: RecordDesc = {recDesc x.fields};\nexport const {x.name}Result: PlainDesc = {desc x.result};\n")
 
 def presenter (m : Model) : String :=
   let S := pascalStem m.stem
   header m "Presenter: the output port of every use case; output data -> view model (plain JSON)." ++
   "import type * as handler from \"../../application/command_handler.js\";
-import { toPlain, type JsonValue } from \"../plain_json.js\";
+" ++ (if m.readModels.isEmpty then "import { toPlain, type JsonValue } from \"../plain_json.js\";" else "import { toPlain, type JsonValue, type PlainDesc } from \"../plain_json.js\";") ++ "
 import * as schema from \"../schema.js\";
 
 export type ViewModel =
-  | { readonly status: \"accepted\"; readonly aggregateId: string; readonly version: number; readonly events: ReadonlyArray<JsonValue>; readonly state: JsonValue }
+  | { readonly status: \"accepted\"; readonly aggregateId: string; readonly version: number; readonly events: ReadonlyArray<JsonValue>; readonly state: JsonValue" ++ (if m.readModels.isEmpty then "" else "; readonly readModelsCurrent: boolean") ++ " }
   | { readonly status: \"rejected\"; readonly aggregateId: string; readonly error: JsonValue }
   | { readonly status: \"conflict\"; readonly aggregateId: string; readonly expectedVersion: number; readonly actualVersion: number }
-  | { readonly status: \"invalid\"; readonly message: string };
+" ++ (if m.readModels.isEmpty then "" else "  | { readonly status: \"ok\"; readonly aggregateId: string; readonly position: number; readonly result: JsonValue }\n") ++
+  "  | { readonly status: \"invalid\"; readonly message: string };
 
 /** One presenter per request: it holds the view model of that request. */
 " ++ s!"export class {S}Presenter \{" ++ "
@@ -265,7 +462,7 @@ export type ViewModel =
           aggregateId: output.aggregateId,
           version: output.version,
           events: output.events.map((e) => toPlain(schema.event, e)),
-          state: toPlain(schema.state, output.state),
+          state: toPlain(schema.state, output.state)," ++ (if m.readModels.isEmpty then "" else "\n          readModelsCurrent: output.readModelsCurrent,") ++ "
         };
         return;
       case \"rejected\":
@@ -282,7 +479,26 @@ export type ViewModel =
     return this.result;
   }
 }
-"
+" ++ (if m.readModels.isEmpty then "" else "
+/** Presenter of a query (one per request): the result -> view model. */
+" ++ s!"export class {S}QueryPresenter \{" ++ "
+  private readonly desc: PlainDesc;
+  private result: ViewModel | undefined = undefined;
+
+  constructor(desc: PlainDesc) {
+    this.desc = desc;
+  }
+
+  complete(output: { readonly aggregateId: string; readonly position: number; readonly result: unknown }): void {
+    this.result = { status: \"ok\", aggregateId: output.aggregateId, position: output.position, result: toPlain(this.desc, output.result) };
+  }
+
+  viewModel(): ViewModel {
+    if (this.result === undefined) throw new Error(\"no output was presented\");
+    return this.result;
+  }
+}
+")
 
 def controller (m : Model) : String :=
   let S := pascalStem m.stem
@@ -295,21 +511,36 @@ def controller (m : Model) : String :=
     let keys := ", ".intercalate ((m.idKey :: u.fields.map (·.1)))
     s!"  /** Use case {u.name}. `request` is parsed JSON: \{ {keys} }. */\n  {method u.name}(request: unknown): Promise<ViewModel> \{\n" ++
     s!"    return run(schema.{u.name}Input, request, (input, presenter) => this.useCases.{u.name}(presenter).handle(input as unknown as {capFirst u.name}InputData));\n  }\n\n"
-  let cases := m.useCases.map fun u => s!"      case {q u.name}:\n        return this.{method u.name}(request);\n"
+  let qs := m.queries.map (·.2)
+  let hasQ := !m.readModels.isEmpty
+  let imports := imports ++ qs.map fun x =>
+    let P := capFirst x.name
+    s!"import type \{ {P}InputData, {P}InputPort, {P}OutputPort } from \"../../application/queries/{snake x.name}.js\";\n"
+  let factories := factories ++ qs.map fun x =>
+    s!"  readonly {x.name}: (output: {capFirst x.name}OutputPort) => {capFirst x.name}InputPort;\n"
+  let methods := methods ++ m.queries.map fun (r, x) =>
+    let keys := ", ".intercalate ((m.idKey :: x.fields.map (·.1)))
+    s!"  /** Query {x.name} on the read model {r.name}. `request` is parsed JSON: \{ {keys} }. */\n  {method x.name}(request: unknown): Promise<ViewModel> \{\n" ++
+    s!"    return runQuery(schema.{x.name}Input, schema.{x.name}Result, request, (input, presenter) => this.useCases.{x.name}(presenter).handle(input as unknown as {capFirst x.name}InputData));\n  }\n\n"
+  let cases := (m.useCases.map (·.name) ++ qs.map (·.name)).map fun n => s!"      case {q n}:\n        return this.{method n}(request);\n"
   header m "Controller: plain JSON request -> input data -> input port; returns the presenter's view model." ++
   String.join imports ++
-  "import { parseRequest, type RecordDesc } from \"../plain_json.js\";\n" ++
-  s!"import \{ {S}Presenter, type ViewModel } from \"../presenters/{m.stem}_presenter.js\";\n" ++
+  (if hasQ then "import { parseRequest, type PlainDesc, type RecordDesc } from \"../plain_json.js\";\n" else "import { parseRequest, type RecordDesc } from \"../plain_json.js\";\n") ++
+  s!"import \{ {S}Presenter, {if hasQ then S ++ "QueryPresenter, " else ""}type ViewModel } from \"../presenters/{m.stem}_presenter.js\";\n" ++
   "import * as schema from \"../schema.js\";\n\n" ++
   "/** How the controller gets a use case wired to the presenter of one request. */\nexport interface UseCases {\n" ++
   String.join factories ++ "}\n\n" ++
   s!"export const useCaseNames: ReadonlyArray<string> = {strs (m.useCases.map (·.name))};\n\n" ++
+  (if hasQ then s!"export const queryNames: ReadonlyArray<string> = {strs (qs.map (·.name))};\n\n" ++
+    s!"async function runQuery(desc: RecordDesc, result: PlainDesc, request: unknown, call: (input: Record<string, unknown>, presenter: {S}QueryPresenter) => Promise<void>): Promise<ViewModel> \{\n" ++
+    "  const parsed = parseRequest(schema.idField, desc, request);\n  if (!parsed.ok) return { status: \"invalid\", message: parsed.message };\n" ++
+    s!"  const presenter = new {S}QueryPresenter(result);\n  await call(parsed.value, presenter);\n  return presenter.viewModel();\n}\n\n" else "") ++
   s!"async function run(desc: RecordDesc, request: unknown, call: (input: Record<string, unknown>, presenter: {S}Presenter) => Promise<void>): Promise<ViewModel> \{\n" ++
   "  const parsed = parseRequest(schema.idField, desc, request);\n  if (!parsed.ok) return { status: \"invalid\", message: parsed.message };\n" ++
   s!"  const presenter = new {S}Presenter();\n  await call(parsed.value, presenter);\n  return presenter.viewModel();\n}\n\n" ++
   s!"export class {S}Controller \{\n  private readonly useCases: UseCases;\n\n  constructor(useCases: UseCases) \{\n    this.useCases = useCases;\n  }\n\n" ++
   String.join methods ++
-  "  /** Routes by use case name (for a transport that carries the name as data). */\n" ++
+  "  /** Routes by use case or query name (for a transport that carries the name as data). */\n" ++
   "  async dispatch(useCase: string, request: unknown): Promise<ViewModel> {\n    switch (useCase) {\n" ++ String.join cases ++
   "      default:\n        return { status: \"invalid\", message: `unknown use case: ${useCase}` };\n    }\n  }\n}\n"
 
@@ -337,15 +568,25 @@ export class InMemoryEventStore<E> implements EventStore<E> {
 
 def main (m : Model) : String :=
   let S := pascalStem m.stem
+  let hasQ := !m.readModels.isEmpty
   header m "Composition root: the only module that knows every layer." ++
   "import type * as handler from \"./application/command_handler.js\";\nimport type { EventStore } from \"./application/ports/event_store.js\";\n" ++
+  (if hasQ then "import { Projector, type ReadModelStores } from \"./application/read_models.js\";\n" else "") ++
   String.join (m.useCases.map fun u => s!"import \{ {capFirst u.name}Interactor } from \"./application/usecases/{snake u.name}.js\";\n") ++
+  String.join (m.queries.map fun (_, x) => s!"import \{ {capFirst x.name}Interactor } from \"./application/queries/{snake x.name}.js\";\n") ++
   s!"import \{ {S}Controller } from \"./adapters/controllers/{m.stem}_controller.js\";\n" ++
-  "import { InMemoryEventStore } from \"./adapters/gateways/in_memory_event_store.js\";\n\n" ++
-  "/** Wires the use cases to `store` (in memory by default; pass a database adapter in production). */\n" ++
-  s!"export function createController(store: EventStore<handler.Event> = new InMemoryEventStore<handler.Event>()): {S}Controller \{\n" ++
+  "import { InMemoryEventStore } from \"./adapters/gateways/in_memory_event_store.js\";\n" ++
+  (if hasQ then "import { InMemoryReadModelStore } from \"./adapters/gateways/in_memory_read_model_store.js\";\n\n" ++
+    "/** A fresh in-memory store for every read model. */\nexport function inMemoryReadModels(): ReadModelStores {\n  return {\n" ++
+    String.join (m.readModels.map fun r => s!"    {r.name}: new InMemoryReadModelStore(),\n") ++ "  };\n}\n\n" ++
+    "/** Wires the use cases and queries to the stores (in memory by default; pass database adapters in production). */\n" ++
+    s!"export function createController(\n  store: EventStore<handler.Event> = new InMemoryEventStore<handler.Event>(),\n  readModels: ReadModelStores = inMemoryReadModels(),\n): {S}Controller \{\n" ++
+    "  const projector = new Projector(store, readModels);\n"
+   else "\n/** Wires the use cases to `store` (in memory by default; pass a database adapter in production). */\n" ++
+    s!"export function createController(store: EventStore<handler.Event> = new InMemoryEventStore<handler.Event>()): {S}Controller \{\n") ++
   s!"  return new {S}Controller(\{\n" ++
-  String.join (m.useCases.map fun u => s!"    {u.name}: (output) => new {capFirst u.name}Interactor(store, output),\n") ++
+  String.join (m.useCases.map fun u => s!"    {u.name}: (output) => new {capFirst u.name}Interactor(store, {if hasQ then "projector, " else ""}output),\n") ++
+  String.join (m.queries.map fun (r, x) => s!"    {x.name}: (output) => new {capFirst x.name}Interactor(readModels.{r.name}, output),\n") ++
   "  });\n}\n"
 
 def plainJson (m : Model) : String :=
@@ -358,14 +599,22 @@ def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (
     | none => throw s!"--arch clean: the TypeScript façade has no short name for {id} (reserved or ambiguous name)"
   let decide ← fn m.decideId
   let replay ← fn m.replayId
-  let methods := m.useCases.map (method ·.name)
+  let methods := (m.useCases.map (·.name) ++ m.queries.map (·.2.name)).map method
   unless methods.eraseDups.length == methods.length do
     throw "--arch clean: two use cases would get the same controller method name"
+  for id in m.readModels.flatMap (fun r => [r.initialId, r.applyId] ++ r.queries.map (·.defId)) do
+    let _ ← fn id
+  let nm (id : String) : String := ((info.fns.find? (·.1 == id)).map (·.2)).getD ""
+  let querySide : List File := if m.readModels.isEmpty then [] else [
+    ⟨"application/ports/read_model_store.ts", readModelStore m⟩,
+    ⟨"application/read_models.ts", readModels m info nm⟩] ++
+    (m.queries.map fun (r, x) => ⟨s!"application/queries/{snake x.name}.ts", query m info nm r x⟩) ++ [
+    ⟨"adapters/gateways/in_memory_read_model_store.ts", inMemoryReadModelStore m⟩]
   return [
     ⟨s!"domain/{m.stem}.ts", domainSrc⟩,
     ⟨"application/ports/event_store.ts", eventStore m⟩,
     ⟨"application/command_handler.ts", commandHandler m info decide replay⟩] ++
-    (m.useCases.map fun u => ⟨s!"application/usecases/{snake u.name}.ts", useCase m info u⟩) ++ [
+    (m.useCases.map fun u => ⟨s!"application/usecases/{snake u.name}.ts", useCase m info u⟩) ++ querySide ++ [
     ⟨"adapters/plain_json.ts", plainJson m⟩,
     ⟨"adapters/schema.ts", schema m⟩,
     ⟨s!"adapters/presenters/{m.stem}_presenter.ts", presenter m⟩,
@@ -388,7 +637,7 @@ def future : String := "from __future__ import annotations\n\n"
 or a name the generated code uses itself. -/
 def ident (n : String) : String :=
   let s := snake n
-  if PythonIR.pyKeywords.contains s || ["dispatch", "handler", "domain", "schema"].contains s then s ++ "_" else s
+  if PythonIR.pyKeywords.contains s || ["dispatch", "handler", "domain", "schema", "models"].contains s then s ++ "_" else s
 
 def strs (xs : List String) : String := PythonIR.pyTuple (xs.map q)
 
@@ -468,9 +717,11 @@ class EventStore(Protocol[E]):
 "
 
 def commandHandler (m : Model) (f : PythonIR.Facade) (decide replay : String) : Except String String := do
+  let proj := !m.readModels.isEmpty
   return header m "The application rule shared by every command use case." ++ future ++
     "from dataclasses import dataclass\nfrom typing import Sequence, Union\n\n" ++
-    s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import EventStore, VersionConflict\n\n" ++
+    s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import EventStore, VersionConflict\n" ++
+    (if proj then "from .read_models import Projector\n" else "") ++ "\n" ++
     s!"State = {← ty f m.state}\nCommand = {← ty f m.command}\nEvent = {← ty f m.event}\nDomainError = {← ty f m.error}\n" ++ "
 
 @dataclass(frozen=True)
@@ -479,7 +730,7 @@ class Accepted:
     events: Sequence[Event]
     state: State
     version: int
-
+" ++ (if proj then "    #: False: the events are stored but a read model lags (it catches up on the next update).\n    read_models_current: bool\n" else "") ++ "
 
 @dataclass(frozen=True)
 class Rejected:
@@ -498,8 +749,9 @@ class Conflict:
 CommandOutputData = Union[Accepted, Rejected, Conflict]
 
 
-def execute(store: EventStore[Event], aggregate_id: str, command: Command) -> CommandOutputData:
-    \"\"\"Load the history, replay it, let the domain decide, append the new events.\"\"\"
+" ++ (if proj then "def execute(store: EventStore[Event], projector: Projector, aggregate_id: str, command: Command) -> CommandOutputData:
+    \"\"\"Load the history, replay it, let the domain decide, append the new events, update the read models.\"\"\"" else "def execute(store: EventStore[Event], aggregate_id: str, command: Command) -> CommandOutputData:
+    \"\"\"Load the history, replay it, let the domain decide, append the new events.\"\"\"") ++ "
     stream = store.load(aggregate_id)
     history = tuple(stream.events)
 " ++ s!"    decision = domain.{decide}(domain.{replay}(history), command)
@@ -509,7 +761,13 @@ def execute(store: EventStore[Event], aggregate_id: str, command: Command) -> Co
     appended = store.append(aggregate_id, stream.version, events)
     if isinstance(appended, VersionConflict):
         return Conflict(aggregate_id, stream.version, appended.actual_version)
-    return Accepted(aggregate_id, events, domain.{replay}(history + events), appended.version)
+" ++ (if proj then "    # The events are stored: a failure to update the read models must not turn the
+    # accepted command into an error. The read models catch up on the next update.
+    try:
+        current = projector.project(aggregate_id, stream.version, events)
+    except Exception:
+        current = False
+" else "") ++ s!"    return Accepted(aggregate_id, events, domain.{replay}(history + events), appended.version{if proj then ", current" else ""})
 "
 
 def commandExpr (m : Model) (f : PythonIR.Facade) (u : UseCase) : Except String String := do
@@ -527,24 +785,168 @@ def useCase (m : Model) (f : PythonIR.Facade) (u : UseCase) : Except String Stri
   let P := capFirst u.name
   let fieldLines ← u.fields.mapM fun (n, t) => do return s!"    {snake n}: {← ty f t}\n"
   let seq := fieldLines.any fun l => (l.splitOn "Sequence[").length > 1
+  let proj := !m.readModels.isEmpty
   return header m s!"Use case {u.name}: input data, ports and interactor." ++ future ++
     "from dataclasses import dataclass\nfrom typing import Protocol" ++ (if seq then ", Sequence" else "") ++ "\n\n" ++
-    s!"from ...domain import {m.stem} as domain\nfrom .. import command_handler as handler\nfrom ..ports.event_store import EventStore\n\n\n" ++
+    s!"from ...domain import {m.stem} as domain\nfrom .. import command_handler as handler\nfrom ..ports.event_store import EventStore\n" ++
+    (if proj then "from ..read_models import Projector\n" else "") ++ "\n\n" ++
     s!"@dataclass(frozen=True)\nclass {P}InputData:\n    {idAttr m}: str\n" ++ String.join fieldLines ++ "\n\n" ++
     s!"{P}OutputData = handler.CommandOutputData\n\n\n" ++
     s!"class {P}InputPort(Protocol):\n    \"\"\"Input port: what the controller calls.\"\"\"\n\n    def handle(self, input_data: {P}InputData) -> None: ...\n\n\n" ++
     s!"class {P}OutputPort(Protocol):\n    \"\"\"Output port: implemented by the presenter.\"\"\"\n\n    def complete(self, output_data: {P}OutputData) -> None: ...\n\n\n" ++
-    s!"class {P}Interactor:\n    def __init__(self, store: EventStore[handler.Event], output: {P}OutputPort) -> None:\n" ++
-    "        self._store = store\n        self._output = output\n\n" ++
+    s!"class {P}Interactor:\n    def __init__(self, store: EventStore[handler.Event], {if proj then "projector: Projector, " else ""}output: {P}OutputPort) -> None:\n" ++
+    "        self._store = store\n" ++ (if proj then "        self._projector = projector\n" else "") ++ "        self._output = output\n\n" ++
     s!"    def handle(self, input_data: {P}InputData) -> None:\n        command: handler.Command = {← commandExpr m f u}\n" ++
-    s!"        self._output.complete(handler.execute(self._store, input_data.{idAttr m}, command))\n"
+    s!"        self._output.complete(handler.execute(self._store, {if proj then "self._projector, " else ""}input_data.{idAttr m}, command))\n"
+
+/-! ### Query side (ADR-0047) -/
+
+def readModelStore (m : Model) : String :=
+  header m "Port: where the read models live. Implemented in the adapters layer." ++ future ++
+  "from dataclasses import dataclass
+from typing import Generic, Optional, Protocol, TypeVar
+
+M = TypeVar(\"M\")
+
+
+@dataclass(frozen=True)
+class ReadModelSnapshot(Generic[M]):
+    \"\"\"A read model of one aggregate and how many of its events it has seen.\"\"\"
+
+    model: M
+    position: int
+
+
+class ReadModelStore(Protocol[M]):
+    def load(self, aggregate_id: str) -> Optional[ReadModelSnapshot[M]]:
+        \"\"\"None: no event of the aggregate has been applied yet.\"\"\"
+        ...
+
+    def save(self, aggregate_id: str, expected_position: int, snapshot: ReadModelSnapshot[M]) -> bool:
+        \"\"\"Stores `snapshot` only if the stored read model is still at
+        `expected_position` (0: nothing stored yet). Returns False, storing
+        nothing, when another writer got in first: an older projection never
+        overwrites a newer one.\"\"\"
+        ...
+"
+
+def inMemoryReadModelStore (m : Model) : String :=
+  header m "Gateway: a read model store in memory (tests, examples). Replace it with a database adapter." ++ future ++
+  "from typing import Dict, Generic, Optional, TypeVar
+
+from ...application.ports.read_model_store import ReadModelSnapshot
+
+M = TypeVar(\"M\")
+
+
+class InMemoryReadModelStore(Generic[M]):
+    def __init__(self) -> None:
+        self._snapshots: Dict[str, ReadModelSnapshot[M]] = {}
+
+    def load(self, aggregate_id: str) -> Optional[ReadModelSnapshot[M]]:
+        return self._snapshots.get(aggregate_id)
+
+    def save(self, aggregate_id: str, expected_position: int, snapshot: ReadModelSnapshot[M]) -> bool:
+        current = self._snapshots.get(aggregate_id)
+        if (0 if current is None else current.position) != expected_position:
+            return False
+        self._snapshots[aggregate_id] = snapshot
+        return True
+"
+
+def readModels (m : Model) (f : PythonIR.Facade) (nm : String → String) : Except String String := do
+  let aliases ← m.readModels.mapM fun r => do return s!"{capFirst r.name}Model = {← ty f r.ty}\n"
+  return header m "Read models: their types, their stores, and the projector that applies events to them." ++ future ++
+    "from dataclasses import dataclass\nfrom typing import Callable, Sequence, TypeVar\n\n" ++
+    s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import EventStore\nfrom .ports.read_model_store import ReadModelSnapshot, ReadModelStore\n\n" ++
+    s!"Event = {← ty f m.event}\n" ++ String.join aliases ++ "\nM = TypeVar(\"M\")\n\n\n" ++
+    "@dataclass(frozen=True)\nclass ReadModelStores:\n    \"\"\"One store per read model.\"\"\"\n\n" ++
+    String.join (m.readModels.map fun r => s!"    {snake r.name}: ReadModelStore[{capFirst r.name}Model]\n") ++ "
+
+def _advance(
+    event_store: EventStore[Event],
+    store: ReadModelStore[M],
+    initial: M,
+    step: Callable[[M, Event], M],
+    aggregate_id: str,
+    from_version: int,
+    events: Sequence[Event],
+) -> bool:
+    \"\"\"One read model, one aggregate: apply `events` (appended when the stream
+    was at `from_version`). A read model that is not at that position catches up
+    from the event store instead, so a missed update repairs itself. The save is
+    conditional on the position read; when another writer got in first, the read
+    model is read again (a few times). Returns whether it is up to date.\"\"\"
+    for attempt in range(3):
+        snapshot = store.load(aggregate_id)
+        if snapshot is None:
+            snapshot = ReadModelSnapshot(initial, 0)
+        if attempt == 0 and snapshot.position == from_version:
+            pending = tuple(events)
+        else:
+            pending = tuple(event_store.load(aggregate_id).events)[snapshot.position :]
+        if not pending:
+            return True
+        model = snapshot.model
+        for event in pending:
+            model = step(model, event)
+        if store.save(aggregate_id, snapshot.position, ReadModelSnapshot(model, snapshot.position + len(pending))):
+            return True
+    return False
+
+
+class Projector:
+    \"\"\"Keeps the read models up to date. The command side calls `project` after
+    it appended events; a transport that delivers events later can call it too.
+    `project` and `catch_up` return whether every read model is up to date.\"\"\"
+
+    def __init__(self, events: EventStore[Event], stores: ReadModelStores) -> None:
+        self._events = events
+        self._stores = stores
+
+    def project(self, aggregate_id: str, from_version: int, events: Sequence[Event]) -> bool:
+        current = True
+" ++ String.join (m.readModels.map fun r =>
+      s!"        current = _advance(self._events, self._stores.{snake r.name}, domain.{nm r.initialId}, domain.{nm r.applyId}, aggregate_id, from_version, events) and current\n") ++ "        return current
+
+    def catch_up(self, aggregate_id: str) -> bool:
+        \"\"\"Brings the read models of the aggregate up to date from the event store (after a failure, or to rebuild them).\"\"\"
+        return self.project(aggregate_id, -1, ())
+"
+
+def query (m : Model) (f : PythonIR.Facade) (nm : String → String) (r : ReadModel) (x : Query) : Except String String := do
+  let P := capFirst x.name
+  let fieldLines ← x.fields.mapM fun (n, t) => do return s!"    {snake n}: {← ty f t}\n"
+  let res ← ty f x.result
+  let seq := (fieldLines ++ [res]).any fun l => (l.splitOn "Sequence[").length > 1
+  let args := String.join (x.fields.map fun (n, _) => s!", input_data.{snake n}")
+  return header m s!"Query {x.name} on the read model {r.name}: input data, ports and interactor." ++ future ++
+    "from dataclasses import dataclass\nfrom typing import Protocol" ++ (if seq then ", Sequence" else "") ++ "\n\n" ++
+    s!"from ...domain import {m.stem} as domain\nfrom .. import read_models as models\nfrom ..ports.read_model_store import ReadModelStore\n\n\n" ++
+    s!"@dataclass(frozen=True)\nclass {P}InputData:\n    {idAttr m}: str\n" ++ String.join fieldLines ++ "\n\n" ++
+    s!"@dataclass(frozen=True)\nclass {P}OutputData:\n    aggregate_id: str\n    #: How many events of the aggregate the read model had seen.\n    position: int\n    result: {res}\n\n\n" ++
+    s!"class {P}InputPort(Protocol):\n    \"\"\"Input port: what the controller calls.\"\"\"\n\n    def handle(self, input_data: {P}InputData) -> None: ...\n\n\n" ++
+    s!"class {P}OutputPort(Protocol):\n    \"\"\"Output port: implemented by the presenter.\"\"\"\n\n    def complete(self, output_data: {P}OutputData) -> None: ...\n\n\n" ++
+    s!"class {P}Interactor:\n    def __init__(self, store: ReadModelStore[models.{capFirst r.name}Model], output: {P}OutputPort) -> None:\n" ++
+    "        self._store = store\n        self._output = output\n\n" ++
+    s!"    def handle(self, input_data: {P}InputData) -> None:\n        snapshot = self._store.load(input_data.{idAttr m})\n" ++
+    s!"        model: models.{capFirst r.name}Model = domain.{nm r.initialId} if snapshot is None else snapshot.model\n" ++
+    "        position = 0 if snapshot is None else snapshot.position\n" ++
+    s!"        result = domain.{nm x.defId}(model{args})\n" ++
+    s!"        self._output.complete({P}OutputData(input_data.{idAttr m}, position, result))\n"
 
 def schema (m : Model) (f : PythonIR.Facade) : Except String String := do
   let inputs ← m.useCases.mapM fun u => do
     let ds ← u.fields.mapM fun (_, t) => desc f t
     return s!"\n#: Input fields of use case {u.name} (the request also carries {q m.idKey}).\n{PythonIR.upperSnake u.name}_INPUT: Any = (\"rec\", {strs (u.fields.map (·.1))}, {PythonIR.pyTuple ds}, " ++
       s!"{ident u.name}.{capFirst u.name}InputData, {strs (u.fields.map fun (n, _) => snake n)})\n"
+  let qinputs ← m.queries.mapM fun (_, x) => do
+    let ds ← x.fields.mapM fun (_, t) => desc f t
+    return s!"\n#: Input fields and result of query {x.name}.\n{PythonIR.upperSnake x.name}_INPUT: Any = (\"rec\", {strs (x.fields.map (·.1))}, {PythonIR.pyTuple ds}, " ++
+      s!"{ident x.name}.{capFirst x.name}InputData, {strs (x.fields.map fun (n, _) => snake n)})\n{PythonIR.upperSnake x.name}_RESULT: Any = {← desc f x.result}\n"
+  let inputs := inputs ++ qinputs
   return header m "Plain JSON shapes of the requests and of the view model's parts." ++ future ++ "from typing import Any\n\n" ++
+    (if m.queries.isEmpty then "" else s!"from ..application.queries import {", ".intercalate (m.queries.map (ident ·.2.name))}\n") ++
     s!"from ..application.usecases import {", ".intercalate (m.useCases.map (ident ·.name))}\nfrom ..domain import {m.stem} as domain\n\n" ++
     s!"#: The request field holding the aggregate id.\nID_FIELD = {q m.idKey}\n\n" ++
     s!"STATE: Any = {← desc f m.state}\n\nEVENT: Any = {← desc f m.event}\n\nERROR: Any = {← desc f m.error}\n" ++ String.join inputs
@@ -558,7 +960,7 @@ from ...application import command_handler as handler
 from .. import schema
 from ..plain_json import to_plain
 
-#: status \"accepted\" | \"rejected\" | \"conflict\" | \"invalid\" and its fields; json.dumps gives the text.
+#: status \"accepted\" | \"rejected\" | \"conflict\" | \"invalid\" (\"ok\" for a query) and its fields; json.dumps gives the text.
 ViewModel = Dict[str, Any]
 
 
@@ -576,7 +978,8 @@ ViewModel = Dict[str, Any]
                 \"version\": output_data.version,
                 \"events\": [to_plain(schema.EVENT, e) for e in output_data.events],
                 \"state\": to_plain(schema.STATE, output_data.state),
-            }
+            }" ++ (if m.readModels.isEmpty then "" else "
+            self._view_model[\"readModelsCurrent\"] = output_data.read_models_current") ++ "
         elif isinstance(output_data, handler.Rejected):
             self._view_model = {
                 \"status\": \"rejected\",
@@ -595,7 +998,28 @@ ViewModel = Dict[str, Any]
         if self._view_model is None:
             raise RuntimeError(\"no output was presented\")
         return self._view_model
-"
+" ++ (if m.readModels.isEmpty then "" else s!"
+
+class {S}QueryPresenter:" ++ "
+    \"\"\"Presenter of a query (one per request): the result -> view model.\"\"\"
+
+    def __init__(self, desc: Any) -> None:
+        self._desc = desc
+        self._view_model: Optional[ViewModel] = None
+
+    def complete(self, output_data: Any) -> None:
+        self._view_model = {
+            \"status\": \"ok\",
+            \"aggregateId\": output_data.aggregate_id,
+            \"position\": output_data.position,
+            \"result\": to_plain(self._desc, output_data.result),
+        }
+
+    def view_model(self) -> ViewModel:
+        if self._view_model is None:
+            raise RuntimeError(\"no output was presented\")
+        return self._view_model
+")
 
 def controller (m : Model) : String :=
   let S := pascalStem m.stem
@@ -607,19 +1031,33 @@ def controller (m : Model) : String :=
     let keys := ", ".intercalate ((m.idKey :: u.fields.map (·.1)).map q)
     s!"    def {ident u.name}(self, request: Any) -> ViewModel:\n        \"\"\"Use case {u.name}. `request` is parsed JSON with the keys {keys.replace "\"" "'"}.\"\"\"\n" ++
     s!"        return _run(schema.{PythonIR.upperSnake u.name}_INPUT, request, self._use_cases.{ident u.name})\n\n"
-  let routes := m.useCases.map fun u => s!"            {q u.name}: self.{ident u.name},\n"
+  let qs := m.queries.map (·.2)
+  let hasQ := !m.readModels.isEmpty
+  let imports := (qs.map fun x =>
+    s!"from ...application.queries.{ident x.name} import {capFirst x.name}InputPort, {capFirst x.name}OutputPort\n") ++ imports
+  let factories := factories ++ qs.map fun x =>
+    s!"    {ident x.name}: Callable[[{capFirst x.name}OutputPort], {capFirst x.name}InputPort]\n"
+  let methods := methods ++ m.queries.map fun (r, x) =>
+    let keys := ", ".intercalate ((m.idKey :: x.fields.map (·.1)).map fun k => "'" ++ k ++ "'")
+    s!"    def {ident x.name}(self, request: Any) -> ViewModel:\n        \"\"\"Query {x.name} on the read model {r.name}. `request` is parsed JSON with the keys {keys}.\"\"\"\n" ++
+    s!"        return _run_query(schema.{PythonIR.upperSnake x.name}_INPUT, schema.{PythonIR.upperSnake x.name}_RESULT, request, self._use_cases.{ident x.name})\n\n"
+  let routes := (m.useCases.map (·.name) ++ qs.map (·.name)).map fun n => s!"            {q n}: self.{ident n},\n"
   header m "Controller: plain JSON request -> input data -> input port; returns the presenter's view model." ++ future ++
   "from dataclasses import dataclass\nfrom typing import Any, Callable, Tuple\n\n" ++ String.join imports ++
-  s!"from .. import schema\nfrom ..plain_json import PlainJsonError, parse_request\nfrom ..presenters.{m.stem}_presenter import {S}Presenter, ViewModel\n\n" ++
-  s!"USE_CASE_NAMES: Tuple[str, ...] = {strs (m.useCases.map (·.name))}\n\n\n" ++
+  s!"from .. import schema\nfrom ..plain_json import PlainJsonError, parse_request\nfrom ..presenters.{m.stem}_presenter import {S}Presenter, {if hasQ then S ++ "QueryPresenter, " else ""}ViewModel\n\n" ++
+  s!"USE_CASE_NAMES: Tuple[str, ...] = {strs (m.useCases.map (·.name))}\n" ++
+  (if hasQ then s!"QUERY_NAMES: Tuple[str, ...] = {strs (qs.map (·.name))}\n" else "") ++ "\n\n" ++
   "@dataclass(frozen=True)\nclass UseCases:\n    \"\"\"How the controller gets a use case wired to the presenter of one request.\"\"\"\n\n" ++
   String.join factories ++ "\n\n" ++
   "def _run(desc: Any, request: Any, make: Callable[[Any], Any]) -> ViewModel:\n    try:\n        input_data = parse_request(schema.ID_FIELD, desc, request)\n" ++
   "    except PlainJsonError as ex:\n        return {\"status\": \"invalid\", \"message\": str(ex)}\n" ++
   s!"    presenter = {S}Presenter()\n    make(presenter).handle(input_data)\n    return presenter.view_model()\n\n\n" ++
+  (if hasQ then "def _run_query(desc: Any, result: Any, request: Any, make: Callable[[Any], Any]) -> ViewModel:\n    try:\n        input_data = parse_request(schema.ID_FIELD, desc, request)\n" ++
+    "    except PlainJsonError as ex:\n        return {\"status\": \"invalid\", \"message\": str(ex)}\n" ++
+    s!"    presenter = {S}QueryPresenter(result)\n    make(presenter).handle(input_data)\n    return presenter.view_model()\n\n\n" else "") ++
   s!"class {S}Controller:\n    def __init__(self, use_cases: UseCases) -> None:\n        self._use_cases = use_cases\n\n" ++
   String.join methods ++
-  "    def dispatch(self, use_case: str, request: Any) -> ViewModel:\n        \"\"\"Routes by use case name (for a transport that carries the name as data).\"\"\"\n" ++
+  "    def dispatch(self, use_case: str, request: Any) -> ViewModel:\n        \"\"\"Routes by use case or query name (for a transport that carries the name as data).\"\"\"\n" ++
   "        routes = {\n" ++ String.join routes ++ "        }\n        method = routes.get(use_case)\n        if method is None:\n" ++
   "            return {\"status\": \"invalid\", \"message\": \"unknown use case: \" + use_case}\n        return method(request)\n"
 
@@ -651,15 +1089,26 @@ class InMemoryEventStore(Generic[E]):
 
 def main (m : Model) : String :=
   let S := pascalStem m.stem
+  let hasQ := !m.readModels.isEmpty
   header m "Composition root: the only module that knows every layer." ++ future ++ "from typing import Optional\n\n" ++
   s!"from .adapters.controllers.{m.stem}_controller import {S}Controller, UseCases\nfrom .adapters.gateways.in_memory_event_store import InMemoryEventStore\n" ++
+  (if hasQ then "from .adapters.gateways.in_memory_read_model_store import InMemoryReadModelStore\n" else "") ++
   "from .application import command_handler as handler\nfrom .application.ports.event_store import EventStore\n" ++
+  String.join (m.queries.map fun (_, x) => s!"from .application.queries.{ident x.name} import {capFirst x.name}Interactor\n") ++
+  (if hasQ then "from .application.read_models import Projector, ReadModelStores\n" else "") ++
   String.join (m.useCases.map fun u => s!"from .application.usecases.{ident u.name} import {capFirst u.name}Interactor\n") ++ "\n\n" ++
-  s!"def create_controller(store: Optional[EventStore[handler.Event]] = None) -> {S}Controller:\n" ++
-  "    \"\"\"Wires the use cases to `store` (in memory by default; pass a database adapter in production).\"\"\"\n" ++
-  "    events: EventStore[handler.Event] = InMemoryEventStore() if store is None else store\n" ++
+  (if hasQ then "def in_memory_read_models() -> ReadModelStores:\n    \"\"\"A fresh in-memory store for every read model.\"\"\"\n    return ReadModelStores(\n" ++
+    String.join (m.readModels.map fun r => s!"        {snake r.name}=InMemoryReadModelStore(),\n") ++ "    )\n\n\n" ++
+    s!"def create_controller(\n    store: Optional[EventStore[handler.Event]] = None, read_models: Optional[ReadModelStores] = None\n) -> {S}Controller:\n" ++
+    "    \"\"\"Wires the use cases and queries to the stores (in memory by default; pass database adapters in production).\"\"\"\n" ++
+    "    events: EventStore[handler.Event] = InMemoryEventStore() if store is None else store\n" ++
+    "    models = in_memory_read_models() if read_models is None else read_models\n    projector = Projector(events, models)\n"
+   else s!"def create_controller(store: Optional[EventStore[handler.Event]] = None) -> {S}Controller:\n" ++
+    "    \"\"\"Wires the use cases to `store` (in memory by default; pass a database adapter in production).\"\"\"\n" ++
+    "    events: EventStore[handler.Event] = InMemoryEventStore() if store is None else store\n") ++
   s!"    return {S}Controller(\n        UseCases(\n" ++
-  String.join (m.useCases.map fun u => s!"            {ident u.name}=lambda output: {capFirst u.name}Interactor(events, output),\n") ++
+  String.join (m.useCases.map fun u => s!"            {ident u.name}=lambda output: {capFirst u.name}Interactor(events, {if hasQ then "projector, " else ""}output),\n") ++
+  String.join (m.queries.map fun (r, x) => s!"            {ident x.name}=lambda output: {capFirst x.name}Interactor(models.{snake r.name}, output),\n") ++
   "        )\n    )\n"
 
 def plainJson (m : Model) : String :=
@@ -674,11 +1123,23 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
   let decide ← fn m.decideId
   let replay ← fn m.replayId
   unless PythonIR.isPyIdent m.stem do throw s!"--arch clean: '{m.stem}' is not usable as a Python module name"
-  let mods := m.useCases.map (ident ·.name)
+  let mods := (m.useCases.map (·.name) ++ m.queries.map (·.2.name)).map ident
   unless mods.eraseDups.length == mods.length && mods.all (fun s => TSApi.isIdent s) do
     throw "--arch clean: two use cases would get the same Python module name"
-  let attrs := m.useCases.all fun u => PythonIR.attrsOk (u.fields.map (·.1)) && !(u.fields.map fun (n, _) => snake n).contains (idAttr m)
-  unless attrs do throw "--arch clean: a command field cannot be a Python attribute (keyword or duplicate after snake_case)"
+  let fieldSets := m.useCases.map (·.fields.map (·.1)) ++ m.queries.map (·.2.fields.map (·.1))
+  let attrs := fieldSets.all fun fs => PythonIR.attrsOk fs && !(fs.map snake).contains (idAttr m)
+  unless attrs do throw "--arch clean: a command or query field cannot be a Python attribute (keyword or duplicate after snake_case)"
+  for id in m.readModels.flatMap (fun r => [r.initialId, r.applyId] ++ r.queries.map (·.defId)) do
+    let _ ← fn id
+  let nm (id : String) : String := ((f.fns.find? (·.1 == id)).map (·.2)).getD ""
+  unless m.readModels.all (fun r => PythonIR.isPyIdent (snake r.name)) do
+    throw "--arch clean: a read model name cannot be a Python attribute"
+  let qfiles ← m.queries.mapM fun (r, x) => do return (⟨s!"application/queries/{ident x.name}.py", ← query m f nm r x⟩ : File)
+  let querySide : List File ← if m.readModels.isEmpty then pure [] else do
+    pure ([⟨"application/ports/read_model_store.py", readModelStore m⟩,
+      ⟨"application/read_models.py", ← readModels m f nm⟩,
+      ⟨"application/queries/__init__.py", pkgInit m "One module per query."⟩] ++ qfiles ++
+      [⟨"adapters/gateways/in_memory_read_model_store.py", inMemoryReadModelStore m⟩])
   let ucs ← m.useCases.mapM fun u => do return (⟨s!"application/usecases/{ident u.name}.py", ← useCase m f u⟩ : File)
   return [
     ⟨"__init__.py", pkgInit m "Package root: domain (pure logic), application (use cases), adapters, main (composition root)."⟩,
@@ -688,7 +1149,7 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
     ⟨"application/ports/__init__.py", pkgInit m "Ports the application needs from the outside."⟩,
     ⟨"application/ports/event_store.py", eventStore m⟩,
     ⟨"application/command_handler.py", ← commandHandler m f decide replay⟩,
-    ⟨"application/usecases/__init__.py", pkgInit m "One module per use case."⟩] ++ ucs ++ [
+    ⟨"application/usecases/__init__.py", pkgInit m "One module per use case."⟩] ++ ucs ++ querySide ++ [
     ⟨"adapters/__init__.py", pkgInit m "Adapters layer: controllers, presenters, gateways. Depends on the application."⟩,
     ⟨"adapters/plain_json.py", plainJson m⟩,
     ⟨"adapters/schema.py", ← schema m f⟩,

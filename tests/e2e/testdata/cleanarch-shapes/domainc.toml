@@ -24,7 +24,9 @@ module = "Tricky"
 source = "spec/Tricky.lean"
 data_decider = true
 safety = ["Tricky.replay_eq"]
-ir_decls = ["Tricky.initial", "Tricky.decide", "Tricky.evolve", "Tricky.replay"]
+ir_decls = ["Tricky.initial", "Tricky.decide", "Tricky.evolve", "Tricky.replay", "Tricky.tallyInitial", "Tricky.tallyStep", "Tricky.seenOf", "Tricky.firstAtLeast", "Tricky.tallyWhen", "Tricky.totalInitial", "Tricky.totalStep", "Tricky.totalPlus"]
+projections = ["tally", "Tricky.tallyInitial", "Tricky.tallyStep", "total", "Tricky.totalInitial", "Tricky.totalStep"]
+queries = ["tally", "Tricky.seenOf", "tally", "Tricky.firstAtLeast", "tally", "Tricky.tallyWhen", "total", "Tricky.totalPlus"]
 
 [[domain]]
 name = "Toggle"
@@ -40,4 +42,36 @@ module = "Meter"
 source = "spec/Meter.lean"
 data_decider = true
 safety = ["Meter.replay_eq"]
+ir_decls = ["Meter.initial", "Meter.decide", "Meter.evolve", "Meter.replay", "Meter.levelOf", "Meter.roomUnder"]
+projections = ["level", "Meter.initial", "Meter.evolve"]
+queries = ["level", "Meter.levelOf", "level", "Meter.roomUnder"]
+
+# Registrations `--arch clean` refuses (same module as Meter).
+[[domain]]
+name = "MeterBadStep"
+module = "Meter"
+source = "spec/Meter.lean"
+data_decider = true
+safety = ["Meter.replay_eq"]
 ir_decls = ["Meter.initial", "Meter.decide", "Meter.evolve", "Meter.replay"]
+projections = ["level", "Meter.initial", "Meter.decide"]
+
+[[domain]]
+name = "MeterBadQuery"
+module = "Meter"
+source = "spec/Meter.lean"
+data_decider = true
+safety = ["Meter.replay_eq"]
+ir_decls = ["Meter.initial", "Meter.decide", "Meter.evolve", "Meter.replay"]
+projections = ["level", "Meter.initial", "Meter.evolve"]
+queries = ["level", "Meter.replay"]
+
+[[domain]]
+name = "MeterUnlisted"
+module = "Meter"
+source = "spec/Meter.lean"
+data_decider = true
+safety = ["Meter.replay_eq"]
+ir_decls = ["Meter.initial", "Meter.decide", "Meter.evolve", "Meter.replay"]
+projections = ["level", "Meter.initial", "Meter.evolve"]
+queries = ["level", "Meter.levelOf"]

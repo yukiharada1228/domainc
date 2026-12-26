@@ -1,17 +1,30 @@
-{"aggregateId":"t-1","events":[{"_kind":"dispatched","aggregateId":"7"}],"state":{"flags":["7"],"last":null,"total":"0"},"status":"accepted","version":1}
+{"check":"readModelStore","first":true,"next":true,"stale":false,"stored":"m2"}
+{"aggregateId":"t-1","events":[{"_kind":"dispatched","aggregateId":"7"}],"readModelsCurrent":true,"state":{"flags":["7"],"last":null,"total":"0"},"status":"accepted","version":1}
 {"message":"request: missing field \"streamId\"","status":"invalid"}
-{"aggregateId":"t-1","events":[{"_kind":"passed","kind":"3"}],"state":{"flags":["7","3"],"last":null,"total":"0"},"status":"accepted","version":2}
+{"aggregateId":"t-1","events":[{"_kind":"passed","kind":"3"}],"readModelsCurrent":true,"state":{"flags":["7","3"],"last":null,"total":"0"},"status":"accepted","version":2}
 {"aggregateId":"t-1","error":"refused","status":"rejected"}
 {"message":"strict: expected true or false","status":"invalid"}
 {"aggregateId":"t-1","error":"refused","status":"rejected"}
-{"aggregateId":"t-1","events":[{"_kind":"adjusted","delta":"12345678901234567890123"}],"state":{"flags":["7","3"],"last":null,"total":"12345678901234567890123"},"status":"accepted","version":3}
-{"aggregateId":"t-1","events":[{"_kind":"adjusted","delta":"-12345678901234567890000"}],"state":{"flags":["7","3"],"last":null,"total":"123"},"status":"accepted","version":4}
+{"aggregateId":"t-1","events":[{"_kind":"adjusted","delta":"12345678901234567890123"}],"readModelsCurrent":true,"state":{"flags":["7","3"],"last":null,"total":"12345678901234567890123"},"status":"accepted","version":3}
+{"aggregateId":"t-1","events":[{"_kind":"adjusted","delta":"-12345678901234567890000"}],"readModelsCurrent":true,"state":{"flags":["7","3"],"last":null,"total":"123"},"status":"accepted","version":4}
 {"actualVersion":4,"aggregateId":"t-1","expectedVersion":3,"status":"conflict"}
-{"aggregateId":"t-1","events":[{"_kind":"noted","text":"42"}],"state":{"flags":["7","3"],"last":"42","total":"123"},"status":"accepted","version":5}
-{"aggregateId":"t-1","events":[{"_kind":"noted","text":null}],"state":{"flags":["7","3"],"last":null,"total":"123"},"status":"accepted","version":6}
+{"aggregateId":"t-1","events":[{"_kind":"noted","text":"42"}],"readModelsCurrent":true,"state":{"flags":["7","3"],"last":"42","total":"123"},"status":"accepted","version":5}
+{"aggregateId":"t-1","events":[{"_kind":"noted","text":null}],"readModelsCurrent":true,"state":{"flags":["7","3"],"last":null,"total":"123"},"status":"accepted","version":6}
 {"message":"text: expected a natural number (decimal string or integer)","status":"invalid"}
-{"aggregateId":"t-1","events":[{"_kind":"bulked","xs":["1","2","3"]}],"state":{"flags":["7","3","1","2","3"],"last":null,"total":"123"},"status":"accepted","version":7}
+{"aggregateId":"t-1","events":[{"_kind":"bulked","xs":["1","2","3"]}],"readModelsCurrent":true,"state":{"flags":["7","3","1","2","3"],"last":null,"total":"123"},"status":"accepted","version":7}
 {"aggregateId":"t-1","error":"empty","status":"rejected"}
 {"message":"xs[1]: expected a natural number (decimal string or integer)","status":"invalid"}
 {"message":"xs: expected an array","status":"invalid"}
+{"aggregateId":"t-1","position":7,"result":["7","1","2","3"],"status":"ok"}
+{"aggregateId":"t-1","position":7,"result":"7","status":"ok"}
+{"aggregateId":"t-1","position":7,"result":null,"status":"ok"}
+{"aggregateId":"t-1","position":7,"result":{"count":"7","seen":["7","1","2","3"]},"status":"ok"}
+{"aggregateId":"t-1","position":7,"result":{"count":"0","seen":[]},"status":"ok"}
+{"aggregateId":"t-1","position":7,"result":"100","status":"ok"}
+{"aggregateId":"t-9","position":0,"result":"5","status":"ok"}
+{"aggregateId":"t-1","events":[{"_kind":"adjusted","delta":"7"}],"readModelsCurrent":false,"state":{"flags":["7","3","1","2","3"],"last":null,"total":"130"},"status":"accepted","version":8}
+{"aggregateId":"t-1","position":7,"result":"123","status":"ok"}
+{"aggregateId":"t-1","events":[{"_kind":"noted","text":null}],"readModelsCurrent":true,"state":{"flags":["7","3","1","2","3"],"last":null,"total":"130"},"status":"accepted","version":9}
+{"aggregateId":"t-1","position":9,"result":"130","status":"ok"}
+{"message":"request: missing field \"streamId\"","status":"invalid"}
 {"message":"unknown use case: dispatch_","status":"invalid"}

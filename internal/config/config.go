@@ -52,6 +52,10 @@ type Domain struct {
 	AbstractDomain string   `json:"abstractDomain,omitempty"`
 	EventSchemas   []string `json:"eventSchemas,omitempty"`
 	Upcasts        []string `json:"upcasts,omitempty"`
+	// Projections are read models (ADR-0047) as triples: name, initial, apply.
+	Projections []string `json:"projections,omitempty"`
+	// Queries are pairs: read model name, function (ADR-0047).
+	Queries []string `json:"queries,omitempty"`
 }
 
 // FindDomain returns the project-side domain called name.
@@ -117,6 +121,8 @@ var setters = map[string]func(*Config, value) error{
 	"domain.abstraction":     darr(func(d *Domain, v []string) { d.Abstraction = v }),
 	"domain.event_schemas":   darr(func(d *Domain, v []string) { d.EventSchemas = v }),
 	"domain.upcasts":         darr(func(d *Domain, v []string) { d.Upcasts = v }),
+	"domain.projections":     darr(func(d *Domain, v []string) { d.Projections = v }),
+	"domain.queries":         darr(func(d *Domain, v []string) { d.Queries = v }),
 	"domain.data_decider": func(c *Config, v value) error {
 		if v.kind != "bool" {
 			return errors.New("expected true or false")
@@ -310,6 +316,9 @@ func Parse(data []byte) (Config, error) {
 
 var leanNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*$`)
 
+// readModelNameRe: the name of a read model (ADR-0047), used in file and type names.
+var readModelNameRe = regexp.MustCompile(`^[a-z][A-Za-z0-9]*$`)
+
 // validateDomains checks [[domain]] tables: required keys, Lean names, and a
 // source path that stays inside the project.
 func validateDomains(ds []Domain) error {
@@ -334,6 +343,34 @@ func validateDomains(ds []Domain) error {
 		for _, n := range []string{d.Machine, d.Decider, d.InvariantCheck, d.AbstractDomain} {
 			if n != "" && !leanNameRe.MatchString(n) {
 				return fmt.Errorf("%s: %q is not a Lean name", where, n)
+			}
+		}
+		// ADR-0047: read models and their queries
+		if len(d.Projections)%3 != 0 {
+			return fmt.Errorf("%s: projections must be triples: read model name, initial, apply", where)
+		}
+		models := map[string]bool{}
+		for j := 0; j < len(d.Projections); j += 3 {
+			name := d.Projections[j]
+			if !readModelNameRe.MatchString(name) || models[name] {
+				return fmt.Errorf("%s: read model name %q must be a distinct identifier [a-z][A-Za-z0-9]*", where, name)
+			}
+			models[name] = true
+			for _, n := range d.Projections[j+1 : j+3] {
+				if !leanNameRe.MatchString(n) {
+					return fmt.Errorf("%s: %q is not a Lean name", where, n)
+				}
+			}
+		}
+		if len(d.Queries)%2 != 0 {
+			return fmt.Errorf("%s: queries must be pairs: read model name, function", where)
+		}
+		for j := 0; j < len(d.Queries); j += 2 {
+			if !models[d.Queries[j]] {
+				return fmt.Errorf("%s: query %q names the read model %q, which is not in projections", where, d.Queries[j+1], d.Queries[j])
+			}
+			if !leanNameRe.MatchString(d.Queries[j+1]) {
+				return fmt.Errorf("%s: %q is not a Lean name", where, d.Queries[j+1])
 			}
 		}
 		if len(d.Abstraction) != 0 && len(d.Abstraction) != 3 {

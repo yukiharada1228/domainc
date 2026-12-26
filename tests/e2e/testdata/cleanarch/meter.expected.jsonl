@@ -1,8 +1,13 @@
-{"aggregateId":"m","events":[{"amount":"3","kind":"added"}],"state":{"level":"3"},"status":"accepted","version":1}
+{"check":"readModelStore","first":true,"next":true,"stale":false,"stored":"m2"}
+{"aggregateId":"m","events":[{"amount":"3","kind":"added"}],"readModelsCurrent":true,"state":{"level":"3"},"status":"accepted","version":1}
 {"aggregateId":"m","error":"zero","status":"rejected"}
-{"aggregateId":"m","events":[{"cap":"10","kind":"capped"}],"state":{"level":"10"},"status":"accepted","version":2}
+{"aggregateId":"m","events":[{"cap":"10","kind":"capped"}],"readModelsCurrent":true,"state":{"level":"10"},"status":"accepted","version":2}
 {"actualVersion":2,"aggregateId":"m","expectedVersion":1,"status":"conflict"}
 {"message":"command: missing field \"cap\"","status":"invalid"}
 {"message":"command: unknown field \"x\"","status":"invalid"}
 {"message":"command: expected an object","status":"invalid"}
 {"message":"request: missing field \"command\"","status":"invalid"}
+{"aggregateId":"m","position":2,"result":"10","status":"ok"}
+{"aggregateId":"m","position":2,"result":"15","status":"ok"}
+{"aggregateId":"m","position":2,"result":"0","status":"ok"}
+{"aggregateId":"other","position":0,"result":"0","status":"ok"}
