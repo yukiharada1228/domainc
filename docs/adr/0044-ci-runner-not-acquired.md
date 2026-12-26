@@ -1,6 +1,6 @@
 # ADR-0044: CI で runner 未割当による打ち切りをテストの失敗と区別する
 
-- 状態: Accepted（2026-12-26）
+- 状態: Accepted（2026-12-26。#221 で自動再実行を実装）
 - 関連: #219（epic）、#220、#221、ADR-0041（CI の actions）、ADR-0043 の追記（CI でキャッシュを使わない）
 
 ## 背景
@@ -59,7 +59,7 @@ c と a を組み合わせる。b と d は採らない。
 
 ### 信頼境界
 - `workflow_run` の workflow は、既定ブランチ（develop）にある workflow とスクリプトで動く。テスト対象のコードを checkout も実行もしない。そのため、PR のコードが `statuses: write` や `actions: write` の権限を使うことはない
-- 使うのは自動で発行される `github.token` だけで、リポジトリの secret は使わない。権限は `contents: read`、`checks: read`（annotation）、`statuses: write`（#221 で `actions: write` を足す）に限る
+- 使うのは自動で発行される `github.token` だけで、リポジトリの secret は使わない。権限は `contents: read`、`checks: read`（annotation）、`statuses: write`、`actions: write`（再実行。#221）に限る
 - 新しい外部 Action は足さない。`actions/checkout@v7` は ci と同じもの。`gh` と `jq` は runner に入っているものを使う
 
 ### 結果として

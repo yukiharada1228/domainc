@@ -10,6 +10,7 @@ permissions:
   contents: read
   checks: read     # annotations of the ci jobs
   statuses: write  # commit status ci/runner
+  actions: write   # re-run jobs that never got a runner (at most to attempt 3)
 jobs:
   outcome:
     runs-on: ubuntu-latest
@@ -20,6 +21,7 @@ jobs:
       RUN_ID: ${{ github.event.workflow_run.id }}
       ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
       SHA: ${{ github.event.workflow_run.head_sha }}
+      MAX_ATTEMPT: "3"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -36,6 +38,9 @@ jobs:
             awk -F'\t' '{print "| " $2 " | " $3 " |"}' outcome.tsv
           } >> "$GITHUB_STEP_SUMMARY"
           cat outcome.tsv
+          decision=$(scripts/ci-outcome.sh decide "$ATTEMPT" "$MAX_ATTEMPT" < doc.json)
+          echo "decision: $decision" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "DECISION=$decision" >> "$GITHUB_ENV"
       - name: Commit status ci/runner
         run: |
           names() { awk -F'\t' -v o="$1" '$3 == o {print $2}' outcome.tsv | paste -sd, -; }
@@ -49,6 +54,11 @@ jobs:
             desc="tests NOT run (attempt $ATTEMPT)"
             [ -n "$na" ] && desc="$desc; no runner assigned: $na"
             [ -n "$other" ] && desc="$desc; cancelled: $other"
+            if [ "$DECISION" = rerun ]; then
+              desc="$desc; re-running (attempt $((ATTEMPT + 1))/$MAX_ATTEMPT)"
+            elif [ "$DECISION" = none:limit ]; then
+              desc="$desc; re-run limit reached, see docs/ci.md"
+            fi
           else
             state=success; desc="all jobs ran and passed (attempt $ATTEMPT)"
           fi
@@ -57,3 +67,6 @@ jobs:
             -f state="$state" -f context=ci/runner \
             -f description="${desc:0:140}" \
             -f target_url="${{ github.server_url }}/$GH_REPO/actions/runs/$RUN_ID" >/dev/null
+      - name: Re-run only when every unfinished job never got a runner
+        if: env.DECISION == 'rerun'
+        run: gh run rerun "$RUN_ID" --failed
