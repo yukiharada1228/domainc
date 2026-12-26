@@ -226,7 +226,9 @@ def method (n : String) : String := if ["constructor", "useCases", "dispatch"].c
 
 def eventStore (m : Model) : String :=
   header m "Gateway port: where the events of an aggregate live. Implemented in the adapters layer." ++ "
-/** The events of one aggregate and the version to expect when appending. */
+/** The events of one aggregate and the version to expect when appending.
+The version of a stream is the number of its events (read models count
+positions in the same unit). */
 export interface EventStream<E> {
   readonly events: ReadonlyArray<E>;
   readonly version: number;
@@ -689,7 +691,9 @@ E = TypeVar(\"E\")
 
 @dataclass(frozen=True)
 class EventStream(Generic[E]):
-    \"\"\"The events of one aggregate and the version to expect when appending.\"\"\"
+    \"\"\"The events of one aggregate and the version to expect when appending.
+    The version of a stream is the number of its events (read models count
+    positions in the same unit).\"\"\"
 
     events: Sequence[E]
     version: int

@@ -322,6 +322,32 @@ queries = ["billing", "S.billingNet", "billing", "S.billingCovers"]     # 2 つ�
 - **自分で書くもの**: データベースに置くなら、`ReadModelStore` のポートを実装して `createController(store, readModels)` / `create_controller(store, read_models)` に渡します。イベントを非同期に配信する場合は、配信の層から `Projector.project` を呼びます（配信そのものは生成しません）。
 - **証明できること**: Read Model と書き込みモデルの関係を定理として書き、`safety` に登録できます。Subscription では、「どの履歴でも、Read Model の課金・返金の合計は書き込みモデルと一致する」（`billing_matches_state`）を証明しています。これは同じ履歴を読んだときの一致で、Read Model の遅れ（どこまで追いついているか）は証明の対象外です。
 
+### 並行実行についての保証（ADR-0049）
+`--arch clean` が生成する手順（読む → `decide` → 版を条件に追記 → Read Model を position を条件に保存）は、Lean でモデル化してあります（`DomainC.Runtime`）。任意の数の処理が任意の順序で動いても、次が成り立つことを証明しています。
+
+- 保存されるイベント列は、常に Decider の正当な履歴である。Decider について証明した不変条件は、ストアの中身にも成り立つ。
+- Read Model は、常にイベント列の正当な接頭辞の Projection である（遅れることはあっても、壊れない）。
+- Read Model の position は後退しない。
+- 邪魔されずに追いつけば、Read Model は最新になる。
+
+自分のドメインに当てはめるには、`import DomainC.Model.Runtime` して、汎用の定理に Decider と Projection を渡します。
+
+```lean
+import DomainC.Model.Runtime
+
+theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid Event Billing}
+    (r : Runtime.Reachable decider billingProjection s) : Inv (replay s.stream) := by
+  rw [replay_eq]
+  exact Runtime.reachable_safe Inv (by simp [Inv, decider, initial]) step_preserves r
+```
+
+`--arch clean` の manifest には、汎用の定理が `runtime.model.*` として載ります。
+
+**これはモデルについての証明です。** 生成された TypeScript / Python がモデルどおりに動くことは証明していません（シナリオのテストで確かめています）。また、モデルは次を前提にしています。`EventStore` や `ReadModelStore` のアダプタを自分で書くときは、満たすようにしてください。
+- 版を条件とする追記と、position を条件とする保存が、ストアの側で原子的に行われる。
+- イベント列の版は、イベントの件数に等しい。
+- 保存したものは失われない。
+
 ### 生成の所要時間を調べる
 
 `domainc generate --backend verified --timings` で、段階ごと・定義ごとの所要時間（ミリ秒）を標準エラーに表で出します。`--timings-json FILE` で同じ内容を JSON でも書き出します。verified の生成では、多くの場合 `translation validation: tv <定義名>` が大半を占めます（#184）。定義ごとの翻訳検証は並行して走ります（#231）。`translation validation: tv <定義名>` は、その定義の検証を始めてから証明がすべて終わるまでの時間で、ほかの定義と重なるため、足し合わせても全体にはなりません。翻訳検証全体の経過時間は `translation validation: total (elapsed)` です。

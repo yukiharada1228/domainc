@@ -267,6 +267,24 @@ func TestCleanArchitecture(t *testing.T) {
 				(backend == "verified") != (m.Verification.Backend == "verified") {
 				t.Errorf("%s %s manifest: arch=%q target=%q %+v", d.name, backend, m.Arch, m.Target, m.Verification)
 			}
+			// ADR-0049: the theorems about the model of the generated procedure
+			// are audited and recorded; those about read models only with read models
+			proved := map[string]bool{}
+			for _, o := range m.Obligations {
+				if o.Status == "proved" {
+					proved[o.ID] = true
+				}
+			}
+			for _, id := range []string{"runtime.model.reachable_inv", "runtime.model.reachable_safe", "runtime.model.stream_prefix", "runtime.model.append_decided_on_stream"} {
+				if !proved[id] {
+					t.Errorf("%s %s: manifest lacks the proved obligation %s", d.name, backend, id)
+				}
+			}
+			for _, id := range []string{"runtime.model.read_model_is_projection", "runtime.model.read_model_history_valid", "runtime.model.read_model_current", "runtime.model.rm_position_mono", "runtime.model.catch_up"} {
+				if proved[id] != (d.query != "") {
+					t.Errorf("%s %s: obligation %s recorded=%v, read models registered=%v", d.name, backend, id, proved[id], d.query != "")
+				}
+			}
 			for _, f := range []string{"domain/" + d.name + ".ts", "application/command_handler.ts", "application/ports/event_store.ts",
 				"application/usecases/" + d.useCase + ".ts", "adapters/controllers/" + d.name + "_controller.ts",
 				"adapters/presenters/" + d.name + "_presenter.ts", "adapters/gateways/in_memory_event_store.ts", "main.ts"} {
@@ -398,8 +416,10 @@ func TestCleanArchitectureReadModelRefusals(t *testing.T) {
 		if es, _ := os.ReadDir("o"); len(es) != 0 {
 			t.Errorf("%s: files were written: %v", c.entry, es)
 		}
-		// without --arch the registration is not used: plain generation works
-		if code, msg := runCLIHere(t, "generate", "--entry", c.entry, "--target", c.target, "--out", "plain_"+c.entry); code != 0 {
+		// without --arch the registration is not used: plain generation works,
+		// and makes no claim about the generated procedure (ADR-0049)
+		code, msg = runCLIHere(t, "generate", "--entry", c.entry, "--target", c.target, "--out", "plain_"+c.entry)
+		if code != 0 || strings.Contains(msg, "runtime.model.") {
 			t.Errorf("%s without --arch: %d\n%s", c.entry, code, msg)
 		}
 	}

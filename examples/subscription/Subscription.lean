@@ -1,4 +1,4 @@
-import DomainC.Model.DataDecider
+import DomainC.Model.Runtime
 /-!
 # Subscription billing (dogfooding example, #78)
 
@@ -238,6 +238,31 @@ theorem billing_refunded_le_charged {h : List Event} (hv : decider.Valid h) :
   have ⟨hc, hr⟩ := billing_matches_state h
   have := refunded_le_charged hv
   omega
+
+/-! ## The same properties in the generated application (ADR-0049)
+
+`DomainC.Runtime` models the procedure `--arch clean` generates (load,
+decide, conditional append; conditional save of the read model) with any
+number of processes interleaved in any order. Instantiated here: the
+theorems about the decider and about the read model hold for what is stored. -/
+
+section Runtime
+variable {Pid : Type} [DecidableEq Pid]
+
+/-- However commands race, the stored events satisfy the money invariant. -/
+theorem runtime_money_safe {s : Runtime.Sys Pid Event Billing}
+    (r : Runtime.Reachable decider billingProjection s) : Inv (replay s.stream) := by
+  rw [replay_eq]
+  exact Runtime.reachable_safe Inv (by simp [Inv, decider, initial]) step_preserves r
+
+/-- What a billing query reads never shows more refunds than charges, also
+while the read model lags behind the events. -/
+theorem runtime_billing_refunded_le_charged {s : Runtime.Sys Pid Event Billing}
+    (r : Runtime.Reachable decider billingProjection s) : s.rm.1.refunded ≤ s.rm.1.charged := by
+  rw [Runtime.read_model_is_projection r]
+  exact billing_refunded_le_charged (Runtime.read_model_history_valid r)
+
+end Runtime
 
 /-! ## Abstraction for the abstract state graph (#85) -/
 
