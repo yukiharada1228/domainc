@@ -24,8 +24,11 @@ class Store {
     if (!this.stale || s.events.length === 0) return s;
     return { events: s.events.slice(0, -1), version: s.version - 1 };
   }
-  append(id, expected, events) {
-    return this.inner.append(id, expected, events);
+  append(id, expected, events, commandId) {
+    return this.inner.append(id, expected, events, commandId);
+  }
+  findCommand(id, commandId) {
+    return this.inner.findCommand(id, commandId);
   }
 }
 

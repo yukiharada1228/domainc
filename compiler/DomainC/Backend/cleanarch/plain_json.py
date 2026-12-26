@@ -13,7 +13,7 @@
 #   ("rec", field names, field descriptors, dataclass, attribute names)
 #   ("var", tag field, constructors, one "rec" descriptor per constructor)
 import re
-from typing import Any, Dict, Sequence
+from typing import Any, Dict, Optional, Sequence
 
 _DECIMAL = re.compile(r"0|-?[1-9][0-9]*")
 _MAX_SAFE = 2**53 - 1
@@ -154,14 +154,24 @@ def to_plain(d: Any, v: Any) -> Any:
     raise ValueError("bad descriptor")
 
 
-def parse_request(id_field: str, d: Any, j: Any) -> Any:
+def parse_request(id_field: str, d: Any, j: Any, command_id_field: Optional[str] = None) -> Any:
     """A request: an object with the aggregate id (a non-empty string) under
-    `id_field` and the input fields of the "rec" descriptor `d`. Returns the
-    input data (`d`'s dataclass: the aggregate id, then the fields)."""
+    `id_field` and the input fields of the "rec" descriptor `d`. With
+    `command_id_field`, the request may also carry a command id (a non-empty
+    string) under that name. Returns the input data (`d`'s dataclass: the
+    aggregate id, then the fields, then the command id if there is one)."""
     if type(j) is not dict:
         raise _fail("", "expected an object")
-    _check_keys(j, (id_field,) + tuple(d[1]), "")
+    with_command_id = command_id_field is not None and command_id_field in j
+    keys = (id_field,) + tuple(d[1])
+    _check_keys(j, keys + (command_id_field,) if with_command_id and command_id_field is not None else keys, "")
     ident = j[id_field]
     if type(ident) is not str or ident == "":
         raise _fail(id_field, "expected a non-empty string")
-    return d[3](ident, *[from_plain(c, j[f], f) for f, c in zip(d[1], d[2])])
+    args = [ident]
+    if with_command_id and command_id_field is not None:
+        command_id = j[command_id_field]
+        if type(command_id) is not str or command_id == "":
+            raise _fail(command_id_field, "expected a non-empty string")
+        return d[3](ident, *[from_plain(c, j[f], f) for f, c in zip(d[1], d[2])], command_id)
+    return d[3](*args, *[from_plain(c, j[f], f) for f, c in zip(d[1], d[2])])

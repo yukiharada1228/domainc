@@ -53,3 +53,4 @@
 | [0049](0049-runtime-model.md) | 生成するアプリケーションの実行規則のモデル化と証明 | Proposed |
 | [0050](0050-runtime-conformance.md) | 実行規則のモデルと、生成した層の対応の検査 | Proposed |
 | [0051](0051-runtime-faults.md) | 実行規則のモデルに、クラッシュと Read Model の消失を入れる | Proposed |
+| [0052](0052-command-ids.md) | コマンド ID で、送り直されたコマンドを高々 1 回だけ適用する | Proposed |

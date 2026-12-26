@@ -73,6 +73,8 @@ structure Model where
   useCases : List UseCase
   /-- JSON key (and TS field) of the aggregate id in requests. -/
   idKey : String
+  /-- JSON key (and TS field) of the optional command id in requests (ADR-0052). -/
+  cmdIdKey : String := "commandId"
   /-- Query side (empty: the layout has the command side only). -/
   readModels : List ReadModel := []
   deriving Inhabited
@@ -171,7 +173,10 @@ def analyze (entry stem : String) (defs : List Def) (projections : List (String 
   let some idKey := ["aggregateId", "streamId", "aggregateKey", "domaincAggregateId"].find? fun k =>
       !fieldNames.contains k && !(fieldNames.map snake).contains (snake k)
     | throw "--arch clean: no free name for the aggregate id field"
-  return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey, readModels }
+  let some cmdIdKey := ["commandId", "requestId", "idempotencyKey", "domaincCommandId"].find? fun k =>
+      k != idKey && !fieldNames.contains k && !(fieldNames.map snake).contains (snake k)
+    | throw "--arch clean: no free name for the command id field"
+  return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey, cmdIdKey, readModels }
 
 /-- Whether the plain JSON of a type can be `null` (an option around it then
 needs the `{"some": …}` form). -/
@@ -301,14 +306,25 @@ export interface EventStream<E> {
   readonly version: number;
 }
 
-export type AppendResult =
+export type AppendResult<E = unknown> =
   | { readonly ok: true; readonly version: number }
-  | { readonly ok: false; readonly actualVersion: number };
+  | { readonly ok: false; readonly actualVersion: number }
+  /** The command id is already recorded for the aggregate: nothing was
+  appended; `events` are what that command appended then. */
+  | { readonly ok: false; readonly duplicate: true; readonly events: ReadonlyArray<E> };
 
 export interface EventStore<E> {
   load(aggregateId: string): Promise<EventStream<E>>;
-  /** Appends only if the stream is still at `expectedVersion` (optimistic concurrency). */
-  append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>): Promise<AppendResult>;
+  /** Appends only if the stream is still at `expectedVersion` (optimistic
+  concurrency). With a `commandId`: in the same atomic write, records that
+  this command appended these events, and refuses an id already recorded for
+  the aggregate (a re-sent command is applied at most once). */
+  append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string): Promise<AppendResult<E>>;
+  /** What the command with this id appended, if it was applied. Required
+  for requests that carry a command id (a use case given a command id refuses
+  to run on a store without it); a store used without command ids may omit
+  it. */
+  findCommand?(aggregateId: string, commandId: string): Promise<ReadonlyArray<E> | undefined>;
 }
 "
 
@@ -326,17 +342,51 @@ export type DomainError = {ty info m.error};
 export type CommandOutputData =
   | { readonly kind: \"accepted\"; readonly aggregateId: string; readonly events: ReadonlyArray<Event>; readonly state: State; readonly version: number" ++ (if proj then "; readonly readModelsCurrent: boolean" else "") ++ " }
   | { readonly kind: \"rejected\"; readonly aggregateId: string; readonly error: DomainError }
-  | { readonly kind: \"conflict\"; readonly aggregateId: string; readonly expectedVersion: number; readonly actualVersion: number };
+  | { readonly kind: \"conflict\"; readonly aggregateId: string; readonly expectedVersion: number; readonly actualVersion: number }
+  /** The command id was already applied: nothing was appended now; `events` are what it appended then. */
+  | { readonly kind: \"duplicate\"; readonly aggregateId: string; readonly events: ReadonlyArray<Event>" ++ (if proj then "; readonly readModelsCurrent: boolean" else "") ++ " };
 
-" ++ (if proj then "/** Load the history, replay it, let the domain decide, append the new events, update the read models. */
-export async function execute(store: EventStore<Event>, projector: Projector, aggregateId: string, command: Command): Promise<CommandOutputData> {
-" else "/** Load the history, replay it, let the domain decide, append the new events. */
-export async function execute(store: EventStore<Event>, aggregateId: string, command: Command): Promise<CommandOutputData> {
+" ++ (if proj then "/** A re-sent command changes nothing; it is a good moment to bring the read
+models up to date (the first attempt may have stopped before doing so). */
+async function duplicate(projector: Projector, aggregateId: string, events: ReadonlyArray<Event>): Promise<CommandOutputData> {
+  let readModelsCurrent = false;
+  try {
+    readModelsCurrent = await projector.catchUp(aggregateId);
+  } catch {
+    readModelsCurrent = false;
+  }
+  return { kind: \"duplicate\", aggregateId, events, readModelsCurrent };
+}
+
+/** Load the history, replay it, let the domain decide, append the new events,
+update the read models. With a `commandId`, a command that was already
+applied is answered as a duplicate and applied at most once. */
+export async function execute(store: EventStore<Event>, projector: Projector, aggregateId: string, command: Command, commandId?: string): Promise<CommandOutputData> {
+  if (commandId !== undefined) {
+    // an adapter without command ids would silently apply a re-sent command twice
+    if (store.findCommand === undefined) throw new Error(\"the event store does not support command ids (findCommand is missing)\");
+    const prior = await store.findCommand(aggregateId, commandId);
+    if (prior !== undefined) return duplicate(projector, aggregateId, prior);
+  }
+" else "/** Load the history, replay it, let the domain decide, append the new events.
+With a `commandId`, a command that was already applied is answered as a
+duplicate and applied at most once. */
+export async function execute(store: EventStore<Event>, aggregateId: string, command: Command, commandId?: string): Promise<CommandOutputData> {
+  if (commandId !== undefined) {
+    // an adapter without command ids would silently apply a re-sent command twice
+    if (store.findCommand === undefined) throw new Error(\"the event store does not support command ids (findCommand is missing)\");
+    const prior = await store.findCommand(aggregateId, commandId);
+    if (prior !== undefined) return { kind: \"duplicate\", aggregateId, events: prior };
+  }
 ") ++ "  const stream = await store.load(aggregateId);
 " ++ s!"  const decision = domain.{decide}(domain.{replay}(stream.events), command);
 " ++ "  if (decision._tag === \"Error\") return { kind: \"rejected\", aggregateId, error: decision.error };
-  const appended = await store.append(aggregateId, stream.version, decision.value);
-  if (!appended.ok) return { kind: \"conflict\", aggregateId, expectedVersion: stream.version, actualVersion: appended.actualVersion };
+  const appended = await store.append(aggregateId, stream.version, decision.value, commandId);
+  if (!appended.ok) {
+" ++ (if proj then "    if (\"duplicate\" in appended) return duplicate(projector, aggregateId, appended.events);
+" else "    if (\"duplicate\" in appended) return { kind: \"duplicate\", aggregateId, events: appended.events };
+") ++ "    return { kind: \"conflict\", aggregateId, expectedVersion: stream.version, actualVersion: appended.actualVersion };
+  }
 " ++ (if proj then "  // The events are stored: a failure to update the read models must not turn the
   // accepted command into an error. The read models catch up on the next update.
   let readModelsCurrent = false;
@@ -368,7 +418,8 @@ def useCase (m : Model) (info : TSApi.Info) (u : UseCase) : String :=
   (if usesDomain then s!"import type * as domain from \"../../domain/{m.stem}.js\";\n" else "") ++
   "import * as handler from \"../command_handler.js\";\nimport type { EventStore } from \"../ports/event_store.js\";\n" ++
   (if proj then "import type { Projector } from \"../read_models.js\";\n" else "") ++ "\n" ++
-  s!"export interface {P}InputData \{\n  readonly {m.idKey}: string;\n" ++ String.join (fieldLines.map (· ++ "\n")) ++ "}\n\n" ++
+  s!"export interface {P}InputData \{\n  readonly {m.idKey}: string;\n" ++ String.join (fieldLines.map (· ++ "\n")) ++
+  s!"  /** Identifies this command, so that sending it again applies it at most once. */\n  readonly {m.cmdIdKey}?: string;\n}\n\n" ++
   s!"export type {P}OutputData = handler.CommandOutputData;\n\n" ++
   s!"/** Input port: what the controller calls. */\nexport interface {P}InputPort \{\n  handle(input: {P}InputData): Promise<void>;\n}\n\n" ++
   s!"/** Output port: implemented by the presenter. */\nexport interface {P}OutputPort \{\n  complete(output: {P}OutputData): void;\n}\n\n" ++
@@ -377,7 +428,7 @@ def useCase (m : Model) (info : TSApi.Info) (u : UseCase) : String :=
   s!"  constructor(store: EventStore<handler.Event>, {if proj then "projector: Projector, " else ""}output: {P}OutputPort) \{\n    this.store = store;\n" ++
   (if proj then "    this.projector = projector;\n" else "") ++ "    this.output = output;\n  }\n\n" ++
   s!"  async handle(input: {P}InputData): Promise<void> \{\n    const command: handler.Command = {commandExpr m u};\n" ++
-  s!"    this.output.complete(await handler.execute(this.store, {if proj then "this.projector, " else ""}input.{m.idKey}, command));\n  }\n}\n"
+  s!"    this.output.complete(await handler.execute(this.store, {if proj then "this.projector, " else ""}input.{m.idKey}, command, input.{m.cmdIdKey}));\n  }\n}\n"
 
 /-! ### Query side (ADR-0048) -/
 
@@ -499,6 +550,7 @@ def schema (m : Model) : String :=
   header m "Plain JSON shapes of the requests and of the view model's parts." ++
   "import type { PlainDesc, RecordDesc } from \"./plain_json.js\";\n\n" ++
   s!"/** The request field holding the aggregate id. */\nexport const idField = {q m.idKey};\n\n" ++
+  s!"/** The optional request field of a command holding its command id. */\nexport const commandIdField = {q m.cmdIdKey};\n\n" ++
   s!"export const state: PlainDesc = {desc m.state};\n\nexport const event: PlainDesc = {desc m.event};\n\nexport const error: PlainDesc = {desc m.error};\n" ++
   String.join (m.useCases.map fun u =>
     s!"\n/** Input fields of use case {u.name} (the request also carries {q m.idKey}). */\nexport const {u.name}Input: RecordDesc = {recDesc u.fields};\n") ++
@@ -518,6 +570,7 @@ export type ViewModel =
   | { readonly status: \"accepted\"; readonly aggregateId: string; readonly version: number; readonly events: ReadonlyArray<JsonValue>; readonly state: JsonValue" ++ (if m.readModels.isEmpty then "" else "; readonly readModelsCurrent: boolean") ++ " }
   | { readonly status: \"rejected\"; readonly aggregateId: string; readonly error: JsonValue }
   | { readonly status: \"conflict\"; readonly aggregateId: string; readonly expectedVersion: number; readonly actualVersion: number }
+  | { readonly status: \"duplicate\"; readonly aggregateId: string; readonly events: ReadonlyArray<JsonValue>" ++ (if m.readModels.isEmpty then "" else "; readonly readModelsCurrent: boolean") ++ " }
 " ++ (if m.readModels.isEmpty then "" else "  | { readonly status: \"ok\"; readonly aggregateId: string; readonly position: number; readonly result: JsonValue }\n") ++
   "  | { readonly status: \"invalid\"; readonly message: string };
 
@@ -541,6 +594,13 @@ export type ViewModel =
         return;
       case \"conflict\":
         this.result = { status: \"conflict\", aggregateId: output.aggregateId, expectedVersion: output.expectedVersion, actualVersion: output.actualVersion };
+        return;
+      case \"duplicate\":
+        this.result = {
+          status: \"duplicate\",
+          aggregateId: output.aggregateId,
+          events: output.events.map((e) => toPlain(schema.event, e))," ++ (if m.readModels.isEmpty then "" else "\n          readModelsCurrent: output.readModelsCurrent,") ++ "
+        };
         return;
     }
   }
@@ -607,7 +667,7 @@ def controller (m : Model) : String :=
     "  const parsed = parseRequest(schema.idField, desc, request);\n  if (!parsed.ok) return { status: \"invalid\", message: parsed.message };\n" ++
     s!"  const presenter = new {S}QueryPresenter(result);\n  await call(parsed.value, presenter);\n  return presenter.viewModel();\n}\n\n" else "") ++
   s!"async function run(desc: RecordDesc, request: unknown, call: (input: Record<string, unknown>, presenter: {S}Presenter) => Promise<void>): Promise<ViewModel> \{\n" ++
-  "  const parsed = parseRequest(schema.idField, desc, request);\n  if (!parsed.ok) return { status: \"invalid\", message: parsed.message };\n" ++
+  "  const parsed = parseRequest(schema.idField, desc, request, schema.commandIdField);\n  if (!parsed.ok) return { status: \"invalid\", message: parsed.message };\n" ++
   s!"  const presenter = new {S}Presenter();\n  await call(parsed.value, presenter);\n  return presenter.viewModel();\n}\n\n" ++
   s!"export class {S}Controller \{\n  private readonly useCases: UseCases;\n\n  constructor(useCases: UseCases) \{\n    this.useCases = useCases;\n  }\n\n" ++
   String.join methods ++
@@ -621,18 +681,31 @@ def inMemoryEventStore (m : Model) : String :=
 
 export class InMemoryEventStore<E> implements EventStore<E> {
   private readonly streams = new Map<string, ReadonlyArray<E>>();
+  /** Per aggregate: command id -> the events that command appended. */
+  private readonly commands = new Map<string, Map<string, ReadonlyArray<E>>>();
 
   async load(aggregateId: string): Promise<EventStream<E>> {
     const events = this.streams.get(aggregateId) ?? [];
     return { events, version: events.length };
   }
 
-  async append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>): Promise<AppendResult> {
+  async append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string): Promise<AppendResult<E>> {
+    const recorded = commandId === undefined ? undefined : this.commands.get(aggregateId)?.get(commandId);
+    if (recorded !== undefined) return { ok: false, duplicate: true, events: recorded };
     const current = this.streams.get(aggregateId) ?? [];
     if (current.length !== expectedVersion) return { ok: false, actualVersion: current.length };
     const next = [...current, ...events];
     this.streams.set(aggregateId, next);
+    if (commandId !== undefined) {
+      const ofAggregate = this.commands.get(aggregateId) ?? new Map<string, ReadonlyArray<E>>();
+      ofAggregate.set(commandId, [...events]);
+      this.commands.set(aggregateId, ofAggregate);
+    }
     return { ok: true, version: next.length };
+  }
+
+  async findCommand(aggregateId: string, commandId: string): Promise<ReadonlyArray<E> | undefined> {
+    return this.commands.get(aggregateId)?.get(commandId);
   }
 }
 "
@@ -753,7 +826,7 @@ def pkgInit (m : Model) (what : String) : String := header m what
 def eventStore (m : Model) : String :=
   header m "Gateway port: where the events of an aggregate live. Implemented in the adapters layer." ++ future ++
   "from dataclasses import dataclass
-from typing import Generic, Protocol, Sequence, TypeVar, Union
+from typing import Any, Generic, Optional, Protocol, Sequence, TypeVar, Union
 
 E = TypeVar(\"E\")
 
@@ -778,22 +851,40 @@ class VersionConflict:
     actual_version: int
 
 
-AppendResult = Union[Appended, VersionConflict]
+@dataclass(frozen=True)
+class Duplicate:
+    \"\"\"The command id is already recorded for the aggregate: nothing was
+    appended; `events` are what that command appended then.\"\"\"
+
+    events: Sequence[Any]
+
+
+AppendResult = Union[Appended, VersionConflict, Duplicate]
 
 
 class EventStore(Protocol[E]):
     def load(self, aggregate_id: str) -> EventStream[E]: ...
 
-    def append(self, aggregate_id: str, expected_version: int, events: Sequence[E]) -> AppendResult:
-        \"\"\"Appends only if the stream is still at `expected_version` (optimistic concurrency).\"\"\"
+    def append(
+        self, aggregate_id: str, expected_version: int, events: Sequence[E], command_id: Optional[str] = None
+    ) -> AppendResult:
+        \"\"\"Appends only if the stream is still at `expected_version` (optimistic
+        concurrency). With a `command_id`: in the same atomic write, records
+        that this command appended these events, and refuses an id already
+        recorded for the aggregate (a re-sent command is applied at most once).
+
+        For requests that carry a command id the adapter must also offer
+        `find_command(aggregate_id, command_id)`, returning what that command
+        appended or None (a use case given a command id refuses to run on a
+        store without it). A store used without command ids may omit both.\"\"\"
         ...
 "
 
 def commandHandler (m : Model) (f : PythonIR.Facade) (decide replay : String) : Except String String := do
   let proj := !m.readModels.isEmpty
   return header m "The application rule shared by every command use case." ++ future ++
-    "from dataclasses import dataclass\nfrom typing import Sequence, Union\n\n" ++
-    s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import EventStore, VersionConflict\n" ++
+    "from dataclasses import dataclass\nfrom typing import Optional, Sequence, Union\n\n" ++
+    s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import Duplicate, EventStore, VersionConflict\n" ++
     (if proj then "from .read_models import Projector\n" else "") ++ "\n" ++
     s!"State = {← ty f m.state}\nCommand = {← ty f m.command}\nEvent = {← ty f m.event}\nDomainError = {← ty f m.error}\n" ++ "
 
@@ -818,20 +909,69 @@ class Conflict:
     actual_version: int
 
 
+@dataclass(frozen=True)
+class AlreadyApplied:
+    \"\"\"The command id was already applied: nothing was appended now; `events`
+    are what it appended then.\"\"\"
+
+    aggregate_id: str
+    events: Sequence[Event]
+" ++ (if proj then "    read_models_current: bool\n" else "") ++ "
+
 #: What a command use case reports to its output port.
-CommandOutputData = Union[Accepted, Rejected, Conflict]
+CommandOutputData = Union[Accepted, Rejected, Conflict, AlreadyApplied]
+
+" ++ (if proj then "
+def _duplicate(projector: Projector, aggregate_id: str, events: Sequence[Event]) -> CommandOutputData:
+    \"\"\"A re-sent command changes nothing; it is a good moment to bring the read
+    models up to date (the first attempt may have stopped before doing so).\"\"\"
+    try:
+        current = projector.catch_up(aggregate_id)
+    except Exception:
+        current = False
+    return AlreadyApplied(aggregate_id, tuple(events), current)
 
 
-" ++ (if proj then "def execute(store: EventStore[Event], projector: Projector, aggregate_id: str, command: Command) -> CommandOutputData:
-    \"\"\"Load the history, replay it, let the domain decide, append the new events, update the read models.\"\"\"" else "def execute(store: EventStore[Event], aggregate_id: str, command: Command) -> CommandOutputData:
-    \"\"\"Load the history, replay it, let the domain decide, append the new events.\"\"\"") ++ "
+def execute(
+    store: EventStore[Event], projector: Projector, aggregate_id: str, command: Command, command_id: Optional[str] = None
+) -> CommandOutputData:
+    \"\"\"Load the history, replay it, let the domain decide, append the new events,
+    update the read models. With a `command_id`, a command that was already
+    applied is answered as a duplicate and applied at most once.\"\"\"
+    if command_id is not None:
+        find = getattr(store, \"find_command\", None)
+        if find is None:
+            # an adapter without command ids would silently apply a re-sent command twice
+            raise RuntimeError(\"the event store does not support command ids (find_command is missing)\")
+        prior = find(aggregate_id, command_id)
+        if prior is not None:
+            return _duplicate(projector, aggregate_id, prior)" else "
+def execute(
+    store: EventStore[Event], aggregate_id: str, command: Command, command_id: Optional[str] = None
+) -> CommandOutputData:
+    \"\"\"Load the history, replay it, let the domain decide, append the new events.
+    With a `command_id`, a command that was already applied is answered as a
+    duplicate and applied at most once.\"\"\"
+    if command_id is not None:
+        find = getattr(store, \"find_command\", None)
+        if find is None:
+            # an adapter without command ids would silently apply a re-sent command twice
+            raise RuntimeError(\"the event store does not support command ids (find_command is missing)\")
+        prior = find(aggregate_id, command_id)
+        if prior is not None:
+            return AlreadyApplied(aggregate_id, tuple(prior))") ++ "
     stream = store.load(aggregate_id)
     history = tuple(stream.events)
 " ++ s!"    decision = domain.{decide}(domain.{replay}(history), command)
     if isinstance(decision, domain.Err):
         return Rejected(aggregate_id, decision.error)
     events = tuple(decision.value)
-    appended = store.append(aggregate_id, stream.version, events)
+    if command_id is None:
+        appended = store.append(aggregate_id, stream.version, events)
+    else:
+        appended = store.append(aggregate_id, stream.version, events, command_id)
+    if isinstance(appended, Duplicate):
+" ++ (if proj then "        return _duplicate(projector, aggregate_id, appended.events)" else "        return AlreadyApplied(aggregate_id, tuple(appended.events))") ++ "
     if isinstance(appended, VersionConflict):
         return Conflict(aggregate_id, stream.version, appended.actual_version)
 " ++ (if proj then "    # The events are stored: a failure to update the read models must not turn the
@@ -860,17 +1000,18 @@ def useCase (m : Model) (f : PythonIR.Facade) (u : UseCase) : Except String Stri
   let seq := fieldLines.any fun l => (l.splitOn "Sequence[").length > 1
   let proj := !m.readModels.isEmpty
   return header m s!"Use case {u.name}: input data, ports and interactor." ++ future ++
-    "from dataclasses import dataclass\nfrom typing import Protocol" ++ (if seq then ", Sequence" else "") ++ "\n\n" ++
+    "from dataclasses import dataclass\nfrom typing import Optional, Protocol" ++ (if seq then ", Sequence" else "") ++ "\n\n" ++
     s!"from ...domain import {m.stem} as domain\nfrom .. import command_handler as handler\nfrom ..ports.event_store import EventStore\n" ++
     (if proj then "from ..read_models import Projector\n" else "") ++ "\n\n" ++
-    s!"@dataclass(frozen=True)\nclass {P}InputData:\n    {idAttr m}: str\n" ++ String.join fieldLines ++ "\n\n" ++
+    s!"@dataclass(frozen=True)\nclass {P}InputData:\n    {idAttr m}: str\n" ++ String.join fieldLines ++
+    s!"    #: Identifies this command, so that sending it again applies it at most once.\n    {snake m.cmdIdKey}: Optional[str] = None\n\n\n" ++
     s!"{P}OutputData = handler.CommandOutputData\n\n\n" ++
     s!"class {P}InputPort(Protocol):\n    \"\"\"Input port: what the controller calls.\"\"\"\n\n    def handle(self, input_data: {P}InputData) -> None: ...\n\n\n" ++
     s!"class {P}OutputPort(Protocol):\n    \"\"\"Output port: implemented by the presenter.\"\"\"\n\n    def complete(self, output_data: {P}OutputData) -> None: ...\n\n\n" ++
     s!"class {P}Interactor:\n    def __init__(self, store: EventStore[handler.Event], {if proj then "projector: Projector, " else ""}output: {P}OutputPort) -> None:\n" ++
     "        self._store = store\n" ++ (if proj then "        self._projector = projector\n" else "") ++ "        self._output = output\n\n" ++
     s!"    def handle(self, input_data: {P}InputData) -> None:\n        command: handler.Command = {← commandExpr m f u}\n" ++
-    s!"        self._output.complete(handler.execute(self._store, {if proj then "self._projector, " else ""}input_data.{idAttr m}, command))\n"
+    s!"        self._output.complete(handler.execute(self._store, {if proj then "self._projector, " else ""}input_data.{idAttr m}, command, input_data.{snake m.cmdIdKey}))\n"
 
 /-! ### Query side (ADR-0048) -/
 
@@ -1023,6 +1164,7 @@ def schema (m : Model) (f : PythonIR.Facade) : Except String String := do
     (if m.queries.isEmpty then "" else s!"from ..application.queries import {", ".intercalate (m.queries.map (ident ·.2.name))}\n") ++
     s!"from ..application.usecases import {", ".intercalate (m.useCases.map (ident ·.name))}\nfrom ..domain import {m.stem} as domain\n\n" ++
     s!"#: The request field holding the aggregate id.\nID_FIELD = {q m.idKey}\n\n" ++
+    s!"#: The optional request field of a command holding its command id.\nCOMMAND_ID_FIELD = {q m.cmdIdKey}\n\n" ++
     s!"STATE: Any = {← desc f m.state}\n\nEVENT: Any = {← desc f m.event}\n\nERROR: Any = {← desc f m.error}\n" ++ String.join inputs ++
     (if m.readModels.isEmpty then "" else "\n#: The read models themselves (to show or compare them; queries have their own results).\nREAD_MODELS: Any = {\n" ++
       String.join rmDescs ++ "}\n")
@@ -1036,7 +1178,7 @@ from ...application import command_handler as handler
 from .. import schema
 from ..plain_json import to_plain
 
-#: status \"accepted\" | \"rejected\" | \"conflict\" | \"invalid\" (\"ok\" for a query) and its fields; json.dumps gives the text.
+#: status \"accepted\" | \"rejected\" | \"conflict\" | \"duplicate\" | \"invalid\" (\"ok\" for a query) and its fields; json.dumps gives the text.
 ViewModel = Dict[str, Any]
 
 
@@ -1062,6 +1204,13 @@ ViewModel = Dict[str, Any]
                 \"aggregateId\": output_data.aggregate_id,
                 \"error\": to_plain(schema.ERROR, output_data.error),
             }
+        elif isinstance(output_data, handler.AlreadyApplied):
+            self._view_model = {
+                \"status\": \"duplicate\",
+                \"aggregateId\": output_data.aggregate_id,
+                \"events\": [to_plain(schema.EVENT, e) for e in output_data.events],
+            }" ++ (if m.readModels.isEmpty then "" else "
+            self._view_model[\"readModelsCurrent\"] = output_data.read_models_current") ++ "
         else:
             self._view_model = {
                 \"status\": \"conflict\",
@@ -1125,7 +1274,7 @@ def controller (m : Model) : String :=
   (if hasQ then s!"QUERY_NAMES: Tuple[str, ...] = {strs (qs.map (·.name))}\n" else "") ++ "\n\n" ++
   "@dataclass(frozen=True)\nclass UseCases:\n    \"\"\"How the controller gets a use case wired to the presenter of one request.\"\"\"\n\n" ++
   String.join factories ++ "\n\n" ++
-  "def _run(desc: Any, request: Any, make: Callable[[Any], Any]) -> ViewModel:\n    try:\n        input_data = parse_request(schema.ID_FIELD, desc, request)\n" ++
+  "def _run(desc: Any, request: Any, make: Callable[[Any], Any]) -> ViewModel:\n    try:\n        input_data = parse_request(schema.ID_FIELD, desc, request, schema.COMMAND_ID_FIELD)\n" ++
   "    except PlainJsonError as ex:\n        return {\"status\": \"invalid\", \"message\": str(ex)}\n" ++
   s!"    presenter = {S}Presenter()\n    make(presenter).handle(input_data)\n    return presenter.view_model()\n\n\n" ++
   (if hasQ then "def _run_query(desc: Any, result: Any, request: Any, make: Callable[[Any], Any]) -> ViewModel:\n    try:\n        input_data = parse_request(schema.ID_FIELD, desc, request)\n" ++
@@ -1139,9 +1288,9 @@ def controller (m : Model) : String :=
 
 def inMemoryEventStore (m : Model) : String :=
   header m "Gateway: an event store in memory (tests, examples). Replace it with a database adapter." ++ future ++
-  "from typing import Dict, Generic, Sequence, Tuple, TypeVar
+  "from typing import Dict, Generic, Optional, Sequence, Tuple, TypeVar
 
-from ...application.ports.event_store import Appended, AppendResult, EventStream, VersionConflict
+from ...application.ports.event_store import Appended, AppendResult, Duplicate, EventStream, VersionConflict
 
 E = TypeVar(\"E\")
 
@@ -1149,18 +1298,29 @@ E = TypeVar(\"E\")
 class InMemoryEventStore(Generic[E]):
     def __init__(self) -> None:
         self._streams: Dict[str, Tuple[E, ...]] = {}
+        #: (aggregate id, command id) -> the events that command appended
+        self._commands: Dict[Tuple[str, str], Tuple[E, ...]] = {}
 
     def load(self, aggregate_id: str) -> EventStream[E]:
         events = self._streams.get(aggregate_id, ())
         return EventStream(events, len(events))
 
-    def append(self, aggregate_id: str, expected_version: int, events: Sequence[E]) -> AppendResult:
+    def append(
+        self, aggregate_id: str, expected_version: int, events: Sequence[E], command_id: Optional[str] = None
+    ) -> AppendResult:
+        if command_id is not None and (aggregate_id, command_id) in self._commands:
+            return Duplicate(self._commands[(aggregate_id, command_id)])
         current = self._streams.get(aggregate_id, ())
         if len(current) != expected_version:
             return VersionConflict(len(current))
         updated = current + tuple(events)
         self._streams[aggregate_id] = updated
+        if command_id is not None:
+            self._commands[(aggregate_id, command_id)] = tuple(events)
         return Appended(len(updated))
+
+    def find_command(self, aggregate_id: str, command_id: str) -> Optional[Tuple[E, ...]]:
+        return self._commands.get((aggregate_id, command_id))
 "
 
 def main (m : Model) : String :=

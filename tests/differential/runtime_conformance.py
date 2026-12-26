@@ -57,11 +57,15 @@ def main() -> int:
         def load(self, aggregate_id):
             return ports.EventStream(self.proc.known, len(self.proc.known))
 
-        def append(self, aggregate_id, expected_version, evs):
-            r = self.events.append(aggregate_id, expected_version, evs)
+        def append(self, aggregate_id, expected_version, evs, command_id=None):
+            r = self.events.append(aggregate_id, expected_version, evs, command_id)
             if isinstance(r, ports.Appended):
                 self.proc.known = tuple(self.proc.known) + tuple(evs)
             return r
+
+        def find_command(self, aggregate_id, command_id):
+            # which command ids are recorded is asked of the store itself (ADR-0052)
+            return self.events.find_command(aggregate_id, command_id)
 
     class ModelProxy:
         def __init__(self, proc, name, stores):
@@ -120,6 +124,8 @@ def main() -> int:
             elif op == "command":
                 request = dict(step["request"])
                 request[fx["idField"]] = ident
+                if "commandId" in step:
+                    request[fx["commandIdField"]] = step["commandId"]
                 vm = p.controller.dispatch(step["useCase"], request)
                 seen[step["outcome"]] = seen.get(step["outcome"], 0) + 1
                 if vm["status"] != step["outcome"]:
@@ -145,7 +151,34 @@ def main() -> int:
                     got = {"position": snapshot.position, "model": to_plain(schema.READ_MODELS[name], snapshot.model)}
                     if got != w:
                         fail(t, k, "read model " + name, got, w)
-    print(json.dumps({"traces": len(fx["traces"]), "steps": steps, "failures": failures, "outcomes": seen}, sort_keys=True, separators=(",", ":")))
+    # ADR-0052: a use case given a command id refuses a store that cannot record
+    # command ids (it would apply a re-sent command twice without saying so);
+    # the same store works for requests without a command id.
+    without_command_ids = "not checked"
+    first = next((s for t in fx["traces"] for s in t["steps"] if s["op"] == "command" and s["outcome"] == "accepted"), None)
+    if first is not None:
+        real_store = stores.InMemoryEventStore()
+
+        class Old:
+            def load(self, aggregate_id):
+                return real_store.load(aggregate_id)
+
+            def append(self, aggregate_id, expected_version, evs):
+                return real_store.append(aggregate_id, expected_version, evs)
+
+        controller = app.create_controller(Old(), app.in_memory_read_models()) if has_models else app.create_controller(Old())
+        refused = False
+        request = dict(first["request"])
+        request[fx["idField"]] = "a"
+        try:
+            controller.dispatch(first["useCase"], dict(request, **{fx["commandIdField"]: "k"}))
+        except RuntimeError:
+            refused = True
+        plain = controller.dispatch(first["useCase"], request)
+        ok = refused and plain["status"] == "accepted" and real_store.load("a").version > 0
+        without_command_ids = "refused with an id, works without" if ok else "WRONG"
+    out = {"traces": len(fx["traces"]), "steps": steps, "failures": failures, "outcomes": seen, "withoutCommandIds": without_command_ids}
+    print(json.dumps(out, sort_keys=True, separators=(",", ":")))
     return 0
 
 

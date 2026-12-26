@@ -38,3 +38,14 @@
 {"aggregateId":"sub-5","events":[{"kind":"trialStarted","plan":"basic"}],"readModelsCurrent":true,"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"basic","refunded":"0","status":"trial"},"status":"accepted","version":1}
 {"aggregateId":"sub-5","events":[{"kind":"activated"},{"amount":"1000","day":"2","kind":"charged"}],"readModelsCurrent":true,"state":{"charged":"1000","graceUntil":"0","lastCharge":"1000","periodStart":"2","plan":"basic","refunded":"0","status":"active"},"status":"accepted","version":3}
 {"aggregateId":"sub-5","position":3,"result":"1000","status":"ok"}
+{"aggregateId":"sub-6","events":[{"kind":"trialStarted","plan":"basic"}],"readModelsCurrent":true,"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"basic","refunded":"0","status":"trial"},"status":"accepted","version":1}
+{"aggregateId":"sub-6","events":[{"kind":"trialStarted","plan":"basic"}],"readModelsCurrent":true,"status":"duplicate"}
+{"aggregateId":"sub-6","error":"alreadyStarted","status":"rejected"}
+{"aggregateId":"sub-6","events":[{"kind":"activated"},{"amount":"1000","day":"2","kind":"charged"}],"readModelsCurrent":false,"state":{"charged":"1000","graceUntil":"0","lastCharge":"1000","periodStart":"2","plan":"basic","refunded":"0","status":"active"},"status":"accepted","version":3}
+{"aggregateId":"sub-6","position":1,"result":"0","status":"ok"}
+{"aggregateId":"sub-6","events":[{"kind":"activated"},{"amount":"1000","day":"2","kind":"charged"}],"readModelsCurrent":true,"status":"duplicate"}
+{"aggregateId":"sub-6","position":3,"result":"1000","status":"ok"}
+{"aggregateId":"sub-7","events":[{"kind":"trialStarted","plan":"basic"}],"readModelsCurrent":true,"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"basic","refunded":"0","status":"trial"},"status":"accepted","version":1}
+{"message":"commandId: expected a non-empty string","status":"invalid"}
+{"message":"commandId: expected a non-empty string","status":"invalid"}
+{"message":"request: unknown field \"commandId\"","status":"invalid"}

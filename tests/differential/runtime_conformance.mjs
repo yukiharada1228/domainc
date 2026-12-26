@@ -50,11 +50,13 @@ for (let t = 0; t < fx.traces.length; t++) {
     const p = { known: [], snaps: {} };
     const eventProxy = {
       load: async () => ({ events: p.known, version: p.known.length }),
-      append: async (aggregateId, expected, evs) => {
-        const r = await events.append(aggregateId, expected, evs);
+      append: async (aggregateId, expected, evs, commandId) => {
+        const r = await events.append(aggregateId, expected, evs, commandId);
         if (r.ok) p.known = [...p.known, ...evs];
         return r;
       },
+      // which command ids are recorded is asked of the store itself (ADR-0052)
+      findCommand: (aggregateId, commandId) => events.findCommand(aggregateId, commandId),
     };
     const modelProxies = Object.fromEntries(
       fx.readModels.map((name) => [
@@ -85,7 +87,9 @@ for (let t = 0; t < fx.traces.length; t++) {
       // the stored read models are gone (fresh stores); the events are not
       if (hasModels) Object.assign(models, main.inMemoryReadModels());
     } else if (step.op === "command") {
-      const vm = await p.controller.dispatch(step.useCase, { ...step.request, [fx.idField]: id });
+      const request = { ...step.request, [fx.idField]: id };
+      if (step.commandId !== undefined) request[fx.commandIdField] = step.commandId;
+      const vm = await p.controller.dispatch(step.useCase, request);
       seen[step.outcome] = (seen[step.outcome] ?? 0) + 1;
       if (vm.status !== step.outcome) fail(t, k, `status of ${step.useCase}`, vm, step.outcome);
     } else {
@@ -105,4 +109,24 @@ for (let t = 0; t < fx.traces.length; t++) {
     }
   }
 }
-console.log(JSON.stringify({ traces: fx.traces.length, steps, failures, outcomes: canonical(seen) }));
+// ADR-0052: a use case given a command id refuses a store that cannot record
+// command ids (it would apply a re-sent command twice without saying so);
+// the same store works for requests without a command id.
+let withoutCommandIds = "not checked";
+{
+  const first = fx.traces.flatMap((t) => t.steps).find((s) => s.op === "command" && s.outcome === "accepted");
+  if (first) {
+    const real = new InMemoryEventStore();
+    const old = { load: (a) => real.load(a), append: (a, v, e) => real.append(a, v, e) };
+    const controller = hasModels ? main.createController(old, main.inMemoryReadModels()) : main.createController(old);
+    let refused = false;
+    try {
+      await controller.dispatch(first.useCase, { ...first.request, [fx.idField]: "a", [fx.commandIdField]: "k" });
+    } catch {
+      refused = true;
+    }
+    const plain = await controller.dispatch(first.useCase, { ...first.request, [fx.idField]: "a" });
+    withoutCommandIds = refused && plain.status === "accepted" && (await real.load("a")).version > 0 ? "refused with an id, works without" : "WRONG";
+  }
+}
+console.log(JSON.stringify({ traces: fx.traces.length, steps, failures, outcomes: canonical(seen), withoutCommandIds }));
