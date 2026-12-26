@@ -58,6 +58,8 @@ expect "decide not-acquired + ubuntu failure" none:not-only-runner \
   "$(jq --arg n "$ubu" '(.jobs[]|select(.name==$n)|.conclusion)="failure"' $D/not-acquired.json | "$O" decide 1 3)"
 expect "decide both not acquired" rerun \
   "$(jq --arg n "$ubu" '(.jobs[]|select(.name==$n)) |= (.conclusion="cancelled"|.runner_name=""|.step_count=0|.annotations=["The job was not acquired by Runner of type hosted even after multiple attempts"])' $D/not-acquired.json | "$O" decide 1 3)"
+# DELIBERATE FAILURE for the negative test of #221 (PR is never merged)
+expect "deliberate failure" rerun "$("$O" decide 1 3 < $D/test-failure.json)"
 expect "decide no jobs" none:no-jobs "$(echo '{"jobs":[]}' | "$O" decide 1 3)"
 
 if [ $fail -ne 0 ]; then echo "ci-outcome tests FAILED"; exit 1; fi
