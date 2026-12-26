@@ -84,3 +84,8 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 ## モデルと生成した層の対応（ADR-0050）
 - 証明済み: `DomainC.Runtime.exec`（モデルの 1 手を行う関数）は、`Step` の 1 手であるか何も変えない（`exec_sound`）。`exec` を重ねて得られる状態はすべて到達可能で、不変条件を満たす（`execAll_reachable`）。
 - **検査**（証明ではない）: `testgen --runtime` が `exec` を IR の評価器の上で実行して作ったトレースを、生成した TypeScript / Python の層で実行し、すべての手のあとのストアの中身が一致することを e2e で確かめている。変異（無条件の追記・保存、追いつきでの取りこぼし）が検出されることも確かめている。トレースは標本で、生成した層は引き続き not_verified。
+
+## 故障を入れたモデル（ADR-0051）
+- 証明済み（Lean kernel）: プロセスのクラッシュ（写しを失って再開）と Read Model の消失が、いつ・何回起きても、不変条件は保たれる（`freachable_inv`、`freachable_safe`、`freachable_read_model`）。故障は保存されたイベントを変えない（`Fault.stream_eq`）。どの状態からでも、1 回邪魔されずに追いつけば、Read Model はイベント列全体の Projection になる（`recover`）。
+- Subscription への具体化: `runtime_money_safe`・`runtime_billing_refunded_le_charged`（故障を含む形に強めた）、`runtime_billing_recovers`。
+- 証明されて**いない**こと: 1 手の途中での停止、イベントストアの消失、コマンドの再送による二重適用、活性。生成した層については、故障を含むトレースでの検査だけ（ADR-0050）。

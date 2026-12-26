@@ -276,12 +276,120 @@ theorem catch_up {s : Sys Pid Ev R} (h : Inv D P s) (i : Pid) :
 
 end
 
-/-! ## The model as a function (ADR-0050)
+/-! ## Faults (ADR-0051)
 
-`exec` performs one action of a numbered process. It is the model in
+Two things that go wrong outside the procedure itself:
+
+* `crash`: a process stops and starts again with nothing in hand. Whatever it
+  had read is gone; whatever it had written is stored. Stopping between the
+  append and the save of the read model is the case that matters: the events
+  are stored and the read model has not seen them.
+* `loseReadModel`: the stored read model is gone (the store was wiped, or the
+  read model is being rebuilt). It is back to the initial model at position 0.
+
+The event stream is the source of truth and is assumed durable: no fault
+touches it. The actions themselves stay atomic. -/
+
+/-- A process that has just started: no copy of the stream, no snapshot. -/
+def fresh (P : Projection Ev R) : Local Ev R := { known := [], snap := (P.initial, 0) }
+
+inductive Fault [DecidableEq Pid] (P : Projection Ev R) : Sys Pid Ev R → Sys Pid Ev R → Prop
+  | crash (s : Sys Pid Ev R) (i : Pid) : Fault P s { s with procs := upd s.procs i (fresh P) }
+  | loseReadModel (s : Sys Pid Ev R) : Fault P s { s with rm := (P.initial, 0) }
+
+/-- One step of the system with faults: an action of the procedure, or a fault. -/
+def FStep [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R) (s t : Sys Pid Ev R) : Prop :=
+  Step D P s t ∨ Fault P s t
+
+/-- The states the system can be in when processes may crash and the read
+model may be lost, at any moment, any number of times. -/
+inductive FReachable [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R) : Sys Pid Ev R → Prop
+  | init : FReachable D P (init P)
+  | step {s t : Sys Pid Ev R} : FReachable D P s → FStep D P s t → FReachable D P t
+
+section
+variable [DecidableEq Pid] {D : DataDecider S C E Ev} {P : Projection Ev R}
+
+theorem consistent_initial (stream : List Ev) : Consistent D P stream (P.initial, 0) :=
+  ⟨Nat.zero_le _, by simp [Projection.run], by simpa using Valid.nil⟩
+
+/-- A fault does not break the invariant. -/
+theorem Fault.inv {s t : Sys Pid Ev R} (h : Inv D P s) (f : Fault P s t) : Inv D P t := by
+  cases f with
+  | crash i =>
+    refine { valid := h.valid, known := fun j => ?_, knownValid := fun j => ?_, rm := h.rm, snap := fun j => ?_ }
+    · by_cases hj : j = i
+      · simp [upd, hj, fresh]
+      · simpa [upd, hj] using h.known j
+    · by_cases hj : j = i
+      · simpa [upd, hj, fresh] using (Valid.nil : D.Valid [])
+      · simpa [upd, hj] using h.knownValid j
+    · by_cases hj : j = i
+      · simpa [upd, hj, fresh] using (consistent_initial (D := D) (P := P) s.stream)
+      · simpa [upd, hj] using h.snap j
+  | loseReadModel =>
+    exact { valid := h.valid, known := h.known, knownValid := h.knownValid,
+            rm := consistent_initial s.stream, snap := h.snap }
+
+theorem FStep.inv {s t : Sys Pid Ev R} (h : Inv D P s) (st : FStep D P s t) : Inv D P t :=
+  st.elim (Step.inv h) (Fault.inv h)
+
+/-- The invariant holds in every state reachable with faults. -/
+theorem freachable_inv {s : Sys Pid Ev R} (r : FReachable D P s) : Inv D P s := by
+  induction r with
+  | init => exact init_inv
+  | step _ st ih => exact FStep.inv ih st
+
+theorem Reachable.withFaults {s : Sys Pid Ev R} (r : Reachable D P s) : FReachable D P s := by
+  induction r with
+  | init => exact .init
+  | step _ st ih => exact .step ih (.inl st)
+
+/-- No fault loses or changes a stored event. -/
+theorem Fault.stream_eq {s t : Sys Pid Ev R} (f : Fault P s t) : t.stream = s.stream := by
+  cases f <;> rfl
+
+/-- With faults too, the stream only grows. -/
+theorem FStep.stream_prefix {s t : Sys Pid Ev R} (st : FStep D P s t) : s.stream <+: t.stream := by
+  rcases st with st | f
+  · exact st.stream_prefix
+  · rw [f.stream_eq]; exact List.prefix_refl _
+
+/-- A crash leaves the stored read model where it was (only losing the read
+model itself moves its position back). -/
+theorem Fault.crash_rm_eq (s : Sys Pid Ev R) (i : Pid) :
+    ({ s with procs := upd s.procs i (fresh P) } : Sys Pid Ev R).rm = s.rm := rfl
+
+/-- Crashes and a lost read model cannot break a business invariant of the
+stored events. -/
+theorem freachable_safe (InvS : S → Prop) (h0 : InvS D.initial)
+    (pres : ∀ s c t, InvS s → D.step s c = .ok t → InvS t)
+    {s : Sys Pid Ev R} (r : FReachable D P s) : InvS (D.replay s.stream) :=
+  D.replay_safe InvS h0 pres (freachable_inv r).valid
+
+/-- With faults too, a query reads the projection of a valid prefix of the stream. -/
+theorem freachable_read_model {s : Sys Pid Ev R} (r : FReachable D P s) :
+    s.rm.1 = P.run (s.stream.take s.rm.2) ∧ D.Valid (s.stream.take s.rm.2) :=
+  (freachable_inv r).rm.2
+
+/-- Recovery: in any state reachable with faults, one undisturbed catch-up
+(read the snapshot, read the stream, save) by any process makes the read
+model the projection of the whole stream, and leaves the stream as it is.
+After a crash between append and save, nothing appended is missing from the
+read model; after the read model was lost, it is rebuilt from the events. -/
+theorem recover {s : Sys Pid Ev R} (r : FReachable D P s) (i : Pid) :
+    ∃ s₁ s₂ s₃, Step D P s s₁ ∧ Step D P s₁ s₂ ∧ Step D P s₂ s₃ ∧
+      s₃.stream = s.stream ∧ s₃.rm.2 = s.stream.length ∧ s₃.rm.1 = P.run s.stream :=
+  catch_up (freachable_inv r) i
+
+end
+
+/-! ## The model as a function (ADR-0050, ADR-0051)
+
+`exec` performs one action of a numbered process, or a fault. It is the model in
 executable form: the worker runs it on the IR evaluator to produce the
 traces that the generated layers are compared with, and `exec_sound` ties it
-to `Step`, so every state on such a trace is `Reachable` and satisfies
+to `FStep`, so every state on such a trace is `FReachable` and satisfies
 `Inv`. -/
 
 /-- What a process does. `command` is the conditional append of the events
@@ -291,14 +399,19 @@ inductive Action (C : Type) where
   | command (i : Nat) (c : C)
   | readSnap (i : Nat)
   | save (i : Nat)
+  /-- Fault: process `i` restarts with nothing in hand. -/
+  | crash (i : Nat)
+  /-- Fault: the stored read model is lost. -/
+  | loseReadModel
 
 inductive Outcome where
-  | read | accepted | rejected | conflict | saved | refused
+  | read | accepted | rejected | conflict | saved | refused | crashed | lost
   deriving DecidableEq, Repr
 
 def Outcome.name : Outcome → String
   | .read => "read" | .accepted => "accepted" | .rejected => "rejected"
   | .conflict => "conflict" | .saved => "saved" | .refused => "refused"
+  | .crashed => "crashed" | .lost => "lost"
 
 def exec (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) : Action C → Sys Nat Ev R × Outcome
   | .readStream i => ({ s with procs := upd s.procs i { s.procs i with known := s.stream } }, .read)
@@ -313,12 +426,17 @@ def exec (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) : A
   | .readSnap i => ({ s with procs := upd s.procs i { s.procs i with snap := s.rm } }, .read)
   | .save i =>
     if (s.procs i).snap.2 = s.rm.2 then ({ s with rm := advanced P (s.procs i) }, .saved) else (s, .refused)
+  | .crash i => ({ s with procs := upd s.procs i (fresh P) }, .crashed)
+  | .loseReadModel => ({ s with rm := (P.initial, 0) }, .lost)
 
-/-- Every action of `exec` is an action of the model, or changes nothing. -/
+/-- Every action of `exec` is a step of the model (an action of the
+procedure or a fault), or changes nothing. -/
 theorem exec_sound (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (a : Action C) :
-    (exec D P s a).1 = s ∨ Step D P s (exec D P s a).1 := by
+    (exec D P s a).1 = s ∨ FStep D P s (exec D P s a).1 := by
   cases a with
-  | readStream i => exact .inr (.readStream s i)
+  | crash i => exact .inr (.inr (.crash s i))
+  | loseReadModel => exact .inr (.inr (.loseReadModel s))
+  | readStream i => exact .inr (.inl (.readStream s i))
   | command i c =>
     simp only [exec]
     cases hdec : D.decide (D.replay (s.procs i).known) c with
@@ -326,22 +444,23 @@ theorem exec_sound (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat
     | ok evs =>
       by_cases hl : (s.procs i).known.length = s.stream.length
       · simp only [hl, if_true]
-        exact .inr (.append s i c evs hdec hl)
+        exact .inr (.inl (.append s i c evs hdec hl))
       · simp [hl]
-  | readSnap i => exact .inr (.readSnap s i)
+  | readSnap i => exact .inr (.inl (.readSnap s i))
   | save i =>
     simp only [exec]
     by_cases hp : (s.procs i).snap.2 = s.rm.2
     · simp only [hp, if_true]
-      exact .inr (.save s i hp)
+      exact .inr (.inl (.save s i hp))
     · simp [hp]
 
 def execAll (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (as : List (Action C)) : Sys Nat Ev R :=
   as.foldl (fun s a => (exec D P s a).1) s
 
-/-- Every state on a trace of `exec` is reachable, hence satisfies `Inv`. -/
+/-- Every state on a trace of `exec` is reachable (with faults), hence
+satisfies `Inv`. -/
 theorem execAll_reachable (D : DataDecider S C E Ev) (P : Projection Ev R) {s : Sys Nat Ev R}
-    (r : Reachable D P s) (as : List (Action C)) : Reachable D P (execAll D P s as) := by
+    (r : FReachable D P s) (as : List (Action C)) : FReachable D P (execAll D P s as) := by
   induction as generalizing s with
   | nil => exact r
   | cons a as ih =>

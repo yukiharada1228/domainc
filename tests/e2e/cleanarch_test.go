@@ -275,12 +275,14 @@ func TestCleanArchitecture(t *testing.T) {
 					proved[o.ID] = true
 				}
 			}
-			for _, id := range []string{"runtime.model.reachable_inv", "runtime.model.reachable_safe", "runtime.model.stream_prefix", "runtime.model.append_decided_on_stream"} {
+			for _, id := range []string{"runtime.model.reachable_inv", "runtime.model.reachable_safe", "runtime.model.stream_prefix", "runtime.model.append_decided_on_stream",
+				"runtime.model.freachable_inv", "runtime.model.freachable_safe", "runtime.model.fault_keeps_stream"} {
 				if !proved[id] {
 					t.Errorf("%s %s: manifest lacks the proved obligation %s", d.name, backend, id)
 				}
 			}
-			for _, id := range []string{"runtime.model.read_model_is_projection", "runtime.model.read_model_history_valid", "runtime.model.read_model_current", "runtime.model.rm_position_mono", "runtime.model.catch_up"} {
+			for _, id := range []string{"runtime.model.read_model_is_projection", "runtime.model.read_model_history_valid", "runtime.model.read_model_current", "runtime.model.rm_position_mono", "runtime.model.catch_up",
+				"runtime.model.freachable_read_model", "runtime.model.recover"} {
 				if proved[id] != (d.query != "") {
 					t.Errorf("%s %s: obligation %s recorded=%v, read models registered=%v", d.name, backend, id, proved[id], d.query != "")
 				}
@@ -493,7 +495,8 @@ func TestRuntimeConformance(t *testing.T) {
 			t.Fatalf("%s: %v", d.name, err)
 		}
 		// the traces exercise every outcome of the model, also the two refused writes
-		for _, o := range []string{"accepted", "rejected", "conflict", "saved", "refused"} {
+		// ... and the faults (ADR-0051): a process crashing, the read model lost
+		for _, o := range []string{"accepted", "rejected", "conflict", "saved", "refused", "crashed", "lost"} {
 			if fx.Outcomes[o] == 0 {
 				t.Errorf("%s: no %q step in the traces: %v", d.name, o, fx.Outcomes)
 			}
@@ -535,6 +538,9 @@ func TestRuntimeConformance(t *testing.T) {
 			{pkg + "/adapters/gateways/in_memory_event_store.py", "!= expected_version:", "!= expected_version and False:", "python"},
 			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "!= expected_position:", "!= expected_position and False:", "python"},
 			{pkg + "/application/read_models.py", "[snapshot.position :]", "[snapshot.position + 1 :]", "python"},
+			// a lost read model must be rebuilt from the initial model, not from a remembered one
+			{"ts/dist/adapters/gateways/in_memory_read_model_store.js", "?.position ?? 0) !== expectedPosition", "?.position ?? 1) !== expectedPosition", "typescript"},
+			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "(0 if current is None else current.position)", "(1 if current is None else current.position)", "python"},
 		}
 		for _, mu := range mutations {
 			p := filepath.Join(ws, filepath.FromSlash(mu.file))

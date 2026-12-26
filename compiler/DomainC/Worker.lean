@@ -117,14 +117,20 @@ def runtimeObligations : List (String × Name) := [
   ("runtime.model.reachable_inv", ``DomainC.Runtime.reachable_inv),
   ("runtime.model.reachable_safe", ``DomainC.Runtime.reachable_safe),
   ("runtime.model.stream_prefix", ``DomainC.Runtime.Step.stream_prefix),
-  ("runtime.model.append_decided_on_stream", ``DomainC.Runtime.append_decided_on_stream)]
+  ("runtime.model.append_decided_on_stream", ``DomainC.Runtime.append_decided_on_stream),
+  -- ADR-0051: with crashes and a lost read model
+  ("runtime.model.freachable_inv", ``DomainC.Runtime.freachable_inv),
+  ("runtime.model.freachable_safe", ``DomainC.Runtime.freachable_safe),
+  ("runtime.model.fault_keeps_stream", ``DomainC.Runtime.Fault.stream_eq)]
 
 def runtimeReadModelObligations : List (String × Name) := [
   ("runtime.model.read_model_is_projection", ``DomainC.Runtime.read_model_is_projection),
   ("runtime.model.read_model_history_valid", ``DomainC.Runtime.read_model_history_valid),
   ("runtime.model.read_model_current", ``DomainC.Runtime.read_model_current),
   ("runtime.model.rm_position_mono", ``DomainC.Runtime.Step.rm_position_mono),
-  ("runtime.model.catch_up", ``DomainC.Runtime.catch_up)]
+  ("runtime.model.catch_up", ``DomainC.Runtime.catch_up),
+  ("runtime.model.freachable_read_model", ``DomainC.Runtime.freachable_read_model),
+  ("runtime.model.recover", ``DomainC.Runtime.recover)]
 
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }

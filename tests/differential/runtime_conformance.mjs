@@ -5,6 +5,8 @@
 //   command    -> the generated controller (use case, execute, projector)
 //   save       -> the generated Projector
 //   readStream / readSnap -> a process refreshes its copy
+//   crash      -> a process loses its copies (ADR-0051)
+//   loseReadModel -> the read model stores are replaced by empty ones
 // Each process sees the real in-memory stores through proxies that answer
 // reads from the process's copy (so a process can act on stale data, exactly
 // as in the model) and pass conditional writes through.
@@ -75,12 +77,19 @@ for (let t = 0; t < fx.traces.length; t++) {
       for (const name of fx.readModels) p.snaps[name] = await models[name].load(id);
     } else if (step.op === "save") {
       if (p.projector) await p.projector.project(id, -1, []);
+    } else if (step.op === "crash") {
+      // the process restarts with nothing in hand; what it wrote stays stored
+      p.known = [];
+      p.snaps = {};
+    } else if (step.op === "loseReadModel") {
+      // the stored read models are gone (fresh stores); the events are not
+      if (hasModels) Object.assign(models, main.inMemoryReadModels());
     } else if (step.op === "command") {
       const vm = await p.controller.dispatch(step.useCase, { ...step.request, [fx.idField]: id });
       seen[step.outcome] = (seen[step.outcome] ?? 0) + 1;
       if (vm.status !== step.outcome) fail(t, k, `status of ${step.useCase}`, vm, step.outcome);
     } else {
-      fail(t, k, "unknown step", step.op, "readStream | readSnap | save | command");
+      fail(t, k, "unknown step", step.op, "readStream | readSnap | save | command | crash | loseReadModel");
     }
     // what the stores contain now
     const stream = await events.load(id);
