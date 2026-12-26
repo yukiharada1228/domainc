@@ -1,6 +1,6 @@
 # ADR-0049: 生成するアプリケーションの実行規則を Lean でモデル化し、証明する
 
-- 状態: Proposed（2026-12-27。既定案で実装した。下の「所有者に求める判断」を参照）
+- 状態: Accepted（2026-12-27 所有者が既定案を追認）
 - 関連: ADR-0047（クリーンアーキテクチャの構成）、ADR-0048（Query 側）、ADR-0028（データ付き Decider、Projection）、ADR-0030（emission は not_verified）、ADR-0005（証明の信頼境界）
 
 ## 背景
@@ -64,12 +64,11 @@
 - e2e `TestCleanArchitecture`: `--arch clean` の manifest に `runtime.model.*` が proved で載ること、Read Model の定理は Read Model を登録したエントリにだけ載ること。`TestCleanArchitectureReadModelRefusals`: `--arch` なしの生成には載らないこと。
 - Subscription の 2 つの定理は、検証ゲートの必須の義務になっている。
 
-## 所有者に求める判断
+## 所有者が追認した既定案
 - `runtime.model.*` を manifest の義務に載せること（モデルについての定理であって、生成物についてではない、という区別を名前と文書で示す）。
-- 次の段階の優先順位:
-  1. モデルと生成物の対応の検査（モデルの遷移を Lean で実行して、生成した TypeScript / Python の実行と照合する）
-  2. クラッシュ（追記のあと、保存の前で止まる）を入れたモデル
-  3. 複数の Read Model、配信の順序と重複
+- 次の段階は、挙げた優先順位のとおりに進めた: モデルと生成物の対応の検査（ADR-0050）、クラッシュを入れたモデル（ADR-0051）、複数の Read Model と配信の順序・重複（ADR-0053）。
 
 ## 対象外（後回し）
 上の「モデルにないもの」のすべて。
+
+その後、次を扱った: クラッシュと Read Model の消失（ADR-0051）、コマンドの冪等性（ADR-0052）、複数の Read Model の間の関係と配信の順序・重複（ADR-0053）、1 手の途中の停止（ADR-0054）。複数の集約、Outbox、時間、活性は、引き続き対象外。
