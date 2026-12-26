@@ -27,7 +27,10 @@ func python3(t *testing.T, dir string, args ...string) (string, error) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Fatal("python3 is required for the Python backend tests (3.9 or later)")
 	}
-	cmd := exec.Command("python3", append([]string{"-I"}, args...)...)
+	// -B: no bytecode cache. A mutation that keeps the file size, written
+	// within the second the original was compiled, would otherwise run the
+	// stale .pyc of the original and go unnoticed (#254)
+	cmd := exec.Command("python3", append([]string{"-I", "-B"}, args...)...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	return string(out), err
