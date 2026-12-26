@@ -20,7 +20,7 @@ controller. Everything here is glue without business rules, printed from
 the types; like the façade it is NOT verified (ADR-0030).
 -/
 namespace DomainC.Backend.CleanArch
-open DomainC.IR
+open Lean DomainC.IR
 
 /-- How the command type is split into use cases. -/
 inductive Shape where
@@ -183,6 +183,73 @@ partial def nullable : Ty → Bool
 structure File where
   path : String
   content : String
+
+/-- The plain JSON (requests and view models, `plain_json`) of a value given
+in the value format of the fixtures. Used to state expected results in the
+form the generated controller and presenter use (ADR-0050). -/
+partial def plainOfWire : Ty → Json → Except String Json
+  | .nat, j => Json.str <$> j.getObjValAs? String "$nat"
+  | .int, j => Json.str <$> j.getObjValAs? String "$int"
+  | .bool, j | .enum _ _, j => pure j
+  | .unit, _ => pure Json.null
+  | .prod a b, j => do
+    let xs ← j.getArr?
+    match xs.toList with
+    | [x, y] => return Json.arr #[← plainOfWire a x, ← plainOfWire b y]
+    | _ => throw "plain JSON: expected a pair"
+  | .sum a b, j => do
+    let v ← j.getObjVal? "value"
+    match ← j.getObjValAs? String "_tag" with
+    | "Inl" => return Json.mkObj [("inl", ← plainOfWire a v)]
+    | _ => return Json.mkObj [("inr", ← plainOfWire b v)]
+  | .option a, j => do
+    match ← j.getObjValAs? String "_tag" with
+    | "None" => return Json.null
+    | _ =>
+      let v ← plainOfWire a (← j.getObjVal? "value")
+      return if nullable a then Json.mkObj [("some", v)] else v
+  | .result e a, j => do
+    match ← j.getObjValAs? String "_tag" with
+    | "Ok" => return Json.mkObj [("ok", ← plainOfWire a (← j.getObjVal? "value"))]
+    | _ => return Json.mkObj [("error", ← plainOfWire e (← j.getObjVal? "error"))]
+  | .list a, j => do return Json.arr (← (← j.getArr?).mapM (plainOfWire a))
+  | t@(.named _ fs inner), j =>
+    if t.isVariant then do
+      -- walk the nested sum to the constructor
+      let ctors := TSApi.variantCtors t
+      let rec walk (i : Nat) (fuel : Nat) (v : Json) : Except String (Nat × Json) :=
+        match fuel with
+        | 0 => pure (i, v)
+        | fuel + 1 =>
+          if i + 1 ≥ ctors.length then pure (i, v) else do
+            let w ← v.getObjVal? "value"
+            match ← v.getObjValAs? String "_tag" with
+            | "Inl" => pure (i, w)
+            | _ => walk (i + 1) fuel w
+      let (i, payload) ← walk 0 ctors.length j
+      let some (c, flds) := ctors[i]? | throw "plain JSON: bad variant"
+      let fields ← flds.mapM fun (f, ft) => do return (f, ← plainOfWire ft (← payload.getObjVal? f))
+      return Json.mkObj ((TSApi.tagField t, Json.str c) :: fields)
+    else match inner.components fs.length with
+      | some ts => do
+        let fields ← (fs.zip ts).mapM fun (f, ft) => do return (f, ← plainOfWire ft (← j.getObjVal? f))
+        return Json.mkObj fields
+      | none => plainOfWire inner j
+
+/-- A command value (value format of the fixtures) as the use case it
+belongs to and the request of that use case, without the aggregate id. -/
+def requestOfCommand (m : Model) (c : Json) : Except String (String × Json) := do
+  let plain ← plainOfWire m.command c
+  let without (key : String) : Json := match plain with
+    | .obj kvs => Json.mkObj ((kvs.fold (fun acc k v => (k, v) :: acc) []).filter (·.1 != key))
+    | j => j
+  match m.shape with
+  | .variant =>
+    let tag := TSApi.tagField m.command
+    return (← plain.getObjValAs? String tag, without tag)
+  | .kinded _ => return (← plain.getObjValAs? String "kind", without "kind")
+  | .enum => return (← plain.getStr?, Json.mkObj [])
+  | .opaque => return ("execute", Json.mkObj [("command", plain)])
 
 /-! ## TypeScript -/
 namespace TS
@@ -436,7 +503,9 @@ def schema (m : Model) : String :=
   String.join (m.useCases.map fun u =>
     s!"\n/** Input fields of use case {u.name} (the request also carries {q m.idKey}). */\nexport const {u.name}Input: RecordDesc = {recDesc u.fields};\n") ++
   String.join (m.queries.map fun (_, x) =>
-    s!"\n/** Input fields and result of query {x.name}. */\nexport const {x.name}Input: RecordDesc = {recDesc x.fields};\nexport const {x.name}Result: PlainDesc = {desc x.result};\n")
+    s!"\n/** Input fields and result of query {x.name}. */\nexport const {x.name}Input: RecordDesc = {recDesc x.fields};\nexport const {x.name}Result: PlainDesc = {desc x.result};\n") ++
+  (if m.readModels.isEmpty then "" else "\n/** The read models themselves (to show or compare them; queries have their own results). */\nexport const readModels: { readonly [name: string]: PlainDesc } = {\n" ++
+    String.join (m.readModels.map fun r => s!"  {r.name}: {desc r.ty},\n") ++ "};\n")
 
 def presenter (m : Model) : String :=
   let S := pascalStem m.stem
@@ -949,11 +1018,14 @@ def schema (m : Model) (f : PythonIR.Facade) : Except String String := do
     return s!"\n#: Input fields and result of query {x.name}.\n{PythonIR.upperSnake x.name}_INPUT: Any = (\"rec\", {strs (x.fields.map (·.1))}, {PythonIR.pyTuple ds}, " ++
       s!"{ident x.name}.{capFirst x.name}InputData, {strs (x.fields.map fun (n, _) => snake n)})\n{PythonIR.upperSnake x.name}_RESULT: Any = {← desc f x.result}\n"
   let inputs := inputs ++ qinputs
+  let rmDescs ← m.readModels.mapM fun r => do return s!"    {q r.name}: {← desc f r.ty},\n"
   return header m "Plain JSON shapes of the requests and of the view model's parts." ++ future ++ "from typing import Any\n\n" ++
     (if m.queries.isEmpty then "" else s!"from ..application.queries import {", ".intercalate (m.queries.map (ident ·.2.name))}\n") ++
     s!"from ..application.usecases import {", ".intercalate (m.useCases.map (ident ·.name))}\nfrom ..domain import {m.stem} as domain\n\n" ++
     s!"#: The request field holding the aggregate id.\nID_FIELD = {q m.idKey}\n\n" ++
-    s!"STATE: Any = {← desc f m.state}\n\nEVENT: Any = {← desc f m.event}\n\nERROR: Any = {← desc f m.error}\n" ++ String.join inputs
+    s!"STATE: Any = {← desc f m.state}\n\nEVENT: Any = {← desc f m.event}\n\nERROR: Any = {← desc f m.error}\n" ++ String.join inputs ++
+    (if m.readModels.isEmpty then "" else "\n#: The read models themselves (to show or compare them; queries have their own results).\nREAD_MODELS: Any = {\n" ++
+      String.join rmDescs ++ "}\n")
 
 def presenter (m : Model) : String :=
   let S := pascalStem m.stem

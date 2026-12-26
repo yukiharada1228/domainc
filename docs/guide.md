@@ -348,6 +348,18 @@ theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid E
 - イベント列の版は、イベントの件数に等しい。
 - 保存したものは失われない。
 
+### モデルと生成した層の対応を検査する（ADR-0050）
+`domainc testgen --runtime` は、上のモデルを実行したトレース（`<stem>.runtime.fixtures.json`）を出力します。2 つの処理の手（読む・コマンド・Read Model の保存）を並べ、各手のあとにストアが持つべき中身（イベント列の版、追記されたイベント、Read Model と position）を記録したものです。
+
+```sh
+domainc testgen --entry Domain.Subscription --runtime          # fixtures/subscription.runtime.fixtures.json
+```
+
+- トレースを作るのは、Lean で証明したモデルの関数（`Runtime.exec`）そのものです。Decider と Projection には、IR の定義を評価器で動かしたものを使います。`initial` と `evolve` が IR の定義に必要です。
+- domainc の CI では、同じトレースを、生成した TypeScript と Python の層（コントローラ、ユースケース、Projector、メモリ上のストア）で実行し、すべての手のあとの状態が一致することを確かめています（ハーネスは `tests/differential/runtime_conformance.mjs` / `.py`）。追記や保存を無条件にする変異が検出されることも確かめています。
+- これは検査で、証明ではありません。トレースは標本です。
+- ハーネスは、各処理に「読み出しは自分の写し、書き込みは本物のストア」という代理を渡します。本物のストアを自分のアダプタに差し替えれば、アダプタが条件つきの書き込みを正しく実装しているかの検査にも使えます。
+
 ### 生成の所要時間を調べる
 
 `domainc generate --backend verified --timings` で、段階ごと・定義ごとの所要時間（ミリ秒）を標準エラーに表で出します。`--timings-json FILE` で同じ内容を JSON でも書き出します。verified の生成では、多くの場合 `translation validation: tv <定義名>` が大半を占めます（#184）。

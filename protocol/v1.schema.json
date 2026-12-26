@@ -17,6 +17,7 @@
           "properties": {
             "entry": { "type": "string", "description": "Registered entry point, e.g. Domain.Order" },
             "target": { "enum": ["typescript", "go", "rust", "python"] },
+            "runtime": { "type": "boolean", "description": "ADR-0050 (testgen): also write traces of the runtime model" },
             "arch": { "enum": ["clean"], "description": "ADR-0047 (generate): lay the output out as domain / application / adapters; artifacts then have subdirectories. Targets typescript and python." },
             "strict": { "type": "boolean", "description": "Only true is implemented in P1" },
             "outDir": { "type": "string", "description": "Absolute staging directory created by the CLI (generate only)" },

@@ -276,4 +276,79 @@ theorem catch_up {s : Sys Pid Ev R} (h : Inv D P s) (i : Pid) :
 
 end
 
+/-! ## The model as a function (ADR-0050)
+
+`exec` performs one action of a numbered process. It is the model in
+executable form: the worker runs it on the IR evaluator to produce the
+traces that the generated layers are compared with, and `exec_sound` ties it
+to `Step`, so every state on such a trace is `Reachable` and satisfies
+`Inv`. -/
+
+/-- What a process does. `command` is the conditional append of the events
+decided on the process's copy of the stream. -/
+inductive Action (C : Type) where
+  | readStream (i : Nat)
+  | command (i : Nat) (c : C)
+  | readSnap (i : Nat)
+  | save (i : Nat)
+
+inductive Outcome where
+  | read | accepted | rejected | conflict | saved | refused
+  deriving DecidableEq, Repr
+
+def Outcome.name : Outcome → String
+  | .read => "read" | .accepted => "accepted" | .rejected => "rejected"
+  | .conflict => "conflict" | .saved => "saved" | .refused => "refused"
+
+def exec (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) : Action C → Sys Nat Ev R × Outcome
+  | .readStream i => ({ s with procs := upd s.procs i { s.procs i with known := s.stream } }, .read)
+  | .command i c =>
+    match D.decide (D.replay (s.procs i).known) c with
+    | .error _ => (s, .rejected)
+    | .ok evs =>
+      if (s.procs i).known.length = s.stream.length then
+        ({ s with stream := s.stream ++ evs,
+                  procs := upd s.procs i { s.procs i with known := s.stream ++ evs } }, .accepted)
+      else (s, .conflict)
+  | .readSnap i => ({ s with procs := upd s.procs i { s.procs i with snap := s.rm } }, .read)
+  | .save i =>
+    if (s.procs i).snap.2 = s.rm.2 then ({ s with rm := advanced P (s.procs i) }, .saved) else (s, .refused)
+
+/-- Every action of `exec` is an action of the model, or changes nothing. -/
+theorem exec_sound (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (a : Action C) :
+    (exec D P s a).1 = s ∨ Step D P s (exec D P s a).1 := by
+  cases a with
+  | readStream i => exact .inr (.readStream s i)
+  | command i c =>
+    simp only [exec]
+    cases hdec : D.decide (D.replay (s.procs i).known) c with
+    | error e => exact .inl rfl
+    | ok evs =>
+      by_cases hl : (s.procs i).known.length = s.stream.length
+      · simp only [hl, if_true]
+        exact .inr (.append s i c evs hdec hl)
+      · simp [hl]
+  | readSnap i => exact .inr (.readSnap s i)
+  | save i =>
+    simp only [exec]
+    by_cases hp : (s.procs i).snap.2 = s.rm.2
+    · simp only [hp, if_true]
+      exact .inr (.save s i hp)
+    · simp [hp]
+
+def execAll (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (as : List (Action C)) : Sys Nat Ev R :=
+  as.foldl (fun s a => (exec D P s a).1) s
+
+/-- Every state on a trace of `exec` is reachable, hence satisfies `Inv`. -/
+theorem execAll_reachable (D : DataDecider S C E Ev) (P : Projection Ev R) {s : Sys Nat Ev R}
+    (r : Reachable D P s) (as : List (Action C)) : Reachable D P (execAll D P s as) := by
+  induction as generalizing s with
+  | nil => exact r
+  | cons a as ih =>
+    simp only [execAll, List.foldl_cons]
+    apply ih
+    rcases exec_sound D P s a with h | h
+    · rw [h]; exact r
+    · exact .step r h
+
 end DomainC.Runtime

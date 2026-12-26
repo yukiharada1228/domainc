@@ -96,7 +96,7 @@ domainc generate --entry Domain.Subscription --arch clean --target python --out 
 | `verify` | ソースを再エラボレートし、失敗した義務と未解決ゴールを報告（`--format sarif` で IDE・code scanning 向けの SARIF を出力） |
 | `generate` | 検証ゲートを通ったエントリから TS・Mermaid を生成（`--backend verified` で、純粋関数を意味保存が証明済みのコンパイラで出力。`--target go|rust` で状態機械と純粋関数を Go/Rust に、`--target python` で純粋関数を Python に出力。`--arch clean` で、純粋関数をドメイン層とするクリーンアーキテクチャの構成を TypeScript / Python で出力） |
 | `explore` | 有限の到達可能性。最短の反例、上限に達したら inconclusive |
-| `testgen` | fixture（bigint は十進文字列、期待値は Lean の参照意味論） |
+| `testgen` | fixture（bigint は十進文字列、期待値は Lean の参照意味論）。`--runtime` で、実行規則のモデルのトレースも出力する（ADR-0050） |
 | `version` | CLI・プロトコル・コンパイラのバージョン |
 
 終了コード: 0 成功, 1 入力エラー, 2 証明失敗・反例, 3 未対応, 4 ツールチェーン/プロトコル, 5 探索不確定, 6 内部エラー。

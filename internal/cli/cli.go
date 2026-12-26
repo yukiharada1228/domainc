@@ -60,7 +60,7 @@ commands:
                                 --abstract: observed transitions only, no reachability claim;
                                 states reached by accepted commands are explored N rounds,
                                 default 2, at most M states, default 256)
-  testgen  --entry NAME [--out fixtures]
+  testgen  --entry NAME [--out fixtures] [--runtime]
                                 fixtures (decimal-string bigints) with expected results
                                 from the Lean reference semantics
   generate --entry NAME --target typescript|python|go|rust --out DIR [--arch clean]
@@ -267,6 +267,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	out := fs.String("out", defOut, "output directory (relative to the current directory)")
 	graphErrors := fs.Bool("graph-errors", false, "include failing transitions in the Mermaid graph")
 	backend := fs.String("backend", "default", "TypeScript backend: default | verified (pure IR logic; manifest backend=verified)")
+	runtime := fs.Bool("runtime", false, "testgen: also write traces of the runtime model, to compare the layers of --arch clean with (ADR-0050)")
 	arch := fs.String("arch", "", "layout of the output: clean (domain / application / adapters around a decider; targets typescript and python, ADR-0047)")
 	timings := fs.Bool("timings", false, "print the duration of each phase (and each definition's translation validation) to stderr")
 	timingsJSON := fs.String("timings-json", "", "also write the durations as JSON to this file")
@@ -312,6 +313,9 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	}
 	if method == "generate" && *arch != "" {
 		params["arch"] = *arch
+	}
+	if method == "testgen" && *runtime {
+		params["runtime"] = true
 	}
 	// #211: only the translation validation of the verified backend is cached
 	var tvc *tvCacheSession

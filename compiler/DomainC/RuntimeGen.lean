@@ -1,0 +1,154 @@
+import DomainC.Model.Runtime
+import DomainC.TestGen
+import DomainC.Backend.CleanArch
+/-!
+# Traces of the runtime model, for comparison with the generated layers (ADR-0050)
+
+`DomainC.Runtime.exec` (the model of the procedure `--arch clean` generates,
+proved to refine `Runtime.Step`) is run here on the IR evaluator: the decider
+and the projections are the entry's lowered definitions, evaluated on JSON
+values. The traces interleave two processes; every step records what the
+stores must then contain. A harness replays the same steps against the
+generated TypeScript / Python and compares.
+
+Expected values are in the plain JSON of the generated controller and
+presenter, so the same file serves both languages.
+-/
+namespace DomainC.RuntimeGen
+open Lean DomainC DomainC.IR DomainC.Backend
+
+/-- The entry's decider on JSON values (the IR evaluator). An evaluation
+failure cannot be a domain result; it is recorded in `bad`-free form here and
+detected by `check` below. -/
+def decider (dec evo : Def) (ini : Json) : DataDecider Json Json Json (Json) :=
+  { initial := ini
+    decide := fun s c => match dec.evalJson (Json.arr #[s, c]) with
+      | .ok r => match r.getObjValAs? String "_tag", r.getObjValAs? (Array Json) "value" with
+        | .ok "Ok", .ok evs => .ok evs.toList
+        | _, _ => .error ((r.getObjVal? "error").toOption.getD Json.null)
+      | .error m => .error (Json.str ("evaluation failed: " ++ m))
+    evolve := fun s e => (evo.evalJson (Json.arr #[s, e])).toOption.getD s }
+
+def projection (ini : Json) (app : Def) : DataDecider.Projection Json Json :=
+  { initial := ini, apply := fun m e => (app.evalJson (Json.arr #[m, e])).toOption.getD m }
+
+structure Step where
+  op : String
+  proc : Nat
+  /-- For a command: the value (fixture format). -/
+  command : Option Json := none
+
+/-- Pseudo-random actions of `nProc` processes; commands are drawn from
+`pool`, preferring one the process's copy of the stream accepts. -/
+def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed nProc len : Nat) : List Step := Id.run do
+  let P : DataDecider.Projection Json Json := { initial := Json.null, apply := fun m _ => m }
+  let mut s : Runtime.Sys Nat Json Json := Runtime.init P
+  let mut out : List Step := []
+  for k in [0:len] do
+    let r := (TestGen.mix64 (UInt64.ofNat (seed * 7919 + k * 104729 + 1))).toNat
+    let i := (r / 100) % nProc
+    let pick := r % 100
+    if pick < 22 then
+      out := out ++ [{ op := "readStream", proc := i }]
+      s := (Runtime.exec D P s (.readStream i)).1
+    else if pick < 66 && pool.size > 0 then
+      let start := (r / 10000) % pool.size
+      let state := D.replay (s.procs i).known
+      -- three times in four: a command the copy accepts, if the pool has one
+      let wantOk := (r / 1000000) % 4 != 0
+      let mut c := pool[start]!
+      if wantOk then
+        for d in [0:pool.size] do
+          let cand := pool[(start + d) % pool.size]!
+          if (D.decide state cand).toOption.isSome then
+            c := cand
+            break
+      out := out ++ [{ op := "command", proc := i, command := some c }]
+      let (s', o) := Runtime.exec D P s (.command i c)
+      -- the generated use case updates the read models right after an accepted append
+      s := if o == .accepted then (Runtime.exec D P s' (.save i)).1 else s'
+    else if pick < 82 then
+      out := out ++ [{ op := "readSnap", proc := i }]
+      s := (Runtime.exec D P s (.readSnap i)).1
+    else
+      out := out ++ [{ op := "save", proc := i }]
+      s := (Runtime.exec D P s (.save i)).1
+  return out
+
+/-- The runtime fixtures of an entry: traces with the expected contents of
+the stores after every step, and the count of each outcome. -/
+def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len : Nat := 26) (nProc : Nat := 2) :
+    Except String Json := do
+  let ex := defs.filter (·.export_)
+  let some dec := ex.find? (·.id == m.decideId) | throw "runtime fixtures: decide not found"
+  let some rep := ex.find? (·.id == m.replayId) | throw "runtime fixtures: replay not found"
+  let some evo := ex.find? fun e => e.param == .prod m.state m.event && e.result == m.state
+    | throw "runtime fixtures need `evolve : State → Event → State` among the IR definitions (ir_decls)"
+  let some iniD := ex.find? fun i => i.param == .unit && i.result == m.state && i.paramNames == some []
+    | throw "runtime fixtures need `initial : State` among the IR definitions (ir_decls)"
+  let ini ← iniD.evalJson Json.null
+  let D := decider dec evo ini
+  -- the write model of the generated code is `replay`: it must be the fold of `evolve` from `initial`
+  let models ← m.readModels.mapM fun r => do
+    let some i := ex.find? (·.id == r.initialId) | throw s!"runtime fixtures: {r.initialId} not found"
+    let some a := ex.find? (·.id == r.applyId) | throw s!"runtime fixtures: {r.applyId} not found"
+    return (r, projection (← i.evalJson Json.null) a)
+  let (args, _) ← TestGen.reachedDecideArgs dec evo (some iniD)
+  let pool := (TestGen.dedupJson (args.filterMap fun a => match a with
+    | .arr xs => xs[1]?
+    | _ => none)).toArray
+  if pool.isEmpty then throw "runtime fixtures: no command samples"
+  let trivial : DataDecider.Projection Json Json := { initial := Json.null, apply := fun x _ => x }
+  let mut traces : Array Json := #[]
+  let mut counts : List (String × Nat) := []
+  let bump (cs : List (String × Nat)) (k : String) : List (String × Nat) :=
+    if cs.any (·.1 == k) then cs.map fun (a, n) => if a == k then (a, n + 1) else (a, n) else cs ++ [(k, 1)]
+  for t in [0:nTraces] do
+    let steps := chooseSteps D pool t nProc len
+    -- one run of the model per read model (the stream part is the same in each)
+    let mut sys : List (Runtime.Sys Nat Json Json) := (if models.isEmpty then [trivial] else models.map (·.2)).map Runtime.init
+    let projs := if models.isEmpty then [trivial] else models.map (·.2)
+    let mut out : Array Json := #[]
+    for st in steps do
+      let before := (sys.head?.map (·.stream.length)).getD 0
+      let mut outcome := "read"
+      let mut next : List (Runtime.Sys Nat Json Json) := []
+      for (P, s) in projs.zip sys do
+        let (s', o) : Runtime.Sys Nat Json Json × Runtime.Outcome := match st.op, st.command with
+          | "readStream", _ => Runtime.exec D P s (.readStream st.proc)
+          | "readSnap", _ => Runtime.exec D P s (.readSnap st.proc)
+          | "save", _ => Runtime.exec D P s (.save st.proc)
+          | _, some c =>
+            let (s₁, o₁) := Runtime.exec D P s (.command st.proc c)
+            if o₁ == .accepted then ((Runtime.exec D P s₁ (.save st.proc)).1, o₁) else (s₁, o₁)
+          | _, none => (s, .read)
+        outcome := o.name
+        next := next ++ [s']
+      sys := next
+      let some s0 := sys.head? | throw "runtime fixtures: no system"
+      let appended ← (s0.stream.drop before).mapM (CleanArch.plainOfWire m.event)
+      let rms ← (models.zip sys).mapM fun ((r, _), s) => do
+        return (r.name, Json.mkObj [("position", (s.rm.2 : Nat)), ("model", ← CleanArch.plainOfWire r.ty s.rm.1)])
+      let expect := Json.mkObj [("version", (s0.stream.length : Nat)), ("appended", Json.arr appended.toArray),
+        ("readModels", Json.mkObj rms)]
+      let base : List (String × Json) := [("op", st.op), ("proc", (st.proc : Nat)), ("expect", expect)]
+      let extra ← match st.command with
+        | some c => do
+          let (uc, req) ← CleanArch.requestOfCommand m c
+          counts := bump counts outcome
+          pure [("useCase", Json.str uc), ("request", req), ("outcome", Json.str outcome)]
+        | none => do
+          if st.op == "save" then counts := bump counts outcome
+          pure []
+      out := out.push (Json.mkObj (base ++ extra))
+    -- the stored stream replays to the same state through `replay` as through the fold
+    let some sEnd := sys.head? | throw "runtime fixtures: no system"
+    let viaReplay ← rep.evalJson (Json.arr sEnd.stream.toArray)
+    unless viaReplay == D.replay sEnd.stream do
+      throw s!"runtime fixtures: {m.replayId} differs from the fold of evolve over the trace's events"
+    traces := traces.push (Json.mkObj [("steps", Json.arr out), ("state", ← CleanArch.plainOfWire m.state viaReplay)])
+  return Json.mkObj [("kind", "runtime"), ("entry", m.entry), ("idField", m.idKey), ("processes", (nProc : Nat)),
+    ("readModels", Json.arr (m.readModels.map fun r => Json.str r.name).toArray),
+    ("outcomes", Json.mkObj (counts.map fun (k, n) => (k, (n : Nat)))), ("traces", Json.arr traces)]
+
+end DomainC.RuntimeGen

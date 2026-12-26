@@ -80,3 +80,7 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 - `DomainC.Runtime`（`compiler/DomainC/Model/Runtime.lean`）で、`--arch clean` が生成する手順を遷移系としてモデル化し、任意の Decider と Projection について証明済み（Lean kernel、公理は `propext`・`Quot.sound`）: 到達可能なすべての状態で、イベント列は正当な履歴、Read Model はその正当な接頭辞の Projection、position は後退しない、邪魔されずに追いつけば最新になる。`--arch clean` の manifest に `runtime.model.*` として載る。
 - Subscription への具体化: `safety.Domain.Subscription.runtime_money_safe`、`safety.Domain.Subscription.runtime_billing_refunded_le_charged`。
 - 証明されて**いない**こと: 生成された TypeScript / Python がこのモデルどおりに動くこと（not_verified。シナリオのテストだけ）。モデルの前提（各手が不可分、版 = イベントの件数、耐久性）をアダプタが満たすこと。クラッシュ、複数の集約、配信の順序と重複、活性。
+
+## モデルと生成した層の対応（ADR-0050）
+- 証明済み: `DomainC.Runtime.exec`（モデルの 1 手を行う関数）は、`Step` の 1 手であるか何も変えない（`exec_sound`）。`exec` を重ねて得られる状態はすべて到達可能で、不変条件を満たす（`execAll_reachable`）。
+- **検査**（証明ではない）: `testgen --runtime` が `exec` を IR の評価器の上で実行して作ったトレースを、生成した TypeScript / Python の層で実行し、すべての手のあとのストアの中身が一致することを e2e で確かめている。変異（無条件の追記・保存、追いつきでの取りこぼし）が検出されることも確かめている。トレースは標本で、生成した層は引き続き not_verified。

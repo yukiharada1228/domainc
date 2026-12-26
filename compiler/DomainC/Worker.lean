@@ -17,6 +17,7 @@ import DomainC.Backend.GoIR
 import DomainC.Backend.RustIR
 import DomainC.Backend.PythonIR
 import DomainC.Backend.CleanArch
+import DomainC.RuntimeGen
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -453,6 +454,19 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
             let dg : Diagnostic := { code := "W_TESTGEN_COVERAGE", severity := "warning", message := s!"no accepted decide case was found for {missing} (bounded exploration: depth 6, 2 states per command per level, 256 states); add such cases to your own tests" }
             warnDiags := warnDiags.push dg
         | .error m => return errResp req.id .internalError "E_TESTGEN" m
+        -- ADR-0050: traces of the runtime model, to compare the layers of `--arch clean` with
+        if (req.params.getObjValAs? Bool "runtime").toOption.getD false then
+          if mdata.isSome then
+            return errResp req.id .unsupported "E_ARCH" (Backend.CleanArch.need "the entry is a finite state machine")
+          let fx : Except String Json := do
+            let m ← Backend.CleanArch.analyze e.name e.fileStem defs
+              (e.projections.map fun (n, a, b) => (n, a.toString, b.toString)) (e.queries.map fun (n, f) => (n, f.toString))
+            RuntimeGen.fixtures m defs
+          match fx with
+          | .ok j => files := files.push (e.fileStem ++ ".runtime.fixtures.json", j.pretty ++ "\n")
+          | .error m => return errResp req.id .unsupported "E_ARCH" m
+    if (req.params.getObjValAs? Bool "runtime").toOption.getD false && e.irDecls.isEmpty then
+      return errResp req.id .unsupported "E_ARCH" (Backend.CleanArch.need "the entry has no pure IR definitions")
     if files.isEmpty then
       return errResp req.id .inputError "E_NOTHING" s!"entry '{e.name}' has nothing to generate fixtures for"
     for (n, c) in files do IO.FS.writeFile (dir / n) c
