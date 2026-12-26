@@ -14,6 +14,22 @@ go vet ./...
 go vet -tags e2e ./tests/e2e
 go test ./...
 
+echo "== package, before any other Lean build (#239)"
+# The package is built first, so in a clean run (CI, compiler/.lake/build
+# removed) it holds only what scripts/package.sh builds itself: the install
+# and user smokes below then use a package made from nothing else.
+archive="$(scripts/package.sh | tail -1)"
+# package-check refuses an incomplete library: try it on a copy of the
+# package without one .olean
+pc_tmp="$(mktemp -d)"
+tar -xzf "$archive" -C "$pc_tmp"
+pc_inst="$(echo "$pc_tmp"/domainc-*)"
+scripts/package-check.sh "$pc_inst" | tail -1
+rm "$pc_inst/compiler/.lake/build/lib/lean/DomainC/Model/DecideOk.olean"
+if scripts/package-check.sh "$pc_inst" >/dev/null 2>&1; then echo "package-check accepted a package without DecideOk.olean"; exit 1; fi
+echo "package-check rejects a package without DecideOk.olean"
+rm -rf "$pc_tmp"
+
 echo "== lean build (worker, audit self-test, compile-time tests)"
 (cd compiler && lake build domainc-worker domainc-worker-test audit-selftest irts-selftest tv-selftest Tests.Backend Tests.IR Tests.Lower Tests.AccountSpec Tests.Explore Tests.Derive Tests.Fixtures.ProofRecipe)
 
@@ -59,8 +75,7 @@ scripts/ci-outcome-test.sh | tail -1
 echo "== licenses"
 scripts/license-check.sh
 
-echo "== package + install smoke (relocated install, no repo paths)"
-archive="$(scripts/package.sh | tail -1)"
+echo "== install smoke (relocated install, no repo paths; the package built first)"
 scripts/install-smoke.sh "$archive" | tail -1
 
 echo "== user projects from the package (examples/approval, examples/reservation)"
