@@ -26,14 +26,16 @@ breakdown() {
   node -e '
 const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).timings;
 const ms = (n) => { const x = t.find((e) => e.name === n); if (!x) { console.error("timings lack " + n); process.exit(1); } return x.ms; };
-const tv = t.filter((e) => e.name.startsWith("translation validation: "));
+// #231: per-definition timings overlap; the whole is "total (elapsed)"
+const tv = t.filter((e) => e.name.startsWith("translation validation: ") && e.name !== "translation validation: total (elapsed)");
 if (tv.length < 3) { console.error("too few translation validation timings"); process.exit(1); }
 if (t.some((e) => e.name.includes("re-check"))) { console.error("a cache miss with a re-check of cached proofs"); process.exit(1); }
 const per = new Map();
-for (const e of tv) { const m = /^translation validation: (?:tv|e2e) (.*)$/.exec(e.name); if (m) per.set(m[1], (per.get(m[1]) || 0) + e.ms); }
+// #231: the tv and e2e chunks of a definition overlap: take the longer, not the sum
+for (const e of tv) { const m = /^translation validation: (?:tv|e2e) (.*)$/.exec(e.name); if (m) per.set(m[1], Math.max(per.get(m[1]) || 0, e.ms)); }
 const top = [...per].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n, v]) => n.split(".").pop() + " " + (v / 1000).toFixed(1) + "s").join(", ");
 const s = (v) => (v / 1000).toFixed(1) + "s";
-console.log("worker " + s(ms("total (worker)")) + ", translation validation " + s(tv.reduce((a, e) => a + e.ms, 0)) + " (slowest: " + top + ")");
+console.log("worker " + s(ms("total (worker)")) + ", translation validation " + s(ms("translation validation: total (elapsed)")) + " (slowest: " + top + ")");
 ' "$1"
 }
 # 1-minute load average (#227), printed next to each verified timing so a

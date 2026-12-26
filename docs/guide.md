@@ -201,7 +201,7 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 
 ### 生成の所要時間を調べる
 
-`domainc generate --backend verified --timings` で、段階ごと・定義ごとの所要時間（ミリ秒）を標準エラーに表で出します。`--timings-json FILE` で同じ内容を JSON でも書き出します。verified の生成では、多くの場合 `translation validation: tv <定義名>` が大半を占めます（#184）。
+`domainc generate --backend verified --timings` で、段階ごと・定義ごとの所要時間（ミリ秒）を標準エラーに表で出します。`--timings-json FILE` で同じ内容を JSON でも書き出します。verified の生成では、多くの場合 `translation validation: tv <定義名>` が大半を占めます（#184）。定義ごとの翻訳検証は並行して走ります（#231）。`translation validation: tv <定義名>` は、その定義の検証を始めてから証明がすべて終わるまでの時間で、ほかの定義と重なるため、足し合わせても全体にはなりません。翻訳検証全体の経過時間は `translation validation: total (elapsed)` です。
 
 ### 翻訳検証の結果のキャッシュ（#211、ADR-0043）
 `domainc generate --backend verified` は、翻訳検証（`translation validation: tv … / e2e …`）が成功すると、その検証ソースをキャッシュに保存します。同じ入力でもう一度生成すると、検証ソースの elaborate を省きます。reservation では、生成時間の大半がこの部分です。
