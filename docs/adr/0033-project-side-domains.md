@@ -82,3 +82,8 @@ event_schemas = ["Booking.Event"]
   - 許可なし: `verify` / `generate` が `E_PROJECT_LEAN_NOT_TRUSTED` で拒否される。コンパイル時の `#eval` が書くマーカーファイル、`.domainc`、出力ディレクトリのどれも作られない。
   - 許可あり: `verify` が通る。`generate --backend verified` で `model=verified ir=verified backend=verified emission=not_verified` になり、マーカーファイルができる。
   - `sorry` の定理を持つプロジェクト側のエントリ: `E_PROOF_AXIOM`（`sorryAx`）で拒否され、何も生成されない。
+
+## 追記: ソースからのビルドで、ライブラリ全体をビルドする（#245）
+- 問題: README の手順（`cd compiler && lake build`）では、lakefile の既定のターゲットが `domainc-worker` だけだったので、DomainC のライブラリのうち worker から import されないモジュール（`DomainC.Model.DecideOk` など）がビルドされなかった。ソースからビルドした CLI で、`DecideOk` を import するプロジェクト側のドメイン（approval など）を使うと、check も生成も「object file … DecideOk.olean … does not exist」で失敗した。readme-smoke は組み込みのドメインしか使わないので、見逃していた（#239 のパッケージと同じ原因）
+- 決定: lakefile の `defaultTargets` を `["domainc-worker", "DomainC"]` にする。`lake build` は、worker と、プロジェクト側のドメインが import するライブラリ全体をビルドする
+- 確認: readme-smoke は、README の手順だけでビルドした後、`examples/approval` をコピーして check と verified 生成を行い、ir=verified を確かめる。lakefile を修正前に戻すと、readme-smoke はこの確認で失敗する
