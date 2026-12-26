@@ -441,6 +441,28 @@ def check_proofCache : IO Bool := do
   IO.FS.removeDirAll dir
   return ok
 
+/-- #231: chunks elaborated without waiting for each other's proofs still
+return every error. A failing proof in an early chunk, while later chunks
+succeed, is reported and its theorem fails the audit; without the failing
+proof there is no error. -/
+def check_overlapErrors : IO Bool := do
+  let _ ← Verification.loadEnv #[`DomainC]
+  let hdr := "import DomainC.Verified.ToIR\nset_option Elab.async true\n\n"
+  let slowOk := fun (k : Nat) => s!"theorem ok_{k} : ∀ a b : Nat, a + b = b + a := by\n  intro a b; omega\n\n"
+  let run (bad : Bool) : IO (List String × Bool) := do
+    let c1 := if bad then "theorem tv_0 : (2 : Nat) + 2 = 5 := by\n  decide\n\n" else "theorem tv_0 : (2 : Nat) + 2 = 4 := by\n  decide\n\n"
+    let chunks := [("pre", hdr ++ slowOk 0), ("c1", c1), ("c2", slowOk 2), ("c3", slowOk 3)]
+    let (r, ts, _) ← Verification.elabChunksOverlapped chunks "<overlap>" `DomainC.IRValidation
+    let errs ← (r.messages.filter (·.severity == .error)).mapM (·.toString)
+    let audited := match Verification.auditConst r.env `tv_0 with | .ok _ => true | _ => false
+    return (errs ++ (if ts.length == 4 then [] else ["timings"]), audited)
+  let (errsBad, auditBad) ← run true
+  let (errsGood, auditGood) ← run false
+  let ok1 := !errsBad.isEmpty && !auditBad
+  let ok2 := errsGood.isEmpty && auditGood
+  IO.println s!"{if ok1 then "PASS" else "FAIL"} a failing proof in an early chunk is reported and fails the audit ({errsBad.length} errors)"
+  IO.println s!"{if ok2 then "PASS" else "FAIL"} without it there is no error {errsGood.take 1}"
+  return ok1 && ok2
 /-- #230: writing the long types of the `ir_i` bodies as `abbrev`s changes
 no statement. For Bank and the helper fixture (decide and evolve calling helpers, as in reservation), both sources (types
 abbreviated, and every type written out) are elaborated: every `ir_i`,
@@ -505,7 +527,8 @@ def checks : List (String × IO Bool) := [
   ("recordEnumArg", check_recordEnumArg),
   ("decideOk", check_decideOk),
   ("proofCache", check_proofCache),
-  ("typeAbbrev", check_typeAbbrev)
+  ("typeAbbrev", check_typeAbbrev),
+  ("overlapErrors", check_overlapErrors)
 ]
 
 def main (args : List String) : IO UInt32 := do

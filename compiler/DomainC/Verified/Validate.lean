@@ -480,9 +480,12 @@ def validateLoweringTimed (module : Name) (defs : List Def) (sigs : List Fronten
     IO (Bool × List String × List (String × Nat)) := do
   let (pre, thms) := validationParts module defs sigs
   -- #184: the same commands in the same order, elaborated chunk by chunk so
-  -- each definition's translation validation and composition can be timed
+  -- each definition's translation validation and composition can be timed.
+  -- #231: the chunks' proofs run in parallel; each timing is the latency of
+  -- its chunk (they overlap), and "total (elapsed)" is the whole
   let chunks := ("instances", pre) :: thms.flatMap fun (id, a, b) => [(s!"tv {id}", a), (s!"e2e {id}", b)]
-  let (r, timings) ← Verification.elabChunks chunks "<ir-validation>" `DomainC.IRValidation
+  let (r, timings0, elapsed) ← Verification.elabChunksOverlapped chunks "<ir-validation>" `DomainC.IRValidation
+  let timings := timings0 ++ [("total (elapsed)", elapsed)]
   let mut msgs : List String := []
   for m in r.messages do
     if m.severity == .error then msgs := msgs ++ [(← m.toString).trimRight]

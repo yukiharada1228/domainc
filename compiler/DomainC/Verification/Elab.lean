@@ -71,6 +71,62 @@ def elabChunks (chunks : List (String × String)) (displayName : String) (mainMo
     timings := timings ++ [(n, (← IO.monoMsNow) - t)]
   return ({ env := cmdState.env, messages := msgs }, timings)
 
+/-- The final command state of a chunk once its commands have been
+elaborated, without waiting for the asynchronous proofs they started (the
+state the language server hands from one command to the next). -/
+partial def chunkFinalState (snap : Language.Lean.CommandParsedSnapshot) : Command.State :=
+  match snap.nextCmdSnap? with
+  | some next => chunkFinalState next.get
+  | none => snap.elabSnap.resultSnap.get.cmdState
+
+/-- #231: like `elabChunks`, but a chunk does not wait for the asynchronous
+proofs of the chunk before it, so the proofs of different chunks run in
+parallel (`elabChunks` waits for them at the end of every chunk, where
+`IO.processCommands` collects the messages). The next chunk starts from the
+previous chunk's command state, as the language server does between
+commands. The result is returned only after every chunk has finished,
+proofs included, and its messages are collected from every snapshot of
+every chunk, as `IO.processCommands` collects them: an error in any proof is
+returned, never dropped.
+
+Timings: for each chunk, the milliseconds from its start until all of its
+commands and proofs have finished (chunks overlap, so these do not add up),
+and the elapsed milliseconds of the whole. -/
+def elabChunksOverlapped (chunks : List (String × String)) (displayName : String) (mainModule : Name) :
+    IO (ElabResult × List (String × Nat) × Nat) := do
+  let some (n0, c0) := chunks.head? | throw (IO.userError "elabChunksOverlapped: no chunks")
+  let t0 ← IO.monoMsNow
+  let inputCtx := Parser.mkInputContext c0 s!"{displayName}[{n0}]"
+  let (header, parserState, headerMsgs) ← Parser.parseHeader inputCtx
+  let (env, headerMsgs) ← processHeader header {} headerMsgs inputCtx
+  let env := env.setMainModule mainModule
+  let mut cmdState := Command.mkState env {} {}
+  -- per chunk: a task that waits for every snapshot of the chunk and
+  -- returns its messages and the time it finished
+  let mut waits : Array (String × Nat × Task (Except IO.Error (MessageLog × Nat))) := #[]
+  let mut first := true
+  for (n, c) in chunks do
+    let t ← IO.monoMsNow
+    let (ictx, ps) := if first then (inputCtx, parserState) else (Parser.mkInputContext c s!"{displayName}[{n}]", {})
+    first := false
+    let snapT ← Language.Lean.processCommands ictx ps cmdState
+    let snap := snapT.get
+    -- the wait runs in a task: `Task.spawn` evaluates its thunk there (a
+    -- pure `let` at the head of an `IO.asTask do` block would be evaluated
+    -- here, when the action is built, and wait for the proofs in this thread)
+    let logT := Task.spawn (prio := .dedicated) fun _ =>
+      Language.toSnapshotTree snap |>.getAll.map (·.diagnostics.msgLog) |>.foldl (· ++ ·) {}
+    let w ← IO.mapTask (fun log => do return (log, ← IO.monoMsNow)) logT
+    waits := waits.push (n, t, w)
+    cmdState := { chunkFinalState snap with messages := {} }
+  let mut msgs : List Message := headerMsgs.toList
+  let mut timings : List (String × Nat) := []
+  for (n, t, w) in waits do
+    let (log, done) ← IO.ofExcept w.get
+    msgs := msgs ++ log.toList
+    timings := timings ++ [(n, done - t)]
+  return ({ env := cmdState.env, messages := msgs }, timings, (← IO.monoMsNow) - t0)
+
 /-- Range (start line, end line) of a declaration in `env`. -/
 def declLines (env : Environment) (n : Name) : IO (Option (Nat × Nat)) := do
   let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
