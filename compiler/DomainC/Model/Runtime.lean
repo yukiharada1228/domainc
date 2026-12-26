@@ -83,6 +83,12 @@ inductive Step [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R
   /-- The stored read model moved on: nothing is saved. -/
   | saveRefused (s : Sys Pid Ev R) (i : Pid) :
       (s.procs i).snap.2 ≠ s.rm.2 → Step D P s s
+  /-- A process comes to know an earlier version of the stream: its first `n`
+  events, which were once the whole stream (ADR-0053: a delivered
+  notification that fits the snapshot gives exactly this). -/
+  | recall (s : Sys Pid Ev R) (i : Pid) (n : Nat) :
+      D.Valid (s.stream.take n) →
+      Step D P s { s with procs := upd s.procs i { s.procs i with known := s.stream.take n } }
 
 /-- A read model with a position is consistent with a stream when it is the
 projection of the first `position` events, and those events are themselves a
@@ -190,6 +196,15 @@ theorem Step.inv {s t : Sys Pid Ev R} (h : Inv D P s) (st : Step D P s t) : Inv 
     exact { valid := h.valid, known := h.known, knownValid := h.knownValid,
             rm := advanced_consistent (h.known i) (h.knownValid i) (h.snap i), snap := h.snap }
   | saveRefused i _ => exact h
+  | recall i n hv =>
+    refine { valid := h.valid, known := fun j => ?_, knownValid := fun j => ?_, rm := h.rm, snap := fun j => ?_ }
+    · by_cases hj : j = i
+      · simpa [upd, hj] using List.take_prefix n s.stream
+      · simpa [upd, hj] using h.known j
+    · by_cases hj : j = i
+      · simpa [upd, hj] using hv
+      · simpa [upd, hj] using h.knownValid j
+    · by_cases hj : j = i <;> simp [upd, hj, h.snap]
 
 /-- The states the system can be in: from nothing stored, by any actions of
 any processes in any order. -/
@@ -384,6 +399,307 @@ theorem recover {s : Sys Pid Ev R} (r : FReachable D P s) (i : Pid) :
 
 end
 
+/-! ## Several read models, and notifications delivered in any order (ADR-0053)
+
+An aggregate has several read models, of different types, each with its own
+position. After an append a notification (the version before, the events
+appended) is in transit; a process may receive any notification in transit,
+at any time, any number of times (duplication, reordering), or never (loss).
+
+A process applies a notification to a read model only when the snapshot it
+holds is at the notification's version (`receive`); the save stays
+conditional on the stored position. Otherwise it reads the stream.
+
+Every read model, looked at alone (`view`), behaves as the single read model
+of the model above: all its theorems hold for each. -/
+
+section
+variable {M : Type}
+
+/-- Update of a dependent function at one index. -/
+def dupd [DecidableEq M] {α : M → Type} (f : (m : M) → α m) (m₀ : M) (v : α m₀) : (m : M) → α m :=
+  fun m => if h : m = m₀ then h ▸ v else f m
+
+theorem dupd_same [DecidableEq M] {α : M → Type} (f : (m : M) → α m) (m₀ : M) (v : α m₀) : dupd f m₀ v m₀ = v := by
+  simp [dupd]
+
+theorem dupd_ne [DecidableEq M] {α : M → Type} (f : (m : M) → α m) {m m₀ : M} (v : α m₀) (h : m ≠ m₀) :
+    dupd f m₀ v m = f m := by
+  simp [dupd, h]
+
+structure MLocal (Ev : Type) (R : M → Type) where
+  known : List Ev
+  snap : (m : M) → R m × Nat
+
+/-- One aggregate with a read model per `m : M`, and the notifications in
+transit: (version before the append, events appended). -/
+structure MSys (Pid Ev : Type) (R : M → Type) where
+  stream : List Ev
+  rm : (m : M) → R m × Nat
+  procs : Pid → MLocal Ev R
+  chan : List (Nat × List Ev)
+
+variable {R' : M → Type}
+
+/-- The system as one read model sees it. -/
+def view (m : M) (s : MSys Pid Ev R') : Sys Pid Ev (R' m) :=
+  { stream := s.stream, rm := s.rm m,
+    procs := fun i => { known := (s.procs i).known, snap := (s.procs i).snap m } }
+
+def minit (P : (m : M) → Projection Ev (R' m)) : MSys Pid Ev R' :=
+  { stream := [], rm := fun m => ((P m).initial, 0),
+    procs := fun _ => { known := [], snap := fun m => ((P m).initial, 0) }, chan := [] }
+
+inductive MStep [DecidableEq Pid] [DecidableEq M] (D : DataDecider S C E Ev) (P : (m : M) → Projection Ev (R' m)) :
+    MSys Pid Ev R' → MSys Pid Ev R' → Prop
+  | readStream (s : MSys Pid Ev R') (i : Pid) :
+      MStep D P s { s with procs := upd s.procs i { s.procs i with known := s.stream } }
+  /-- The conditional append; a notification goes in transit. -/
+  | append (s : MSys Pid Ev R') (i : Pid) (c : C) (evs : List Ev) :
+      D.decide (D.replay (s.procs i).known) c = .ok evs →
+      (s.procs i).known.length = s.stream.length →
+      MStep D P s { s with stream := s.stream ++ evs,
+                           procs := upd s.procs i { s.procs i with known := s.stream ++ evs },
+                           chan := s.chan ++ [(s.stream.length, evs)] }
+  | readSnap (s : MSys Pid Ev R') (i : Pid) (m : M) :
+      MStep D P s { s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m) } }
+  /-- The conditional save of one read model. -/
+  | save (s : MSys Pid Ev R') (i : Pid) (m : M) :
+      ((s.procs i).snap m).2 = (s.rm m).2 →
+      MStep D P s { s with rm := dupd s.rm m (advanced (P m) ⟨(s.procs i).known, (s.procs i).snap m⟩) }
+  /-- A notification in transit reaches a process whose snapshot of `m` is at
+  the notification's version: the process now knows the stream up to the end
+  of that append. The notification stays in transit (it may arrive again). -/
+  | receive (s : MSys Pid Ev R') (i : Pid) (m : M) (msg : Nat × List Ev) :
+      msg ∈ s.chan → ((s.procs i).snap m).2 = msg.1 →
+      MStep D P s { s with procs := upd s.procs i { s.procs i with known := s.stream.take (msg.1 + msg.2.length) } }
+  | crash (s : MSys Pid Ev R') (i : Pid) :
+      MStep D P s { s with procs := upd s.procs i { known := [], snap := fun m => ((P m).initial, 0) } }
+  | loseReadModel (s : MSys Pid Ev R') (m : M) :
+      MStep D P s { s with rm := dupd s.rm m ((P m).initial, 0) }
+  /-- Notifications are lost. -/
+  | loseMessages (s : MSys Pid Ev R') (chan : List (Nat × List Ev)) :
+      chan ⊆ s.chan → MStep D P s { s with chan := chan }
+
+inductive MReachable [DecidableEq Pid] [DecidableEq M] (D : DataDecider S C E Ev) (P : (m : M) → Projection Ev (R' m)) :
+    MSys Pid Ev R' → Prop
+  | init : MReachable D P (minit P)
+  | step {s t : MSys Pid Ev R'} : MReachable D P s → MStep D P s t → MReachable D P t
+
+/-- Every notification in transit is a piece of the stream at its place, and
+the stream up to its end was once the whole stream. -/
+def ChanInv (D : DataDecider S C E Ev) (s : MSys Pid Ev R') : Prop :=
+  ∀ msg ∈ s.chan, msg.1 + msg.2.length ≤ s.stream.length ∧
+    s.stream.take (msg.1 + msg.2.length) = s.stream.take msg.1 ++ msg.2 ∧
+    D.Valid (s.stream.take (msg.1 + msg.2.length))
+
+variable [DecidableEq Pid] [DecidableEq M] {D : DataDecider S C E Ev} {P : (m : M) → Projection Ev (R' m)}
+
+/-- Seen by one read model, a step of the system is a step of the single
+read model system (an action, or a fault), or changes nothing. -/
+theorem MStep.view {s t : MSys Pid Ev R'} (hc : ChanInv D s) (st : MStep D P s t) (m : M) :
+    view m t = view m s ∨ FStep D (P m) (view m s) (view m t) := by
+  cases st with
+  | readStream i =>
+    refine .inr (.inl ?_)
+    have key : Runtime.view m ({ s with procs := upd s.procs i { s.procs i with known := s.stream } } : MSys Pid Ev R') =
+        { Runtime.view m s with procs := upd (Runtime.view m s).procs i { (Runtime.view m s).procs i with known := (Runtime.view m s).stream } } := by
+      simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj]
+    rw [key]; exact .readStream _ i
+  | append i c evs hdec hl =>
+    refine .inr (.inl ?_)
+    have key : Runtime.view m ({ s with stream := s.stream ++ evs, procs := upd s.procs i { s.procs i with known := s.stream ++ evs }, chan := s.chan ++ [(s.stream.length, evs)] } : MSys Pid Ev R') =
+        { Runtime.view m s with stream := (Runtime.view m s).stream ++ evs, procs := upd (Runtime.view m s).procs i { (Runtime.view m s).procs i with known := (Runtime.view m s).stream ++ evs } } := by
+      simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj]
+    rw [key]; exact .append _ i c evs hdec hl
+  | readSnap i m' =>
+    by_cases hm : m = m'
+    · subst hm
+      refine .inr (.inl ?_)
+      have key : Runtime.view m ({ s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m) } } : MSys Pid Ev R') =
+          { Runtime.view m s with procs := upd (Runtime.view m s).procs i { (Runtime.view m s).procs i with snap := (Runtime.view m s).rm } } := by
+        simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj, dupd_same]
+      rw [key]; exact .readSnap _ i
+    · left
+      simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj, dupd_ne _ _ hm]
+  | save i m' hp =>
+    by_cases hm : m = m'
+    · subst hm
+      refine .inr (.inl ?_)
+      have key : Runtime.view m ({ s with rm := dupd s.rm m (advanced (P m) ⟨(s.procs i).known, (s.procs i).snap m⟩) } : MSys Pid Ev R') =
+          { Runtime.view m s with rm := advanced (P m) ((Runtime.view m s).procs i) } := by
+        simp only [Runtime.view, dupd_same]
+      rw [key]; exact .save _ i hp
+    · left
+      simp only [Runtime.view, dupd_ne _ _ hm]
+  | receive i m' msg hmem _ =>
+    refine .inr (.inl ?_)
+    have key : Runtime.view m ({ s with procs := upd s.procs i { s.procs i with known := s.stream.take (msg.1 + msg.2.length) } } : MSys Pid Ev R') =
+        { Runtime.view m s with procs := upd (Runtime.view m s).procs i { (Runtime.view m s).procs i with known := (Runtime.view m s).stream.take (msg.1 + msg.2.length) } } := by
+      simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj]
+    rw [key]; exact .recall _ i _ (hc msg hmem).2.2
+  | crash i =>
+    refine .inr (.inr ?_)
+    have key : Runtime.view m ({ s with procs := upd s.procs i { known := [], snap := fun m => ((P m).initial, 0) } } : MSys Pid Ev R') =
+        { Runtime.view m s with procs := upd (Runtime.view m s).procs i (fresh (P m)) } := by
+      simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj, fresh]
+    rw [key]; exact .crash _ i
+  | loseReadModel m' =>
+    by_cases hm : m = m'
+    · subst hm
+      refine .inr (.inr ?_)
+      have key : Runtime.view m ({ s with rm := dupd s.rm m ((P m).initial, 0) } : MSys Pid Ev R') =
+          { Runtime.view m s with rm := ((P m).initial, 0) } := by
+        simp only [Runtime.view, dupd_same]
+      rw [key]; exact .loseReadModel _
+    · left
+      simp only [Runtime.view, dupd_ne _ _ hm]
+  | loseMessages chan _ => exact .inl rfl
+
+/-- What holds in every reachable state of the system with several read
+models: each read model's view is reachable in the single system; the
+notifications are pieces of the stream; the stream is valid and every copy
+is a prefix of it. -/
+structure MInv (D : DataDecider S C E Ev) (P : (m : M) → Projection Ev (R' m)) (s : MSys Pid Ev R') : Prop where
+  views : ∀ m, FReachable D (P m) (Runtime.view m s)
+  chan : ChanInv D s
+  valid : D.Valid s.stream
+  known : ∀ i, (s.procs i).known <+: s.stream
+
+theorem MStep.minv {s t : MSys Pid Ev R'} (h : MInv D P s) (st : MStep D P s t) : MInv D P t := by
+  have hviews : ∀ m, FReachable D (P m) (Runtime.view m t) := fun m => by
+    rcases st.view h.chan m with e | f
+    · rw [e]; exact h.views m
+    · exact .step (h.views m) f
+  cases st with
+  | readStream i =>
+    exact ⟨hviews, h.chan, h.valid, fun j => by by_cases hj : j = i <;> simp [upd, hj, h.known]⟩
+  | append i c evs hdec hl =>
+    have heq : (s.procs i).known = s.stream := by
+      have := List.prefix_iff_eq_take.1 (h.known i)
+      rw [this, hl, List.take_length]
+    have hval : D.Valid (s.stream ++ evs) := .snoc c evs h.valid (heq ▸ hdec)
+    refine ⟨hviews, ?_, hval, fun j => ?_⟩
+    · intro msg hmem
+      simp only [List.mem_append, List.mem_singleton] at hmem
+      rcases hmem with hmem | hmem
+      · obtain ⟨hle, hseg, hv⟩ := h.chan msg hmem
+        have hle1 : msg.1 ≤ s.stream.length := Nat.le_trans (Nat.le_add_right _ _) hle
+        refine ⟨by simp only [List.length_append]; omega, ?_, ?_⟩
+        · rw [List.take_append_of_le_length hle, List.take_append_of_le_length hle1]; exact hseg
+        · rw [List.take_append_of_le_length hle]; exact hv
+      · subst hmem
+        have hfull : (s.stream ++ evs).take (s.stream.length + evs.length) = s.stream ++ evs := by
+          rw [← List.length_append]; exact List.take_length
+        refine ⟨by simp, ?_, ?_⟩
+        · show (s.stream ++ evs).take (s.stream.length + evs.length) = (s.stream ++ evs).take s.stream.length ++ evs
+          rw [hfull, List.take_left']
+          rfl
+        · show D.Valid ((s.stream ++ evs).take (s.stream.length + evs.length))
+          rw [hfull]; exact hval
+    · by_cases hj : j = i
+      · simp [upd, hj]
+      · simp only [upd, hj, if_false]
+        exact (h.known j).trans (List.prefix_append _ _)
+  | readSnap i m' =>
+    exact ⟨hviews, h.chan, h.valid, fun j => by by_cases hj : j = i <;> simp [upd, hj, h.known]⟩
+  | save i m' _ => exact ⟨hviews, h.chan, h.valid, h.known⟩
+  | receive i m' msg _ _ =>
+    refine ⟨hviews, h.chan, h.valid, fun j => ?_⟩
+    by_cases hj : j = i
+    · simpa [upd, hj] using List.take_prefix _ s.stream
+    · simpa [upd, hj] using h.known j
+  | crash i =>
+    exact ⟨hviews, h.chan, h.valid, fun j => by by_cases hj : j = i <;> simp [upd, hj, h.known]⟩
+  | loseReadModel m' => exact ⟨hviews, h.chan, h.valid, h.known⟩
+  | loseMessages chan hsub =>
+    exact ⟨hviews, fun msg hmem => h.chan msg (hsub hmem), h.valid, h.known⟩
+
+theorem mreachable_inv {s : MSys Pid Ev R'} (r : MReachable D P s) : MInv D P s := by
+  induction r with
+  | init => exact ⟨fun _ => .init, fun _ hmem => by simp [minit] at hmem, .nil, fun _ => List.prefix_refl _⟩
+  | step _ st ih => exact MStep.minv ih st
+
+/-- Each read model alone is the single read model of the model above:
+whatever the order, duplication and loss of notifications, crashes, and
+losses of read models, everything proved there holds for it. -/
+theorem mreachable_view {s : MSys Pid Ev R'} (r : MReachable D P s) (m : M) :
+    FReachable D (P m) (Runtime.view m s) :=
+  (mreachable_inv r).views m
+
+/-- Every read model is the projection of a valid prefix of the stream. -/
+theorem mreachable_read_model {s : MSys Pid Ev R'} (r : MReachable D P s) (m : M) :
+    (s.rm m).1 = (P m).run (s.stream.take (s.rm m).2) ∧ D.Valid (s.stream.take (s.rm m).2) :=
+  freachable_read_model (mreachable_view r m)
+
+/-- Two read models never contradict each other: the one that is behind is
+the projection of a prefix of the history the other one is the projection
+of. At the same position they are projections of the same history. -/
+theorem read_models_consistent {s : MSys Pid Ev R'} (r : MReachable D P s) (m₁ m₂ : M)
+    (hle : (s.rm m₁).2 ≤ (s.rm m₂).2) :
+    ∃ h₁ h₂ : List Ev, h₁ <+: h₂ ∧ D.Valid h₁ ∧ D.Valid h₂ ∧
+      (s.rm m₁).1 = (P m₁).run h₁ ∧ (s.rm m₂).1 = (P m₂).run h₂ ∧ (h₁.length = h₂.length → h₁ = h₂) := by
+  obtain ⟨e₁, v₁⟩ := mreachable_read_model r m₁
+  obtain ⟨e₂, v₂⟩ := mreachable_read_model r m₂
+  refine ⟨_, _, List.take_prefix_take_left hle, v₁, v₂, e₁, e₂, fun hlen => ?_⟩
+  exact List.IsPrefix.eq_of_length (List.take_prefix_take_left hle) hlen
+
+/-- A notification that fits the snapshot is applied as it is: the snapshot
+advanced by what the process knows after `receive` is the snapshot with the
+notification's events applied. -/
+theorem receive_is_apply {s : MSys Pid Ev R'} (hc : ChanInv D s) {msg : Nat × List Ev} (hmem : msg ∈ s.chan)
+    (m : M) (snap : R' m × Nat) (hs : snap.2 = msg.1) :
+    advanced (P m) ⟨s.stream.take (msg.1 + msg.2.length), snap⟩ =
+      (msg.2.foldl (P m).apply snap.1, msg.1 + msg.2.length) := by
+  obtain ⟨_, hseg, _⟩ := hc msg hmem
+  have hlen : (s.stream.take msg.1).length = msg.1 := by
+    have := congrArg List.length hseg
+    simp only [List.length_append, List.length_take] at this ⊢
+    omega
+  have hd : (s.stream.take (msg.1 + msg.2.length)).drop snap.2 = msg.2 := by
+    rw [hs, hseg]
+    exact List.drop_left' hlen
+  simp only [advanced, hd]
+  rw [hs]
+
+/-- Catching up one read model: read its snapshot, read the stream, save.
+Undisturbed, this makes it the projection of the whole stream, whatever
+notifications were lost, duplicated or reordered before. The stream and the
+other read models are untouched. -/
+theorem mcatch_up {s : MSys Pid Ev R'} (r : MReachable D P s) (i : Pid) (m : M) :
+    ∃ s₁ s₂ s₃, MStep D P s s₁ ∧ MStep D P s₁ s₂ ∧ MStep D P s₂ s₃ ∧ s₃.stream = s.stream ∧
+      (s₃.rm m).2 = s.stream.length ∧ (s₃.rm m).1 = (P m).run s.stream ∧ ∀ m', m' ≠ m → s₃.rm m' = s.rm m' := by
+  have hinv := freachable_inv (mreachable_view r m)
+  have hrm : Consistent D (P m) s.stream (s.rm m) := hinv.rm
+  let s₁ : MSys Pid Ev R' := { s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m) } }
+  let s₂ : MSys Pid Ev R' := { s₁ with procs := upd s₁.procs i { s₁.procs i with known := s₁.stream } }
+  have hk : (s₂.procs i).known = s.stream := by simp [s₂, s₁, upd]
+  have hsn : (s₂.procs i).snap m = s.rm m := by simp [s₂, s₁, upd, dupd_same]
+  have hguard : ((s₂.procs i).snap m).2 = (s₂.rm m).2 := by rw [hsn]
+  have hc : Consistent D (P m) s.stream (advanced (P m) ⟨s.stream, s.rm m⟩) :=
+    advanced_consistent (l := ⟨s.stream, s.rm m⟩) (List.prefix_refl _) hinv.valid hrm
+  have hlen : (advanced (P m) (⟨s.stream, s.rm m⟩ : Local Ev (R' m))).2 = s.stream.length := by
+    have hle := hrm.1
+    simp only [advanced, List.length_drop]
+    omega
+  refine ⟨s₁, s₂, _, .readSnap s i m, .readStream s₁ i, .save s₂ i m hguard, rfl, ?_, ?_, ?_⟩
+  · simp only [dupd_same, hk, hsn]; exact hlen
+  · have := hc.2.1
+    rw [hlen, List.take_length] at this
+    simp only [dupd_same, hk, hsn]; exact this
+  · intro m' hne
+    exact dupd_ne _ _ hne
+
+end
+
+/-- Why the position is checked before a notification is applied: applying
+the same notification twice gives a read model that is the projection of no
+history (here: a count of 2 for one event). -/
+theorem blind_delivery_counts_twice :
+    let count : Projection Unit Nat := { initial := 0, apply := fun n _ => n + 1 }
+    [()].foldl count.apply ([()].foldl count.apply count.initial) ≠ count.run [()] := by
+  decide
+
 /-! ## The model as a function (ADR-0050, ADR-0051)
 
 `exec` performs one action of a numbered process, or a fault. It is the model in
@@ -405,13 +721,14 @@ inductive Action (C : Type) where
   | loseReadModel
 
 inductive Outcome where
-  | read | accepted | rejected | conflict | saved | refused | crashed | lost | duplicate
+  | read | accepted | rejected | conflict | saved | refused | crashed | lost | duplicate | delivered | stale
   deriving DecidableEq, Repr
 
 def Outcome.name : Outcome → String
   | .read => "read" | .accepted => "accepted" | .rejected => "rejected"
   | .conflict => "conflict" | .saved => "saved" | .refused => "refused"
   | .crashed => "crashed" | .lost => "lost" | .duplicate => "duplicate"
+  | .delivered => "delivered" | .stale => "stale"
 
 def exec (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) : Action C → Sys Nat Ev R × Outcome
   | .readStream i => ({ s with procs := upd s.procs i { s.procs i with known := s.stream } }, .read)
@@ -604,11 +921,49 @@ end
 
 /-! ### The model with command ids as a function -/
 
-/-- An action with command ids: a command with an optional id, or any other
-action (`.command` there is a command without an id). -/
+/-- An action with command ids: a command with an optional id, the delivery
+of a notification, or any other action (`.command` there is a command without
+an id). -/
 inductive IAction (K C : Type) where
   | command (i : Nat) (k : Option K) (c : C)
+  /-- ADR-0053: the notification of the `j`-th recorded append reaches process
+  `i`. If the process's snapshot is at that append's version, the process now
+  knows the stream up to the end of that append; otherwise nothing changes. -/
+  | deliver (i : Nat) (j : Nat)
   | other (a : Action C)
+
+/-- Every prefix of the record is a valid history: the stream up to the end
+of any recorded append was once the whole stream. -/
+def LogValid {K : Type} (D : DataDecider S C E Ev) (log : List (Option K × List Ev)) : Prop :=
+  ∀ j, D.Valid (flat (log.take j))
+
+theorem flat_take_prefix {K : Type} (log : List (Option K × List Ev)) (j : Nat) :
+    flat (log.take j) <+: flat log := by
+  conv => rhs; rw [← List.take_append_drop j log]
+  simp only [flat, List.flatMap_append]
+  exact List.prefix_append _ _
+
+theorem ireachable_logValid {K : Type} [DecidableEq Pid] {D : DataDecider S C E Ev} {P : Projection Ev R}
+    {s : ISys K Pid Ev R} (r : IReachable D P s) : LogValid D s.log := by
+  induction r with
+  | init => intro j; simpa [flat] using (Valid.nil : D.Valid [])
+  | @step s t r st ih =>
+    cases st with
+    | plain t _ _ => exact ih
+    | duplicate k _ => exact ih
+    | append i k c evs hdec hl _ =>
+      intro j
+      by_cases hj : j ≤ s.log.length
+      · rw [List.take_append_of_le_length hj]; exact ih j
+      · have htake : (s.log ++ [(k, evs)]).take j = s.log ++ [(k, evs)] :=
+          List.take_of_length_le (by simp only [List.length_append, List.length_singleton]; omega)
+        rw [htake]
+        have hs := (ireachable_iinv r).stream
+        have hinv := freachable_inv (ireachable_freachable r)
+        have heq := known_eq_stream hinv hl
+        have hflat : flat (s.log ++ [(k, evs)]) = s.sys.stream ++ evs := by simp [flat, hs]
+        rw [hflat]
+        exact .snoc c evs hinv.valid (heq ▸ hdec)
 
 /-- Whether a command id (if any) is already recorded. -/
 def recorded {K : Type} [DecidableEq K] (log : List (Option K × List Ev)) : Option K → Bool
@@ -628,6 +983,10 @@ def iexecCommand {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (s : ISys
 def iexec {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (P : Projection Ev R) (s : ISys K Nat Ev R) :
     IAction K C → ISys K Nat Ev R × Outcome
   | .command i k c => iexecCommand D s i k c
+  | .deliver i j =>
+    if j < s.log.length ∧ (s.sys.procs i).snap.2 = (flat (s.log.take j)).length then
+      (⟨{ s.sys with procs := upd s.sys.procs i { s.sys.procs i with known := s.sys.stream.take (flat (s.log.take (j + 1))).length } }, s.log⟩, .delivered)
+    else (s, .stale)
   | .other (.command i c) => iexecCommand D s i none c
   | .other a => (⟨(exec D P s.sys a).1, s.log⟩, (exec D P s.sys a).2)
 
@@ -660,11 +1019,22 @@ theorem exec_stream_eq (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys
   | _ => rfl
 
 /-- Every action of `iexec` is a step of the model with command ids, or
-changes nothing. -/
+changes nothing (in a state where the record agrees with the stream and its
+prefixes are valid histories, as in every reachable state). -/
 theorem iexec_sound {K : Type} [DecidableEq K] (D : DataDecider S C E Ev) (P : Projection Ev R)
-    (s : ISys K Nat Ev R) (a : IAction K C) : (iexec D P s a).1 = s ∨ IStep D P s (iexec D P s a).1 := by
+    (s : ISys K Nat Ev R) (hi : IInv s) (hv : LogValid D s.log) (a : IAction K C) :
+    (iexec D P s a).1 = s ∨ IStep D P s (iexec D P s a).1 := by
   cases a with
   | command i k c => exact iexecCommand_sound D P s i k c
+  | deliver i j =>
+    simp only [iexec]
+    by_cases hf : j < s.log.length ∧ (s.sys.procs i).snap.2 = (flat (s.log.take j)).length
+    · rw [if_pos hf]
+      refine .inr (.plain s _ (.inl (.recall s.sys i _ ?_)) rfl)
+      have hp := flat_take_prefix s.log (j + 1)
+      rw [hi.stream, ← List.prefix_iff_eq_take.1 hp]
+      exact hv (j + 1)
+    · rw [if_neg hf]; exact .inl rfl
   | other a =>
     cases a with
     | command i c => exact iexecCommand_sound D P s i none c
@@ -694,7 +1064,7 @@ theorem iexecAll_reachable {K : Type} [DecidableEq K] (D : DataDecider S C E Ev)
   | cons a as ih =>
     simp only [iexecAll, List.foldl_cons]
     apply ih
-    rcases iexec_sound D P s a with h | h
+    rcases iexec_sound D P s (ireachable_iinv r) (ireachable_logValid r) a with h | h
     · rw [h]; exact r
     · exact .step r h
 

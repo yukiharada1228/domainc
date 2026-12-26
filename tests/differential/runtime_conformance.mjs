@@ -5,6 +5,7 @@
 //   command    -> the generated controller (use case, execute, projector)
 //   save       -> the generated Projector
 //   readStream / readSnap -> a process refreshes its copy
+//   deliver    -> the generated Projector receives an earlier notification (ADR-0053)
 //   crash      -> a process loses its copies (ADR-0051)
 //   loseReadModel -> the read model stores are replaced by empty ones
 // Each process sees the real in-memory stores through proxies that answer
@@ -69,6 +70,8 @@ for (let t = 0; t < fx.traces.length; t++) {
     procs.push(p);
   }
   let version = 0;
+  // ADR-0053: the notification of every accepted append (version before, events)
+  const notifications = [];
   for (let k = 0; k < fx.traces[t].steps.length; k++) {
     const step = fx.traces[t].steps[k];
     const p = procs[step.proc];
@@ -79,6 +82,17 @@ for (let t = 0; t < fx.traces.length; t++) {
       for (const name of fx.readModels) p.snaps[name] = await models[name].load(id);
     } else if (step.op === "save") {
       if (p.projector) await p.projector.project(id, -1, []);
+    } else if (step.op === "deliver") {
+      // a notification arrives (again, late, or out of order). If it fits the
+      // process's snapshots it is applied as it is, and the process then knows
+      // the stream up to its end; otherwise the Projector catches up from what
+      // the process knows.
+      const n = notifications[step.message];
+      const fits = fx.readModels.every((name) => (p.snaps[name]?.position ?? 0) === n.from);
+      if (fits) p.known = [...(await events.load(id)).events.slice(0, n.from + n.events.length)];
+      if ((step.outcome === "delivered") !== fits) fail(t, k, "whether the notification fits", fits, step.outcome);
+      seen[step.outcome] = (seen[step.outcome] ?? 0) + 1;
+      await p.projector.project(id, n.from, n.events);
     } else if (step.op === "crash") {
       // the process restarts with nothing in hand; what it wrote stays stored
       p.known = [];
@@ -92,8 +106,12 @@ for (let t = 0; t < fx.traces.length; t++) {
       const vm = await p.controller.dispatch(step.useCase, request);
       seen[step.outcome] = (seen[step.outcome] ?? 0) + 1;
       if (vm.status !== step.outcome) fail(t, k, `status of ${step.useCase}`, vm, step.outcome);
+      if (vm.status === "accepted") {
+        const after = await events.load(id);
+        notifications.push({ from: version, events: after.events.slice(version) });
+      }
     } else {
-      fail(t, k, "unknown step", step.op, "readStream | readSnap | save | command | crash | loseReadModel");
+      fail(t, k, "unknown step", step.op, "readStream | readSnap | save | command | deliver | crash | loseReadModel");
     }
     // what the stores contain now
     const stream = await events.load(id);
