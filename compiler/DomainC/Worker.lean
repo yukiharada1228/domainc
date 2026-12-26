@@ -5,6 +5,7 @@ import DomainC.Verification.Extract
 import DomainC.Verification.Gate
 import DomainC.Model.Decider
 import DomainC.Model.DataDecider
+import DomainC.Model.Runtime
 import DomainC.Explore.BFS
 import DomainC.Explore.Abstract
 import DomainC.TestGen
@@ -106,6 +107,23 @@ def genericObligations : List (String × Name) := [
   ("generic.determinism", ``DomainC.Machine.transition_deterministic),
   ("generic.table_sound", ``DomainC.Machine.table_sound),
   ("generic.table_complete", ``DomainC.Machine.table_complete)]
+
+/-- ADR-0049: theorems about the model of the procedure `--arch clean`
+generates (`DomainC.Runtime`), proved once for every decider. Reported with a
+clean-architecture output; they are about the model, not about the emitted
+text. The second list applies when read models are registered. -/
+def runtimeObligations : List (String × Name) := [
+  ("runtime.model.reachable_inv", ``DomainC.Runtime.reachable_inv),
+  ("runtime.model.reachable_safe", ``DomainC.Runtime.reachable_safe),
+  ("runtime.model.stream_prefix", ``DomainC.Runtime.Step.stream_prefix),
+  ("runtime.model.append_decided_on_stream", ``DomainC.Runtime.append_decided_on_stream)]
+
+def runtimeReadModelObligations : List (String × Name) := [
+  ("runtime.model.read_model_is_projection", ``DomainC.Runtime.read_model_is_projection),
+  ("runtime.model.read_model_history_valid", ``DomainC.Runtime.read_model_history_valid),
+  ("runtime.model.read_model_current", ``DomainC.Runtime.read_model_current),
+  ("runtime.model.rm_position_mono", ``DomainC.Runtime.Step.rm_position_mono),
+  ("runtime.model.catch_up", ``DomainC.Runtime.catch_up)]
 
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }
@@ -583,6 +601,15 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         obsV := obsV.push o
       | _ => return errResp req.id .internalError "E_BACKEND_PROOF" "DomainC.Verified.compile_correct failed the axiom audit"
     if backend == "verified" then tms := tms.push ("compile_correct (load, audit)", (← IO.monoMsNow) - tCC)
+    -- ADR-0049: the layout follows the procedure modelled in DomainC.Runtime; audit its theorems
+    if arch == "clean" then
+      let envR ← Verification.loadEnv #[`DomainC.Model.Runtime]
+      for (oid, decl) in runtimeObligations ++ (if e.projections.isEmpty then [] else runtimeReadModelObligations) do
+        match Verification.auditConst envR decl with
+        | .ok axs =>
+          let o : Obligation := { id := oid, status := "proved", decl := decl.toString, statement := ← Verification.ppType envR decl, axioms := axs.map (·.toString) }
+          obsV := obsV.push o
+        | _ => return errResp req.id .internalError "E_RUNTIME_PROOF" s!"{decl} failed the axiom audit"
     let tEmit ← IO.monoMsNow
     let dir : System.FilePath := outDir
     let mut files : Array (String × String) := #[]

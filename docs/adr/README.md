@@ -50,3 +50,4 @@
 | [0046](0046-python-backend.md) | Python バックエンド（純粋関数と façade） | Accepted |
 | [0047](0047-clean-architecture-layout.md) | 生成した純粋関数をクリーンアーキテクチャの構成に落とし込む | Accepted |
 | [0048](0048-cqrs-query-side.md) | CQRS の Query 側（Read Model・Projection・クエリ）の生成 | Accepted |
+| [0049](0049-runtime-model.md) | 生成するアプリケーションの実行規則のモデル化と証明 | Proposed |

@@ -75,3 +75,8 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
   - `safety.Domain.Subscription.billing_refunded_le_charged`: 正当な履歴では、Read Model の返金の合計は課金の合計を超えない。
 - 証明されて**いない**こと: Read Model がどこまで追いついているか（遅れ）、イベントの配信の順序・重複・結果整合性。生成する Query 側の層（クエリの Interactor、Projector、ストア）は配線だけで、not_verified。
 - 登録した初期値・ステップ・クエリの型は、生成の前に IR 上で検査する（合わなければ `E_ARCH`）。
+
+## 実行規則のモデル（ADR-0049）
+- `DomainC.Runtime`（`compiler/DomainC/Model/Runtime.lean`）で、`--arch clean` が生成する手順を遷移系としてモデル化し、任意の Decider と Projection について証明済み（Lean kernel、公理は `propext`・`Quot.sound`）: 到達可能なすべての状態で、イベント列は正当な履歴、Read Model はその正当な接頭辞の Projection、position は後退しない、邪魔されずに追いつけば最新になる。`--arch clean` の manifest に `runtime.model.*` として載る。
+- Subscription への具体化: `safety.Domain.Subscription.runtime_money_safe`、`safety.Domain.Subscription.runtime_billing_refunded_le_charged`。
+- 証明されて**いない**こと: 生成された TypeScript / Python がこのモデルどおりに動くこと（not_verified。シナリオのテストだけ）。モデルの前提（各手が不可分、版 = イベントの件数、耐久性）をアダプタが満たすこと。クラッシュ、複数の集約、配信の順序と重複、活性。
