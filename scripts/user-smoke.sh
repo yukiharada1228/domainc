@@ -2,8 +2,8 @@
 # The fourth dogfooding domain (examples/approval) as a user project: unpack
 # the package into a fresh directory, put a symlink to bin/domainc on PATH
 # (no --compiler-dir, no DOMAINC_COMPILER_DIR), copy the example and run every
-# step. Repository paths are used only for the pinned test tool (tsc) and to
-# copy the example in.
+# step. Repository paths are used only for the pinned test tool (tsc); the
+# examples come from the package (#246).
 set -euo pipefail
 archive="$1"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -78,7 +78,8 @@ thm_lines() {
   awk -v t="theorem $2 " 'index($0, t) == 1 { f = 1; n = 0 } f && /^(theorem|def|structure|abbrev|inductive|end|\/-)/ && index($0, t) != 1 { f = 0 } f && NF { n++ } END { print n + 0 }' "$1"
 }
 proj="$tmp/approval"
-cp -R "$root/examples/approval" "$proj"
+# #246: the example as packaged (what a user unpacks), not the repository copy
+cp -R "$inst/examples/approval" "$proj"
 rm -rf "$proj/.domainc" "$proj/app/generated" "$proj/app/dist" "$proj/fixtures"
 cd "$proj"
 domainc doctor >/dev/null
@@ -146,7 +147,8 @@ approval_out="$out"
 # The fifth dogfooding domain (examples/reservation, #172): a larger domain
 # (5 booking states, 8 commands, 12 errors) through the same steps
 proj="$tmp/reservation"
-cp -R "$root/examples/reservation" "$proj"
+# #246: the example as packaged (what a user unpacks), not the repository copy
+cp -R "$inst/examples/reservation" "$proj"
 rm -rf "$proj/.domainc" "$proj/app/generated" "$proj/app/dist" "$proj/fixtures"
 cd "$proj"
 r_check=$(timed domainc check)
