@@ -181,7 +181,7 @@ def revenueProjection : DataDecider.Projection Event Int := ⟨0, revenueStep⟩
 
 theorem netRevenue_eq (h : List Event) : netRevenue h = revenueProjection.run h := rfl
 
-/-! ## Read model: billing summary, with its queries (ADR-0047)
+/-! ## Read model: billing summary, with its queries (ADR-0048)
 
 A read model is a fold of the events, kept beside the write model (`Sub`).
 `--arch clean` generates the query side from `billingInitial`, `billingStep`

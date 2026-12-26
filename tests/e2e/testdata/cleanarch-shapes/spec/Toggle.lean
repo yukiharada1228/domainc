@@ -1,5 +1,5 @@
 import DomainC.Model.DataDecider
-/-! ADR-0046: the command is an enum: one use case per value, without input
+/-! ADR-0047: the command is an enum: one use case per value, without input
 fields. Events are an enum too. -/
 namespace Toggle
 open DomainC

@@ -1,10 +1,10 @@
-# ADR-0045: Python バックエンド（純粋関数と façade）
+# ADR-0046: Python バックエンド（純粋関数と façade）
 
 - 状態: Proposed（2026-12-27。既定案で実装した。所有者の確認待ち）
-- 関連: ADR-0025（Go / Rust バックエンド）、ADR-0040（Go / Rust の façade）、ADR-0032（TS の façade）、ADR-0030（emission は not_verified）、ADR-0046（クリーンアーキテクチャの構成）
+- 関連: ADR-0025（Go / Rust バックエンド）、ADR-0040（Go / Rust の façade）、ADR-0032（TS の façade）、ADR-0030（emission は not_verified）、ADR-0047（クリーンアーキテクチャの構成）
 
 ## 背景
-生成した純粋関数をアプリの実装に組み込む言語として、TypeScript の次に Python を対象にする（ADR-0046 の構成を TypeScript と Python で出すため）。Python の出力はこれまでなかった。
+生成した純粋関数をアプリの実装に組み込む言語として、TypeScript の次に Python を対象にする（ADR-0047 の構成を TypeScript と Python で出すため）。Python の出力はこれまでなかった。
 
 ## 決定
 `domainc generate --target python` は、純粋関数（IR）だけのエントリについて、1 ファイルの Python モジュール `<stem>.py` を出力する。

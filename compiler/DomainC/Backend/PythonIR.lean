@@ -2,7 +2,7 @@ import DomainC.IR.Json
 import DomainC.Verification.Gate
 import DomainC.Backend.TSApi
 /-!
-# Python backend for pure IR logic (ADR-0045)
+# Python backend for pure IR logic (ADR-0046)
 
 Dependency-free Python (standard library only: `dataclasses`, `enum`, `re`,
 `typing`). Nat/Int are `int` (arbitrary precision); Nat subtraction
@@ -400,7 +400,7 @@ def apiTypeDecls (al : List (Ty × String)) : List String :=
           (if fs.isEmpty then "" else "\n") ++ fields fs ts)
     | _ => none
 
-/-- Names of the façade, for generators that build on it (ADR-0046). -/
+/-- Names of the façade, for generators that build on it (ADR-0047). -/
 structure Facade where
   aliases : List (Ty × String) := []
   /-- Definition id ↦ façade function (or constant) name. -/

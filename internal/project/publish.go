@@ -36,11 +36,11 @@ func ValidateArtifactName(p string) error {
 	return nil
 }
 
-// maxLayoutDepth bounds the segments of a layout artifact (ADR-0046 needs four).
+// maxLayoutDepth bounds the segments of a layout artifact (ADR-0047 needs four).
 const maxLayoutDepth = 6
 
 // ValidateLayoutArtifact is the rule for the artifacts of a layout
-// (`generate --arch`, ADR-0046), which places files in subdirectories: a
+// (`generate --arch`, ADR-0047), which places files in subdirectories: a
 // clean relative path without hidden segments. Publish refuses to go
 // through a symlink for any directory of the path (checkParents).
 func ValidateLayoutArtifact(p string) error {
@@ -156,7 +156,7 @@ func sha256File(p string) (string, error) {
 // InspectStaging verifies that staging contains exactly the listed artifacts as
 // regular files (no symlinks, no extras) and returns them with sha256 filled.
 // Artifacts are flat file names; subdirectories are accepted only for a
-// layout (ADR-0046).
+// layout (ADR-0047).
 func InspectStaging(staging string, arts []protocol.Artifact, layout bool) ([]protocol.Artifact, error) {
 	want := map[string]bool{}
 	for _, a := range arts {
@@ -220,7 +220,7 @@ type Manifest struct {
 	SchemaVersion int    `json:"schemaVersion"`
 	Entry         string `json:"entry"`
 	Target        string `json:"target"`
-	// Arch is the layout of the output ("clean", ADR-0046); empty for the
+	// Arch is the layout of the output ("clean", ADR-0047); empty for the
 	// plain output of one module.
 	Arch            string                `json:"arch,omitempty"`
 	ProtocolVersion int                   `json:"protocolVersion"`
@@ -349,7 +349,7 @@ func Publish(staging, outDir string, m Manifest) error {
 		current[a.Path] = true
 	}
 	names = append(names, ManifestName)
-	// A layout (ADR-0046) has one file per use case: when a command is
+	// A layout (ADR-0047) has one file per use case: when a command is
 	// removed, the files generated for it earlier are removed too. Only for
 	// the same layout and target, and only files the previous manifest lists.
 	var stale []string

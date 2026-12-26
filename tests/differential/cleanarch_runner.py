@@ -1,4 +1,4 @@
-"""Runs a scenario against a clean-architecture output (ADR-0046): every step
+"""Runs a scenario against a clean-architecture output (ADR-0047): every step
 goes through the controller, as a transport would call it. Prints the view
 models as canonical JSON (sorted keys), one per line.
 
@@ -34,7 +34,7 @@ def main() -> int:
         def append(self, aggregate_id, expected_version, events):
             return self.inner.append(aggregate_id, expected_version, events)
 
-    # ADR-0047: with "failProjection": true saving a read model raises during
+    # ADR-0048: with "failProjection": true saving a read model raises during
     # this step; with "contendProjection": true the first save of the step is
     # refused as if another writer had got in first (the projector must retry).
     class Faulty:

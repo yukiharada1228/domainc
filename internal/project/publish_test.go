@@ -191,7 +191,7 @@ func stageTree(t *testing.T, files map[string]string) (string, []protocol.Artifa
 	return d, arts
 }
 
-// ADR-0046: subdirectories are accepted only for a layout.
+// ADR-0047: subdirectories are accepted only for a layout.
 func TestLayoutArtifacts(t *testing.T) {
 	for _, p := range []string{"domain/a.ts", "application/usecases/x.py", "main.ts"} {
 		if err := ValidateLayoutArtifact(p); err != nil {

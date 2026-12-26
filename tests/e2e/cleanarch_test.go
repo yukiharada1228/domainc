@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Python backend (ADR-0045) and the clean-architecture layout (ADR-0046).
+// Python backend (ADR-0046) and the clean-architecture layout (ADR-0047).
 package e2e
 
 import (
@@ -33,7 +33,7 @@ func python3(t *testing.T, dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// ADR-0045: the Python backend for pure IR logic, against the Lean fixtures
+// ADR-0046: the Python backend for pure IR logic, against the Lean fixtures
 // (generated functions and façade) and the coverage of every IR construct.
 func TestPythonIRBackend(t *testing.T) {
 	root := repoRoot(t)
@@ -213,7 +213,7 @@ func runScenario(t *testing.T, name string, cmd *exec.Cmd) string {
 	return string(out)
 }
 
-// ADR-0046: `generate --arch clean` for a decider with a `kind` record
+// ADR-0047: `generate --arch clean` for a decider with a `kind` record
 // command (Subscription, registered), one with variant commands (Approval, a
 // project-side domain), and the other command shapes (an enum, a record
 // without `kind`, names that collide with the layout's own). The TypeScript
@@ -232,7 +232,7 @@ func TestCleanArchitecture(t *testing.T) {
 		project  string   // project to copy (project-side domain), relative to the repository
 		useCase  string   // one of its use case files
 		backends []string // TypeScript backends to run
-		query    string   // one of its query files (ADR-0047); empty: command side only
+		query    string   // one of its query files (ADR-0048); empty: command side only
 	}{
 		{"subscription", []string{"--entry", "Domain.Subscription"}, "", "start_trial", []string{"default", "verified"}, "billing_covers"},
 		{"approval", nil, filepath.Join("examples", "approval"), "send_back", []string{"default", "verified"}, ""},
@@ -274,7 +274,7 @@ func TestCleanArchitecture(t *testing.T) {
 					t.Errorf("%s %s: missing %s", d.name, backend, f)
 				}
 			}
-			// ADR-0047: the query side exists exactly when read models are registered
+			// ADR-0048: the query side exists exactly when read models are registered
 			for _, f := range []string{"application/queries", "application/read_models.ts", "application/ports/read_model_store.ts",
 				"adapters/gateways/in_memory_read_model_store.ts"} {
 				_, err := os.Stat(filepath.Join(base, "gen", filepath.FromSlash(f)))
@@ -347,7 +347,7 @@ func TestCleanArchitecture(t *testing.T) {
 	}
 }
 
-// ADR-0046: what `--arch clean` refuses, with nothing written.
+// ADR-0047: what `--arch clean` refuses, with nothing written.
 func TestCleanArchitectureRefusals(t *testing.T) {
 	root := repoRoot(t)
 	t.Chdir(t.TempDir())
@@ -374,7 +374,7 @@ func TestCleanArchitectureRefusals(t *testing.T) {
 	}
 }
 
-// ADR-0047: registrations of read models and queries that `--arch clean`
+// ADR-0048: registrations of read models and queries that `--arch clean`
 // refuses (project-side domains over the Meter module), with nothing written.
 func TestCleanArchitectureReadModelRefusals(t *testing.T) {
 	root := repoRoot(t)

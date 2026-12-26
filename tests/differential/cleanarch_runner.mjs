@@ -1,4 +1,4 @@
-// Runs a scenario against a compiled clean-architecture output (ADR-0046):
+// Runs a scenario against a compiled clean-architecture output (ADR-0047):
 // every step goes through the controller, as a transport would call it.
 // Prints the view models as canonical JSON (sorted keys), one per line.
 //
@@ -35,7 +35,7 @@ function canonical(v) {
   return v;
 }
 
-// ADR-0047: with "failProjection": true saving a read model throws during
+// ADR-0048: with "failProjection": true saving a read model throws during
 // this step; with "contendProjection": true the first save of the step is
 // refused as if another writer had got in first (the projector must retry).
 const main = await import(pathToFileURL(join(dir, "main.js")).href);

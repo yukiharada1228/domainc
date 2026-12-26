@@ -64,12 +64,12 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 ## Ledger（D20、リスト）
 安全性: `total_append`（合計は連結に対して加法的）、`count_spec`、`applyAll_le`（順次出金後の残高は元の残高以下）、`net_spec`。`--backend verified` では lowering の翻訳検証（`tv_i`/`e2e_i`）と `compile_correct` により、`model`/`ir`/`backend` が verified（`emission` は not_verified）。
 
-## Python の出力と、クリーンアーキテクチャの構成（ADR-0045、ADR-0046）
+## Python の出力と、クリーンアーキテクチャの構成（ADR-0046、ADR-0047）
 - `--target python` の出力は証明の対象外（`backend` / `emission` は not_verified）。testgen の fixture（Lean の参照意味論の期待値）と、全 IR 構文のカバレッジで照合している。
 - `--arch clean` が生成する外側の層（ユースケース・ポート・コントローラ・プレゼンタ・Composition Root）は配線だけで、業務の規則を持たない。証明の対象外（not_verified）で、manifest の `verification` はドメイン層の生成についての値のまま。保証されるのは、従来どおり `model`（と `--backend verified` のときの `ir` / `backend`）だけである。
 - 構成については、同じシナリオを TypeScript（両 backend）と Python のコントローラ経由で実行して ViewModel の一致を確かめ、import が依存の向き（domain ← application ← adapters ← main）を守ることを検査している。形式証明ではない。
 
-## Query 側（Read Model とクエリ。ADR-0047）
+## Query 側（Read Model とクエリ。ADR-0048）
 - Subscription の Read Model `billing` について証明済み（Lean kernel、公理監査済み）:
   - `safety.Domain.Subscription.billing_matches_state`: どの履歴でも、Read Model の課金・返金の合計は、書き込みモデル（`replay`）のものと一致する。
   - `safety.Domain.Subscription.billing_refunded_le_charged`: 正当な履歴では、Read Model の返金の合計は課金の合計を超えない。

@@ -69,10 +69,10 @@ structure Entry where
   upcasts : List Name := []
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
-  /-- Read models (ADR-0047): (name, initial, apply) with `initial : R` and
+  /-- Read models (ADR-0048): (name, initial, apply) with `initial : R` and
   `apply : R → Event → R`, both among `irDecls`. Used by `--arch clean`. -/
   projections : List (String × Name × Name) := []
-  /-- Queries (ADR-0047): (read model name, function) with the read model as
+  /-- Queries (ADR-0048): (read model name, function) with the read model as
   the function's first parameter; the function is among `irDecls`. -/
   queries : List (String × Name) := []
   /-- Project-side entries (#83): the project root that `source` is relative
@@ -281,7 +281,7 @@ def projectEntry (entries : List Entry) (p : Json) (method : String) : IO (Excep
   let abs := match dnames "abstraction" with
     | [a, b, c] => some (a, b, c)
     | _ => none
-  -- ADR-0047: flat arrays, like `abstraction`: triples (name, initial, apply) and pairs (read model, function)
+  -- ADR-0048: flat arrays, like `abstraction`: triples (name, initial, apply) and pairs (read model, function)
   let strs (k : String) : List String := ((d.getObjValAs? (Array String) k).toOption.getD #[]).toList
   let rec triples : List String → Option (List (String × Name × Name))
     | [] => some []
@@ -546,7 +546,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       return errResp req.id .unsupported "E_TARGET" "target 'python' supports pure IR logic only (entries without a finite state machine)"
     if (target == "go" || target == "rust") && !e.irDecls.isEmpty && e.machine.isSome then
       return errResp req.id .unsupported "E_TARGET" s!"target '{target}' supports either a finite machine or pure IR logic per entry, not both"
-    -- ADR-0046: `arch = "clean"` lays the output out as domain / application / adapters
+    -- ADR-0047: `arch = "clean"` lays the output out as domain / application / adapters
     let arch := (req.params.getObjValAs? String "arch").toOption.getD ""
     unless arch == "" || arch == "clean" do
       return errResp req.id .unsupported "E_ARCH" s!"unknown architecture '{arch}' (clean)"
@@ -651,7 +651,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         | .ok t => vs := vs.push (Json.mkObj [("version", (i + 1 : Nat)), ("type", n.toString), ("ir", t.toJson)])
       result := Json.mkObj [("eventSchemas", Json.arr vs)]
     for (n, c) in files do
-      -- ADR-0046: artifacts of a layout live in subdirectories of the staging dir
+      -- ADR-0047: artifacts of a layout live in subdirectories of the staging dir
       if let some parent := (dir / n).parent then IO.FS.createDirAll parent
       IO.FS.writeFile (dir / n) c
     -- backend=verified only when every artifact came from the proved compile

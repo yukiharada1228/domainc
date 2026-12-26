@@ -1,5 +1,5 @@
 import DomainC.Model.DataDecider
-/-! ADR-0046: variant commands whose names collide with names of the layout.
+/-! ADR-0047: variant commands whose names collide with names of the layout.
 
 * a field `aggregateId`: the aggregate id of requests must take another name;
 * a constructor `dispatch`: the controller has a method of that name;
@@ -56,7 +56,7 @@ def replay (h : List Event) : State := h.foldl (fun s e => evolve s e) initial
 
 def decider : DataDecider State Command Error Event := ⟨initial, decide, evolve⟩
 
-/-! ADR-0047: two read models. `tally` is a record with a list (queries with
+/-! ADR-0048: two read models. `tally` is a record with a list (queries with
 and without input, returning a list, an option and the record itself);
 `total` is a bare Int. -/
 

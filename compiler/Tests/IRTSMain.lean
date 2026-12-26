@@ -154,7 +154,7 @@ def main (argv : List String) : IO UInt32 := do
     | .ok t => pure t
     | .error e => IO.eprintln s!"FAIL rust emit: {e}"; return 1
   IO.FS.writeFile (System.FilePath.mk out / "cover.rs") rsrc
-  -- Python backend (ADR-0045)
+  -- Python backend (ADR-0046)
   let psrc ← match certT "cover" checked >>= DomainC.Backend.PythonIR.emitModule with
     | .ok t => pure t
     | .error e => IO.eprintln s!"FAIL python emit: {e}"; return 1

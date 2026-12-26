@@ -137,7 +137,7 @@ domainc graph    --entry Domain.Subscription --abstract # 観測した遷移の�
 Go と Rust の出力について:
 - Go（`--target go`）は、`package <ドメイン名の小文字>` の 1 ファイルです。自分のモジュールの中のディレクトリに置けば、そのまま import できます。
 - Rust（`--target rust`）は、1 つのモジュールのファイルです。`#[path = "gen/approval.rs"] mod approval;` として取り込むか、`rustc --crate-type lib` でライブラリにします。
-- Python（`--target python`）は、1 つのモジュールのファイルです（Python 3.9 以降。ADR-0045）。有限状態機械のエントリには未対応です。
+- Python（`--target python`）は、1 つのモジュールのファイルです（Python 3.9 以降。ADR-0046）。有限状態機械のエントリには未対応です。
 - どれも外部依存はありません（標準ライブラリだけ）。
 - Go / Rust / Python の出力は証明の対象外です（`backend` / `emission` は `not_verified`）。`domainc testgen` の fixture（Lean の参照意味論での期待値）と照合して確かめます。Go の `Entries`、Rust の `call_entry` は、fixture と同じ JSON 形式で関数を呼べます。データ付き Decider の `decide` のケースには、初期状態と標本の状態から受理されたコマンドで到達した状態も使います。各段で、状態を作ったコマンドの種類ごとに数を抑えて探索するので、準備に何手もかかるコマンド（予約 → 確定 → 出荷など）も受理のケースが得られます（#174）。Python の `ENTRIES` も同じです。domainc の CI では、TS / Go / Rust / Python のすべての出力を fixture と照合しています。
 
@@ -202,7 +202,7 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 - Nat / Int は、生成コードに同梱した `BigInt` です（外部依存なし）。`BigInt::from(5)`、`{}` での表示、`<` / `==` などの比較が使えます（#164）。リストの引数はスライス（`&[Event]`）で受け取ります。
 - JSON との変換は `approval::encode_event(&e).dump()` と `approval::decode_event(&Json::parse(text)?)` です（#163）。
 
-### Python から使う（ADR-0045）
+### Python から使う（ADR-0046）
 `--target python` の出力にも façade があります。名前は Python の慣習に合わせます（関数・引数・フィールドは snake_case、enum のメンバーは大文字）。
 
 ```python
@@ -222,7 +222,7 @@ else:
 - JSON との変換は `sub.encode_event(e)` と `json.dumps`、`json.loads` と `sub.decode_event(j)` です。形式は fixture と同じワイヤ形式で、TS / Go / Rust とも共通です。
 - 外部依存はありません。開発時に `mypy --strict` が通ることを確かめています。
 
-## 6. クリーンアーキテクチャの構成で生成する（ADR-0046）
+## 6. クリーンアーキテクチャの構成で生成する（ADR-0047）
 
 `--arch clean` を付けると、生成した純粋関数をドメイン層に置き、その外側の層（ユースケース・ポート・コントローラ・プレゼンタ）を Decider のシグネチャから機械的に生成します。TypeScript と Python に対応しています。フレームワーク・データベース・通信は含みません。
 
@@ -280,7 +280,7 @@ app/
 - **再生成**: 生成物はすべて `Do not edit` で、仕様を変えたら再生成します。コマンドを削除すると、そのユースケースのファイルも削除されます。生成物以外のファイル（自分で書いたアダプタなど）には触れません。
 - **検証の範囲**: 外側の層は配線だけで、業務の規則を持ちません。façade と同じく `not_verified` です。証明が保証する範囲（モデル。`--backend verified` なら IR とバックエンドも）は変わりません。domainc の CI では、同じシナリオを TypeScript と Python のコントローラ経由で実行し、ViewModel が一致することを確かめています。
 
-### Query 側も生成する（CQRS。ADR-0047）
+### Query 側も生成する（CQRS。ADR-0048）
 Read Model（イベントの fold）とクエリを登録すると、`--arch clean` が Query 側の層も生成します。登録しなければ、Command 側だけが出ます。
 
 ```lean

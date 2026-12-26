@@ -52,9 +52,9 @@ type Domain struct {
 	AbstractDomain string   `json:"abstractDomain,omitempty"`
 	EventSchemas   []string `json:"eventSchemas,omitempty"`
 	Upcasts        []string `json:"upcasts,omitempty"`
-	// Projections are read models (ADR-0047) as triples: name, initial, apply.
+	// Projections are read models (ADR-0048) as triples: name, initial, apply.
 	Projections []string `json:"projections,omitempty"`
-	// Queries are pairs: read model name, function (ADR-0047).
+	// Queries are pairs: read model name, function (ADR-0048).
 	Queries []string `json:"queries,omitempty"`
 }
 
@@ -316,7 +316,7 @@ func Parse(data []byte) (Config, error) {
 
 var leanNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z0-9_']*)*$`)
 
-// readModelNameRe: the name of a read model (ADR-0047), used in file and type names.
+// readModelNameRe: the name of a read model (ADR-0048), used in file and type names.
 var readModelNameRe = regexp.MustCompile(`^[a-z][A-Za-z0-9]*$`)
 
 // validateDomains checks [[domain]] tables: required keys, Lean names, and a
@@ -345,7 +345,7 @@ func validateDomains(ds []Domain) error {
 				return fmt.Errorf("%s: %q is not a Lean name", where, n)
 			}
 		}
-		// ADR-0047: read models and their queries
+		// ADR-0048: read models and their queries
 		if len(d.Projections)%3 != 0 {
 			return fmt.Errorf("%s: projections must be triples: read model name, initial, apply", where)
 		}

@@ -128,7 +128,7 @@ func TestParseTemplateUnpinned(t *testing.T) {
 	}
 }
 
-// ADR-0047: projections are triples (read model, initial, apply) and queries
+// ADR-0048: projections are triples (read model, initial, apply) and queries
 // pairs (read model, function) of a [[domain]].
 func TestProjectionsAndQueries(t *testing.T) {
 	base := "schema_version = 1\n[project]\nroot = \".\"\nentry = \"D\"\n[compiler]\nverification = \"strict\"\n[output]\ntarget = \"typescript\"\ndir = \"generated\"\n" +

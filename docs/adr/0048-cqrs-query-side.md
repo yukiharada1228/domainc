@@ -1,13 +1,13 @@
-# ADR-0047: CQRS の Query 側（Read Model・Projection・クエリ）を `--arch clean` で生成する
+# ADR-0048: CQRS の Query 側（Read Model・Projection・クエリ）を `--arch clean` で生成する
 
 - 状態: Proposed（2026-12-27。既定案で実装した。下の「所有者に求める判断」を参照）
-- 関連: ADR-0046（クリーンアーキテクチャの構成。Command 側）、ADR-0028（Projection）、ADR-0018（Decider）、ADR-0030（emission は not_verified）
+- 関連: ADR-0047（クリーンアーキテクチャの構成。Command 側）、ADR-0028（Projection）、ADR-0018（Decider）、ADR-0030（emission は not_verified）
 
 ## 背景
-ADR-0046 の構成が生成するのは Command 側（コマンド → `decide` → イベントの追記）だけで、参照のユースケースは生成していなかった。Projection（イベント列の fold）は ADR-0028 でモデル化し、定理 `Projection.run_append` を証明済みだが、生成の入力としては登録していなかった。
+ADR-0047 の構成が生成するのは Command 側（コマンド → `decide` → イベントの追記）だけで、参照のユースケースは生成していなかった。Projection（イベント列の fold）は ADR-0028 でモデル化し、定理 `Projection.run_append` を証明済みだが、生成の入力としては登録していなかった。
 
 ## 決定
-Read Model とクエリをエントリに登録すると、`generate --arch clean` が Query 側の層も生成する。登録がなければ、出力は ADR-0046 のまま変わらない。
+Read Model とクエリをエントリに登録すると、`generate --arch clean` が Query 側の層も生成する。登録がなければ、出力は ADR-0047 のまま変わらない。
 
 ### 登録
 | 項目 | 形 | Lean の型 |
@@ -20,7 +20,7 @@ Read Model とクエリをエントリに登録すると、`generate --arch clea
 - **クエリは関数 1 つが 1 つのユースケース**になる。最初の引数が Read Model で、残りの引数（Lean の引数名）が入力になる。`query : ReadModel → Query → QueryResult` のように 1 つの関数にまとめる形にしなかったのは、コマンドと違って、クエリごとに結果の型が違うため。
 - Read Model の型は何でもよい。書き込み側の fold（`initial` と `evolve`）を Read Model として登録することもできる。
 
-### 生成物（ADR-0046 の構成への追加）
+### 生成物（ADR-0047 の構成への追加）
 | 層 | ファイル | 内容 |
 |---|---|---|
 | application | `application/queries/<クエリ>` | InputData、InputPort、OutputData（結果と position）、OutputPort、Interactor |
@@ -47,7 +47,7 @@ Read Model とクエリをエントリに登録すると、`generate --arch clea
   - `billing_matches_state`: どの履歴でも、Read Model の課金・返金の合計は、書き込みモデル（`replay`）のものと一致する。
   - `billing_refunded_le_charged`: 正当な履歴では、Read Model の返金の合計は課金の合計を超えない。
 - これらは「同じ履歴を読めば一致する」ことの証明である。Read Model がどこまで追いついているか（遅れ）は、証明の対象外。
-- 生成する層は配線だけで、**not_verified**（ADR-0030、ADR-0046 と同じ）。
+- 生成する層は配線だけで、**not_verified**（ADR-0030、ADR-0047 と同じ）。
 - e2e `TestCleanArchitecture`: Subscription（両 backend）、Tricky（Read Model が 2 つ。リスト・Option・レコード・Int の結果）、Meter（書き込み側の fold を Read Model にする）について、同じシナリオの ViewModel が TypeScript と Python で、記録した期待値と一致する。シナリオは、クエリ、未知の集約（初期値と position 0）、不正なリクエスト、Read Model の保存が例外になった場合（コマンドは受理のまま `readModelsCurrent: false` になり、次の更新で追いつく）、保存が競合で拒否された場合（やり直して最新になる）を含む。メモリ上のストアが、古い position からの保存を拒否することも両言語で確かめる。Read Model を登録していないドメイン（Approval、Toggle）では、Query 側のファイルが出ないことも確かめる。
 - e2e `TestCleanArchitectureReadModelRefusals`: ステップの型が違う、クエリの最初の引数が Read Model でない、IR の定義に入っていない、という登録を拒否し、何も書き出さない。
 - Go の unit テスト: `domainc.toml` の `projections` / `queries` の検査。

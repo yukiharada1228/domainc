@@ -340,7 +340,7 @@ def nestArgs : List String → String
   | [x] => x
   | x :: rest => s!"[{x}, {nestArgs rest}]"
 
-/-- Names of the façade, for generators that build on it (ADR-0046). -/
+/-- Names of the façade, for generators that build on it (ADR-0047). -/
 structure Info where
   aliases : List (Ty × String) := []
   /-- Definition id ↦ façade function (or constant) name. -/
