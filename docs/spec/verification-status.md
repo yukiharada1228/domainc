@@ -68,3 +68,10 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 - `--target python` の出力は証明の対象外（`backend` / `emission` は not_verified）。testgen の fixture（Lean の参照意味論の期待値）と、全 IR 構文のカバレッジで照合している。
 - `--arch clean` が生成する外側の層（ユースケース・ポート・コントローラ・プレゼンタ・Composition Root）は配線だけで、業務の規則を持たない。証明の対象外（not_verified）で、manifest の `verification` はドメイン層の生成についての値のまま。保証されるのは、従来どおり `model`（と `--backend verified` のときの `ir` / `backend`）だけである。
 - 構成については、同じシナリオを TypeScript（両 backend）と Python のコントローラ経由で実行して ViewModel の一致を確かめ、import が依存の向き（domain ← application ← adapters ← main）を守ることを検査している。形式証明ではない。
+
+## Query 側（Read Model とクエリ。ADR-0048）
+- Subscription の Read Model `billing` について証明済み（Lean kernel、公理監査済み）:
+  - `safety.Domain.Subscription.billing_matches_state`: どの履歴でも、Read Model の課金・返金の合計は、書き込みモデル（`replay`）のものと一致する。
+  - `safety.Domain.Subscription.billing_refunded_le_charged`: 正当な履歴では、Read Model の返金の合計は課金の合計を超えない。
+- 証明されて**いない**こと: Read Model がどこまで追いついているか（遅れ）、イベントの配信の順序・重複・結果整合性。生成する Query 側の層（クエリの Interactor、Projector、ストア）は配線だけで、not_verified。
+- 登録した初期値・ステップ・クエリの型は、生成の前に IR 上で検査する（合わなければ `E_ARCH`）。

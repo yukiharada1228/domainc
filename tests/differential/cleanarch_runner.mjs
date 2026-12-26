@@ -5,6 +5,7 @@
 // usage: cleanarch_runner.mjs <dir of the compiled output> <scenario.json>
 // A step is { "useCase", "request" }; with "stale": true the use case reads
 // the stream as it was before its last event (another writer got in first).
+// "failProjection" / "contendProjection": see below.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
@@ -34,10 +35,44 @@ function canonical(v) {
   return v;
 }
 
+// ADR-0048: with "failProjection": true saving a read model throws during
+// this step; with "contendProjection": true the first save of the step is
+// refused as if another writer had got in first (the projector must retry).
+const main = await import(pathToFileURL(join(dir, "main.js")).href);
+let failProjection = false;
+let contend = false;
+function faulty(inner) {
+  return {
+    load: (id) => inner.load(id),
+    save: async (id, expected, snapshot) => {
+      if (failProjection) throw new Error("read model store is down");
+      if (contend) {
+        contend = false;
+        return false;
+      }
+      return inner.save(id, expected, snapshot);
+    },
+  };
+}
+
 const store = new Store();
-const controller = createController(store);
+const readModels = main.inMemoryReadModels
+  ? Object.fromEntries(Object.entries(main.inMemoryReadModels()).map(([name, s]) => [name, faulty(s)]))
+  : undefined;
+const controller = readModels ? createController(store, readModels) : createController(store);
+if (readModels) {
+  // the in-memory read model store refuses a save from a stale position
+  const { InMemoryReadModelStore } = await import(pathToFileURL(join(dir, "adapters", "gateways", "in_memory_read_model_store.js")).href);
+  const rm = new InMemoryReadModelStore();
+  const first = await rm.save("a", 0, { model: "m1", position: 2 });
+  const stale = await rm.save("a", 0, { model: "old", position: 1 });
+  const next = await rm.save("a", 2, { model: "m2", position: 3 });
+  console.log(JSON.stringify({ check: "readModelStore", first, next, stale, stored: (await rm.load("a")).model }));
+}
 for (const step of JSON.parse(readFileSync(scenarioPath, "utf8"))) {
   store.stale = step.stale === true;
+  failProjection = step.failProjection === true;
+  contend = step.contendProjection === true;
   const vm = await controller.dispatch(step.useCase, step.request);
   console.log(JSON.stringify(canonical(vm)));
 }

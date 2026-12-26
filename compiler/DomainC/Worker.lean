@@ -69,6 +69,12 @@ structure Entry where
   upcasts : List Name := []
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
+  /-- Read models (ADR-0048): (name, initial, apply) with `initial : R` and
+  `apply : R → Event → R`, both among `irDecls`. Used by `--arch clean`. -/
+  projections : List (String × Name × Name) := []
+  /-- Queries (ADR-0048): (read model name, function) with the read model as
+  the function's first parameter; the function is among `irDecls`. -/
+  queries : List (String × Name) := []
   /-- Project-side entries (#83): the project root that `source` is relative
   to. `none` for the entries of compiler/Registry.lean. -/
   projectRoot : Option System.FilePath := none
@@ -275,8 +281,22 @@ def projectEntry (entries : List Entry) (p : Json) (method : String) : IO (Excep
   let abs := match dnames "abstraction" with
     | [a, b, c] => some (a, b, c)
     | _ => none
+  -- ADR-0048: flat arrays, like `abstraction`: triples (name, initial, apply) and pairs (read model, function)
+  let strs (k : String) : List String := ((d.getObjValAs? (Array String) k).toOption.getD #[]).toList
+  let rec triples : List String → Option (List (String × Name × Name))
+    | [] => some []
+    | a :: b :: c :: rest => (triples rest).map ((a, b.toName, c.toName) :: ·)
+    | _ => none
+  let rec pairs : List String → Option (List (String × Name))
+    | [] => some []
+    | a :: b :: rest => (pairs rest).map ((a, b.toName) :: ·)
+    | _ => none
+  let some projections := triples (strs "projections")
+    | return .error "project entry: projections must be triples: read model name, initial, apply"
+  let some queries := pairs (strs "queries")
+    | return .error "project entry: queries must be pairs: read model name, function"
   Verification.projectLibPath.set [System.FilePath.mk lib]
-  return .ok { name, module, safety := dnames "safety", fileStem := (name.splitOn ".").getLast!.decapitalize,
+  return .ok { projections, queries, name, module, safety := dnames "safety", fileStem := (name.splitOn ".").getLast!.decapitalize,
                source := some src, machine := (dstr "machine").map (·.toName),
                invariantCheck := (dstr "invariantCheck").map (·.toName), decider := (dstr "decider").map (·.toName),
                dataDecider := (d.getObjValAs? Bool "dataDecider").toOption.getD false,
@@ -586,7 +606,11 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           | .error m => return { base with status := .proofFailed, diagnostics := diags.push { code := "E_GATE", message := m } }
         if arch == "clean" then
           let laid : Except String (List Backend.CleanArch.File) := do
+            for n in e.projections.flatMap (fun (_, a, b) => [a, b]) ++ e.queries.map (·.2) do
+              unless e.irDecls.contains n do
+                throw s!"--arch clean: {n} is registered as a projection or query but is not among the IR definitions (ir_decls)"
             let m ← Backend.CleanArch.analyze e.name e.fileStem v.defs
+              (e.projections.map fun (n, a, b) => (n, a.toString, b.toString)) (e.queries.map fun (n, f) => (n, f.toString))
             let _ ← Backend.Native.pkgName e.fileStem
             if target == "python" then
               let (src, f) ← Backend.PythonIR.emitModuleWithFacade v

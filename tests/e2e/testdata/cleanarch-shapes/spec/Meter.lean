@@ -35,6 +35,12 @@ def evolve (s : State) (e : Event) : State :=
 
 def replay (h : List Event) : State := h.foldl (fun s e => evolve s e) initial
 
+/-- ADR-0048: the write model's own fold (`initial`, `evolve`) registered as
+a read model, with queries on it. -/
+def levelOf (s : State) : Nat := s.level
+
+def roomUnder (s : State) (cap : Nat) : Nat := cap - s.level
+
 def decider : DataDecider State Command Error Event := ⟨initial, decide, evolve⟩
 
 theorem replay_eq (h : List Event) : replay h = decider.replay h := rfl

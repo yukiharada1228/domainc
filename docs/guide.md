@@ -280,6 +280,48 @@ app/
 - **再生成**: 生成物はすべて `Do not edit` で、仕様を変えたら再生成します。コマンドを削除すると、そのユースケースのファイルも削除されます。生成物以外のファイル（自分で書いたアダプタなど）には触れません。
 - **検証の範囲**: 外側の層は配線だけで、業務の規則を持ちません。façade と同じく `not_verified` です。証明が保証する範囲（モデル。`--backend verified` なら IR とバックエンドも）は変わりません。domainc の CI では、同じシナリオを TypeScript と Python のコントローラ経由で実行し、ViewModel が一致することを確かめています。
 
+### Query 側も生成する（CQRS。ADR-0048）
+Read Model（イベントの fold）とクエリを登録すると、`--arch clean` が Query 側の層も生成します。登録しなければ、Command 側だけが出ます。
+
+```lean
+structure Billing where
+  charged : Nat
+  refunded : Nat
+  charges : Nat
+
+def billingInitial : Billing := { charged := 0, refunded := 0, charges := 0 }      -- 初期値
+def billingStep (b : Billing) (e : Event) : Billing := …                            -- ReadModel → Event → ReadModel
+def billingNet (b : Billing) : Int := (b.charged : Int) - (b.refunded : Int)        -- クエリ（入力なし）
+def billingCovers (b : Billing) (amount : Nat) : Bool := …                          -- クエリ（入力は amount）
+```
+
+```toml
+ir_decls = [… , "S.billingInitial", "S.billingStep", "S.billingNet", "S.billingCovers"]
+projections = ["billing", "S.billingInitial", "S.billingStep"]          # 3 つ組: 名前、初期値、ステップ
+queries = ["billing", "S.billingNet", "billing", "S.billingCovers"]     # 2 つ組: Read Model の名前、関数
+```
+
+`compiler/Registry.lean` では `projections := [("billing", ``billingInitial, ``billingStep)]`、`queries := [("billing", ``billingNet), …]` と書きます。
+
+- **クエリは関数 1 つが 1 つのユースケース**です。最初の引数が Read Model で、残りの引数が入力になります。
+- **追加される生成物**: `application/queries/<クエリ>`、`application/read_models`（型・ストアの組・`Projector`）、`application/ports/read_model_store`、`adapters/gateways/in_memory_read_model_store`。コントローラにはクエリのメソッドが加わります。
+- **使い方**:
+
+  ```ts
+  const vm = await controller.billingCovers({ aggregateId: "sub-1", amount: 1000 });
+  // { status: "ok", aggregateId: "sub-1", position: 6, result: true }
+  // コマンドの accepted には readModelsCurrent（Read Model が最新か）が加わります
+  ```
+
+  `position` は、Read Model がその集約のイベントを何件まで適用したかです。
+- **Read Model は集約ごと**です。複数の集約をまたぐ一覧や検索は対象外です。
+- **更新は同期**です。コマンドがイベントを追記すると、同じ流れで Read Model を更新します。クエリは Read Model のストアだけを読みます。
+- **更新に失敗したとき**: イベントの追記が成功していれば、コマンドの結果は `accepted` のままです。ViewModel の `readModelsCurrent` が `false` になります（イベントの追記と Read Model の更新は 1 つのトランザクションではありません）。
+- **並行した更新**: `ReadModelStore.save(aggregateId, expectedPosition, snapshot)` は、Read Model が `expectedPosition` のままのときだけ保存し、違えば `false` を返します。古い Projection が新しいものを上書きしません。自分でアダプタを書くときも、この条件つきの更新を実装してください（SQL なら `UPDATE … WHERE position = ?`）。
+- **追いつき**: Read Model の更新に失敗しても、次の更新のときにイベントストアから不足分を読んで追いつきます。`Projector` の `catchUp(aggregateId)` / `catch_up(aggregate_id)` で、明示的に追いつかせること（再構築）もできます。
+- **自分で書くもの**: データベースに置くなら、`ReadModelStore` のポートを実装して `createController(store, readModels)` / `create_controller(store, read_models)` に渡します。イベントを非同期に配信する場合は、配信の層から `Projector.project` を呼びます（配信そのものは生成しません）。
+- **証明できること**: Read Model と書き込みモデルの関係を定理として書き、`safety` に登録できます。Subscription では、「どの履歴でも、Read Model の課金・返金の合計は書き込みモデルと一致する」（`billing_matches_state`）を証明しています。これは同じ履歴を読んだときの一致で、Read Model の遅れ（どこまで追いついているか）は証明の対象外です。
+
 ### 生成の所要時間を調べる
 
 `domainc generate --backend verified --timings` で、段階ごと・定義ごとの所要時間（ミリ秒）を標準エラーに表で出します。`--timings-json FILE` で同じ内容を JSON でも書き出します。verified の生成では、多くの場合 `translation validation: tv <定義名>` が大半を占めます（#184）。
@@ -336,7 +378,7 @@ app/
 | 症状 | 対処 |
 |---|---|
 | `E_PROJECT_LEAN_NOT_TRUSTED` | `domainc.toml` に `[trust] run_project_lean = true` を書く（信頼できるリポジトリでだけ） |
-| `E_ARCH`（generate --arch clean） | `decide : State → Command → Except Error (List Event)` と `replay : List Event → State` を IR の定義に入れる。対応する target は typescript と python |
+| `E_ARCH`（generate --arch clean） | `decide : State → Command → Except Error (List Event)` と `replay : List Event → State` を IR の定義に入れる。対応する target は typescript と python。Read Model を登録した場合は、初期値が定数、ステップが `ReadModel → Event → ReadModel`、クエリの最初の引数が Read Model で、どれも IR の定義に入っていること |
 | `E_NO_MACHINE`（explore / graph） | データ付き Decider では `graph --abstract`（`abstraction` を登録）と `testgen` を使う |
 | `W_IR_NOT_VALIDATED` | 翻訳検証が失敗し、`ir` は `not_verified` のまま。メッセージの先頭に失敗した定義名（`failed for …`）、続いて未解決のゴールが出る。同じ内容が manifest の `diagnostics` にも残る（#175）。安全側の失敗なので、誤って verified と表示されることはない |
 | `W_TESTGEN_COVERAGE`（testgen） | 列挙したコマンドでは、受理される `decide` のケースが見つからなかった。探索は有界（深さ 6、各段でコマンドの種類ごとに 2 状態、最大 256 状態）で、見つからないことは「受理されない」ことの証明ではない。必要なら自分のテストで受理の経路を書く |

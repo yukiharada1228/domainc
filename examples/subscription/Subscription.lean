@@ -181,6 +181,64 @@ def revenueProjection : DataDecider.Projection Event Int := ⟨0, revenueStep⟩
 
 theorem netRevenue_eq (h : List Event) : netRevenue h = revenueProjection.run h := rfl
 
+/-! ## Read model: billing summary, with its queries (ADR-0048)
+
+A read model is a fold of the events, kept beside the write model (`Sub`).
+`--arch clean` generates the query side from `billingInitial`, `billingStep`
+and the queries; `billing_matches_state` proves that it agrees with the write
+model on every history. -/
+
+structure Billing where
+  charged : Nat
+  refunded : Nat
+  /-- Number of charges. -/
+  charges : Nat
+  deriving DecidableEq, Repr
+
+def billingInitial : Billing := { charged := 0, refunded := 0, charges := 0 }
+
+def billingStep (b : Billing) (e : Event) : Billing :=
+  match e with
+  | .charged a _ => { b with charged := b.charged + a, charges := b.charges + 1 }
+  | .refunded a => { b with refunded := b.refunded + a }
+  | _ => b
+
+def billingProjection : DataDecider.Projection Event Billing := ⟨billingInitial, billingStep⟩
+
+/-- Query: charges minus refunds. -/
+def billingNet (b : Billing) : Int := (b.charged : Int) - (b.refunded : Int)
+
+/-- Query: whether a further refund of `amount` stays within what was charged. -/
+def billingCovers (b : Billing) (amount : Nat) : Bool :=
+  if b.refunded + amount ≤ b.charged then true else false
+
+theorem billing_fold (h : List Event) (b : Billing) (s : Sub)
+    (hc : b.charged = s.charged) (hr : b.refunded = s.refunded) :
+    (h.foldl billingStep b).charged = (h.foldl evolve s).charged ∧
+    (h.foldl billingStep b).refunded = (h.foldl evolve s).refunded := by
+  induction h generalizing b s with
+  | nil => exact ⟨hc, hr⟩
+  | cons e h ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    · cases e <;> simp [billingStep, evolve, hc]
+    · cases e <;> simp [billingStep, evolve, hr]
+
+/-- The read model agrees with the write model on every history: the same
+events give the same totals. -/
+theorem billing_matches_state (h : List Event) :
+    (billingProjection.run h).charged = (replay h).charged ∧
+    (billingProjection.run h).refunded = (replay h).refunded :=
+  billing_fold h billingInitial initial rfl rfl
+
+/-- The read model never shows more refunds than charges (from the write
+model's invariant). -/
+theorem billing_refunded_le_charged {h : List Event} (hv : decider.Valid h) :
+    (billingProjection.run h).refunded ≤ (billingProjection.run h).charged := by
+  have ⟨hc, hr⟩ := billing_matches_state h
+  have := refunded_le_charged hv
+  omega
+
 /-! ## Abstraction for the abstract state graph (#85) -/
 
 /-- The status is already a finite abstraction of the subscription. -/

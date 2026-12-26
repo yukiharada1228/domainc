@@ -127,3 +127,32 @@ func TestParseTemplateUnpinned(t *testing.T) {
 		t.Fatalf("%+v %v", c, err)
 	}
 }
+
+// ADR-0048: projections are triples (read model, initial, apply) and queries
+// pairs (read model, function) of a [[domain]].
+func TestProjectionsAndQueries(t *testing.T) {
+	base := "schema_version = 1\n[project]\nroot = \".\"\nentry = \"D\"\n[compiler]\nverification = \"strict\"\n[output]\ntarget = \"typescript\"\ndir = \"generated\"\n" +
+		"[trust]\nrun_project_lean = true\n[[domain]]\nname = \"D\"\nmodule = \"D\"\nsource = \"spec/D.lean\"\nsafety = [\"D.t\"]\n"
+	load := func(extra string) (Config, error) { return Parse([]byte(base + extra)) }
+	c, err := load("projections = [\"billing\", \"D.init\", \"D.step\", \"total\", \"D.zero\", \"D.add\"]\nqueries = [\"billing\", \"D.net\", \"total\", \"D.plus\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Domains[0]
+	if len(d.Projections) != 6 || len(d.Queries) != 4 || d.Projections[4] != "D.zero" || d.Queries[3] != "D.plus" {
+		t.Errorf("parsed: %+v", d)
+	}
+	for _, bad := range []string{
+		"projections = [\"billing\", \"D.init\"]\n",                                             // not a triple
+		"projections = [\"Billing\", \"D.init\", \"D.step\"]\n",                                 // name must start lower-case
+		"projections = [\"a\", \"D.i\", \"D.s\", \"a\", \"D.i\", \"D.s\"]\n",                    // duplicate read model
+		"projections = [\"billing\", \"D.init\", \"not a name\"]\n",                             // not a Lean name
+		"projections = [\"billing\", \"D.init\", \"D.step\"]\nqueries = [\"billing\"]\n",        // not a pair
+		"projections = [\"billing\", \"D.init\", \"D.step\"]\nqueries = [\"other\", \"D.q\"]\n", // unknown read model
+		"queries = [\"billing\", \"D.q\"]\n",                                                    // no projections
+	} {
+		if _, err := load(bad); !errors.Is(err, ErrConfig) {
+			t.Errorf("accepted %q: %v", bad, err)
+		}
+	}
+}

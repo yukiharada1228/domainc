@@ -49,3 +49,4 @@
 | [0045](0045-faster-translation-validation.md) | キャッシュなしの翻訳検証を速くする | Accepted |
 | [0046](0046-python-backend.md) | Python バックエンド（純粋関数と façade） | Proposed |
 | [0047](0047-clean-architecture-layout.md) | 生成した純粋関数をクリーンアーキテクチャの構成に落とし込む | Proposed |
+| [0048](0048-cqrs-query-side.md) | CQRS の Query 側（Read Model・Projection・クエリ）の生成 | Proposed |
