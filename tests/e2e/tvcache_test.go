@@ -35,6 +35,50 @@ func TestMain(m *testing.M) {
 
 var tvKeyRe = regexp.MustCompile(`translation validation: (reused from cache|validated \(cache miss|not reached \(cache).*?key ([0-9a-f]{64})`)
 
+// checkTVTimings (#227): what the run reported about the cache must match
+// what the worker actually did, read from --timings-json. A hit has the
+// re-check (statements, kernel check of the cached proofs, audit) and no
+// tactic-proved translation validation of any definition; a miss has the
+// per-definition validation and no re-check.
+func checkTVTimings(t *testing.T, what, outcome, file string) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("%s: timings: %v", what, err)
+	}
+	var tj struct {
+		Timings []struct {
+			Name string `json:"name"`
+		} `json:"timings"`
+	}
+	if err := json.Unmarshal(b, &tj); err != nil {
+		t.Fatalf("%s: timings: %v", what, err)
+	}
+	has := func(prefix string) bool {
+		for _, e := range tj.Timings {
+			if strings.HasPrefix(e.Name, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	recheck := has("translation validation: cached proofs re-checked") &&
+		has("translation validation: re-check: kernel check of the cached proofs") &&
+		has("translation validation: re-check: statements") &&
+		has("translation validation: re-check: audit")
+	searched := has("translation validation: tv ") || has("translation validation: e2e ")
+	switch outcome {
+	case "reused from cache":
+		if !recheck || searched {
+			t.Errorf("%s: reported a cache hit, but the worker re-checked=%v and searched proofs=%v\n%s", what, recheck, searched, b)
+		}
+	case "validated (cache miss":
+		if recheck || !searched {
+			t.Errorf("%s: reported a cache miss, but the worker re-checked=%v and searched proofs=%v\n%s", what, recheck, searched, b)
+		}
+	}
+}
+
 // TestTVCache (#211, ADR-0043): a cached translation validation is reused
 // only for exactly the same inputs; every change of an input, a damaged or
 // forged entry, and a spec that fails its gate lead to validation again or
@@ -55,7 +99,8 @@ func TestTVCache(t *testing.T) {
 		out := "gen" + strings.Repeat("x", n)
 		var o, e bytes.Buffer
 		a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
-		args := append([]string{"generate", "--entry", "Tally", "--backend", "verified", "--out", out}, extra...)
+		args := append([]string{"generate", "--entry", "Tally", "--backend", "verified", "--out", out,
+			"--timings-json", out + ".timings.json"}, extra...)
 		code := a.Run(context.Background(), args)
 		return code, o.String() + e.String(), out
 	}
@@ -72,6 +117,9 @@ func TestTVCache(t *testing.T) {
 		got, key := outcome(log)
 		if (wantCode == 0) != (code == 0) || got != wantOutcome {
 			t.Fatalf("%s: exit %d, cache outcome %q (want ok=%v, %q)\n%s", what, code, got, wantCode == 0, wantOutcome, log)
+		}
+		if code == 0 {
+			checkTVTimings(t, what, got, out+".timings.json")
 		}
 		return key, out, log
 	}

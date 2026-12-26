@@ -163,3 +163,14 @@ sha256 は破損を見つけるためのもので、秘密の鍵を使った署�
     - 監査 0.3 秒
   
   5 回の中央値は epic の報告に書く
+
+## 追記: 時間のぶれ、METRICS の内訳、表示と処理の照合（#227）
+clean check の METRICS で、reservation のキャッシュありの時間が 7.0 秒・21.8 秒・14.8 秒とぶれた（#218・#220・#221）。調べた結果（epic #226）は次のとおり。
+- どの回も、実際にキャッシュに当たっていた（翻訳検証の証明探索の時間が 0 で、re-check の行がある）。コードには、表示と処理が食い違う経路はなかった
+- キャッシュありの時間の大半は、主張の elaborate とカーネル検査（並行して走る）で、どちらもマシンの負荷に比例して伸びる。負荷平均 約 7 で中央値 10.3 秒（キャッシュなし 22.2 秒、−54%）、負荷平均 約 40 で 19.3 秒（40.9 秒）、負荷平均 50〜67 で 22.3 秒（53.4 秒）
+- check.sh と user-smoke は直列で、ほかの処理と並行して走ってはいない。負荷は check の外から来ていた。キャッシュなしとキャッシュありを 1 回ずつ別々の時刻に測るので、その間の負荷の変化で差が崩れた
+
+決めたこと:
+- **METRICS の形式:** user-smoke の METRICS の verified 生成を、`cold <秒>s [worker …, translation validation …; load <負荷>] / warm <秒>s (cache hit, identical output) [re-check <秒>s: statements <秒>s, kernel <秒>s, audit <秒>s; project build <秒>s; load <負荷>]` とする。`load` は、その生成を始める直前の 1 分間の負荷平均（macOS は `sysctl vm.loadavg`、Linux は `/proc/loadavg`）
+- **表示と処理の照合:** `reused from cache` と表示した run の `--timings-json` に、re-check（主張・カーネル検査・監査）の行がない場合、または証明探索（`translation validation: tv …` / `e2e …`）の行がある場合は、失敗とする。`validated (cache miss` の場合は、その逆で失敗とする。e2e の TestTVCache は、すべての成功した生成でこれを確かめる。user-smoke も、キャッシュなし・ありの両方で確かめる
+
