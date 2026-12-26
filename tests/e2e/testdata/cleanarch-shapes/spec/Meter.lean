@@ -1,5 +1,5 @@
 import DomainC.Model.DataDecider
-/-! ADR-0046: the command is a record without a `kind` field: a single use
+/-! ADR-0047: the command is a record without a `kind` field: a single use
 case `execute` takes the whole command. -/
 namespace Meter
 open DomainC

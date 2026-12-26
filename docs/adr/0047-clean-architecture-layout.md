@@ -1,7 +1,7 @@
-# ADR-0046: 生成した純粋関数をクリーンアーキテクチャの構成に落とし込む（`--arch clean`）
+# ADR-0047: 生成した純粋関数をクリーンアーキテクチャの構成に落とし込む（`--arch clean`）
 
 - 状態: Proposed（2026-12-27。既定案で実装した。下の「所有者に求める判断」を参照）
-- 関連: ADR-0018（Decider）、ADR-0028（データ付き Decider）、ADR-0032 / ADR-0045（façade）、ADR-0030（emission は not_verified）、ADR-0003（Go は薄い shell）
+- 関連: ADR-0018（Decider）、ADR-0028（データ付き Decider）、ADR-0032 / ADR-0046（façade）、ADR-0030（emission は not_verified）、ADR-0003（Go は薄い shell）
 - 参考: nrslib/clarc-laravel-plugin（ユースケースごとに Controller・InputData・InputPort・Interactor・OutputPort・OutputData・Presenter・ViewModel をスキャフォールドする）
 
 ## 背景

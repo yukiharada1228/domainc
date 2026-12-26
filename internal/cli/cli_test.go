@@ -159,7 +159,7 @@ func TestManifestRecordsWarnings(t *testing.T) {
 	}
 }
 
-// ADR-0046: `--arch clean` is passed to the worker, its nested artifacts are
+// ADR-0047: `--arch clean` is passed to the worker, its nested artifacts are
 // published and recorded; without the flag nested artifacts stay refused.
 func TestGenerateLayout(t *testing.T) {
 	d := chdir(t)

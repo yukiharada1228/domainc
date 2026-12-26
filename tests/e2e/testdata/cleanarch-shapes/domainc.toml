@@ -1,4 +1,4 @@
-# ADR-0046: the command shapes `--arch clean` splits into use cases, beyond
+# ADR-0047: the command shapes `--arch clean` splits into use cases, beyond
 # the examples: an enum (Toggle), a record without `kind` (Meter: one
 # `execute` use case), and a variant whose names collide with names the
 # layout uses itself (Tricky).

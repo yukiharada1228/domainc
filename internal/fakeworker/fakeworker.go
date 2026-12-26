@@ -99,7 +99,7 @@ func MaybeRun() {
 		_ = os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
 		_ = os.WriteFile(filepath.Join(dir, "sub", "x.ts"), []byte("x"), 0o644)
 		out(okResp(req.ID, map[string]any{"artifacts": []any{map[string]any{"path": "sub/x.ts"}}}))
-	case "layout": // ADR-0046: nested artifacts; the use cases come from FAKE_WORKER_USECASES
+	case "layout": // ADR-0047: nested artifacts; the use cases come from FAKE_WORKER_USECASES
 		dir, _ := req.Params["outDir"].(string)
 		arts := []any{}
 		names := []string{"domain/order.ts", "main.ts"}

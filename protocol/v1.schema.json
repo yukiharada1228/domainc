@@ -17,7 +17,7 @@
           "properties": {
             "entry": { "type": "string", "description": "Registered entry point, e.g. Domain.Order" },
             "target": { "enum": ["typescript", "go", "rust", "python"] },
-            "arch": { "enum": ["clean"], "description": "ADR-0046 (generate): lay the output out as domain / application / adapters; artifacts then have subdirectories. Targets typescript and python." },
+            "arch": { "enum": ["clean"], "description": "ADR-0047 (generate): lay the output out as domain / application / adapters; artifacts then have subdirectories. Targets typescript and python." },
             "strict": { "type": "boolean", "description": "Only true is implemented in P1" },
             "outDir": { "type": "string", "description": "Absolute staging directory created by the CLI (generate only)" },
             "graphErrors": { "type": "boolean" },
@@ -66,7 +66,7 @@
       "additionalProperties": false,
       "required": ["path"],
       "properties": {
-        "path": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$", "description": "Flat file name (not hidden). Slash-separated subdirectories only when the request has params.arch (ADR-0046); the CLI rejects them otherwise" },
+        "path": { "type": "string", "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$", "description": "Flat file name (not hidden). Slash-separated subdirectories only when the request has params.arch (ADR-0047); the CLI rejects them otherwise" },
         "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Computed by the CLI; a worker response containing sha256 is a protocol error" }
       }
     },

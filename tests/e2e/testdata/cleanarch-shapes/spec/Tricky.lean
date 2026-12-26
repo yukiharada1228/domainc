@@ -1,5 +1,5 @@
 import DomainC.Model.DataDecider
-/-! ADR-0046: variant commands whose names collide with names of the layout.
+/-! ADR-0047: variant commands whose names collide with names of the layout.
 
 * a field `aggregateId`: the aggregate id of requests must take another name;
 * a constructor `dispatch`: the controller has a method of that name;

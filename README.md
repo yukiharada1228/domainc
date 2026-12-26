@@ -1,6 +1,6 @@
 # domainc
 
-Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の TypeScript**（Go・Rust・Python にも出力できます）・状態遷移図（Mermaid）を生成し、明示した不変条件・安全性を Lean で証明するコンパイラです。特定のアプリケーションフレームワークに依存せず、生成コードは外部ランタイム依存を持ちません。`--arch clean` で、生成した純粋関数をドメイン層とするクリーンアーキテクチャの構成（ユースケース・ポート・コントローラ・プレゼンタ）も TypeScript と Python で生成します（ADR-0046）。
+Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の TypeScript**（Go・Rust・Python にも出力できます）・状態遷移図（Mermaid）を生成し、明示した不変条件・安全性を Lean で証明するコンパイラです。特定のアプリケーションフレームワークに依存せず、生成コードは外部ランタイム依存を持ちません。`--arch clean` で、生成した純粋関数をドメイン層とするクリーンアーキテクチャの構成（ユースケース・ポート・コントローラ・プレゼンタ）も TypeScript と Python で生成します（ADR-0047）。
 
 > 状態: **P0/P1（有限状態の垂直スライス）**。計画書: [docs/implementation-plan.md](docs/implementation-plan.md)。設計判断: [docs/adr](docs/adr/README.md)。
 
@@ -75,7 +75,7 @@ const r = decide(s, { kind: "deposit", amount: 10n } as Command); // Result<Read
 レコードと enum は `export type`（Lean 名の最後の成分）、関数は Lean の引数名を使った位置引数になります。`Domain_Bank_decide(arg)` と `decode_…` / `encode_…` は JSON 境界用のワイヤ形式です。façade は印字だけで意味を持たないため、`emission` と同じく `not_verified` です。
 
 ## クリーンアーキテクチャの構成で生成する
-データ付き Decider（`decide` と `replay`）からは、アプリの骨組みごと生成できます（TypeScript と Python。ADR-0046）。
+データ付き Decider（`decide` と `replay`）からは、アプリの骨組みごと生成できます（TypeScript と Python。ADR-0047）。
 
 ```sh
 domainc generate --entry Domain.Subscription --arch clean --out app

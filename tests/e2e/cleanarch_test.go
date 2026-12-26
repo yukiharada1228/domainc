@@ -1,6 +1,6 @@
 //go:build e2e
 
-// Python backend (ADR-0045) and the clean-architecture layout (ADR-0046).
+// Python backend (ADR-0046) and the clean-architecture layout (ADR-0047).
 package e2e
 
 import (
@@ -33,7 +33,7 @@ func python3(t *testing.T, dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// ADR-0045: the Python backend for pure IR logic, against the Lean fixtures
+// ADR-0046: the Python backend for pure IR logic, against the Lean fixtures
 // (generated functions and façade) and the coverage of every IR construct.
 func TestPythonIRBackend(t *testing.T) {
 	root := repoRoot(t)
@@ -213,7 +213,7 @@ func runScenario(t *testing.T, name string, cmd *exec.Cmd) string {
 	return string(out)
 }
 
-// ADR-0046: `generate --arch clean` for a decider with a `kind` record
+// ADR-0047: `generate --arch clean` for a decider with a `kind` record
 // command (Subscription, registered), one with variant commands (Approval, a
 // project-side domain), and the other command shapes (an enum, a record
 // without `kind`, names that collide with the layout's own). The TypeScript
@@ -319,7 +319,7 @@ func TestCleanArchitecture(t *testing.T) {
 	}
 }
 
-// ADR-0046: what `--arch clean` refuses, with nothing written.
+// ADR-0047: what `--arch clean` refuses, with nothing written.
 func TestCleanArchitectureRefusals(t *testing.T) {
 	root := repoRoot(t)
 	t.Chdir(t.TempDir())

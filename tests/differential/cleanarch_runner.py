@@ -1,4 +1,4 @@
-"""Runs a scenario against a clean-architecture output (ADR-0046): every step
+"""Runs a scenario against a clean-architecture output (ADR-0047): every step
 goes through the controller, as a transport would call it. Prints the view
 models as canonical JSON (sorted keys), one per line.
 

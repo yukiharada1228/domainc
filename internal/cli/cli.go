@@ -67,7 +67,7 @@ commands:
                                 generate code after the verification gate
                                 (--arch clean: the pure logic as the domain layer with use
                                 cases, ports, controller and presenter around it; targets
-                                typescript and python, ADR-0046)
+                                typescript and python, ADR-0047)
                                 (--backend verified reuses a cached identical translation
                                 validation; --no-cache validates again, ADR-0043)
   cache clean                   remove the translation-validation cache
@@ -267,7 +267,7 @@ func (a *App) publishCmd(ctx context.Context, args []string, method string) int 
 	out := fs.String("out", defOut, "output directory (relative to the current directory)")
 	graphErrors := fs.Bool("graph-errors", false, "include failing transitions in the Mermaid graph")
 	backend := fs.String("backend", "default", "TypeScript backend: default | verified (pure IR logic; manifest backend=verified)")
-	arch := fs.String("arch", "", "layout of the output: clean (domain / application / adapters around a decider; targets typescript and python, ADR-0046)")
+	arch := fs.String("arch", "", "layout of the output: clean (domain / application / adapters around a decider; targets typescript and python, ADR-0047)")
 	timings := fs.Bool("timings", false, "print the duration of each phase (and each definition's translation validation) to stderr")
 	timingsJSON := fs.String("timings-json", "", "also write the durations as JSON to this file")
 	noCache := fs.Bool("no-cache", false, "validate the lowering again even when an identical earlier validation is cached (ADR-0043)")
