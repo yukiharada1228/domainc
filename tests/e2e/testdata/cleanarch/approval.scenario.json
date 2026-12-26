@@ -1,0 +1,22 @@
+[
+  { "useCase": "submit", "request": { "aggregateId": "board-1", "id": 1, "applicant": 10, "amount": 250000 } },
+  { "useCase": "submit", "request": { "aggregateId": "board-1", "id": 1, "applicant": 11, "amount": 5 } },
+  { "useCase": "submit", "request": { "aggregateId": "board-1", "id": 2, "applicant": 11, "amount": "0" } },
+  { "useCase": "approve", "request": { "aggregateId": "board-1", "id": 1, "approver": 10 } },
+  { "useCase": "approve", "request": { "aggregateId": "board-1", "id": 1, "approver": 20 } },
+  { "useCase": "finalize", "request": { "aggregateId": "board-1", "id": 1 } },
+  { "useCase": "approve", "stale": true, "request": { "aggregateId": "board-1", "id": 1, "approver": 21 } },
+  { "useCase": "approve", "request": { "aggregateId": "board-1", "id": 1, "approver": 21 } },
+  { "useCase": "approve", "request": { "aggregateId": "board-1", "id": 1, "approver": 21 } },
+  { "useCase": "finalize", "request": { "aggregateId": "board-1", "id": 1 } },
+  { "useCase": "withdraw", "request": { "aggregateId": "board-1", "id": 1 } },
+  { "useCase": "submit", "request": { "aggregateId": "board-1", "id": 2, "applicant": 11, "amount": 300 } },
+  { "useCase": "sendBack", "request": { "aggregateId": "board-1", "id": 2 } },
+  { "useCase": "resubmit", "request": { "aggregateId": "board-1", "id": 2, "amount": 400 } },
+  { "useCase": "withdraw", "request": { "aggregateId": "board-1", "id": 2 } },
+  { "useCase": "finalize", "request": { "aggregateId": "board-2", "id": 1 } },
+  { "useCase": "submit", "request": { "aggregateId": "board-2", "id": 1, "applicant": 10 } },
+  { "useCase": "submit", "request": { "aggregateId": "board-2", "id": "x", "applicant": 10, "amount": 1 } },
+  { "useCase": "sendBack", "request": { "aggregateId": "board-2", "id": 1, "approver": 3 } },
+  { "useCase": "Submit", "request": { "aggregateId": "board-2", "id": 1, "applicant": 10, "amount": 1 } }
+]

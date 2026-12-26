@@ -99,6 +99,20 @@ func MaybeRun() {
 		_ = os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
 		_ = os.WriteFile(filepath.Join(dir, "sub", "x.ts"), []byte("x"), 0o644)
 		out(okResp(req.ID, map[string]any{"artifacts": []any{map[string]any{"path": "sub/x.ts"}}}))
+	case "layout": // ADR-0047: nested artifacts; the use cases come from FAKE_WORKER_USECASES
+		dir, _ := req.Params["outDir"].(string)
+		arts := []any{}
+		names := []string{"domain/order.ts", "main.ts"}
+		for _, u := range strings.Fields(os.Getenv("FAKE_WORKER_USECASES")) {
+			names = append(names, "application/usecases/"+u+".ts")
+		}
+		for _, n := range names {
+			p := filepath.Join(dir, filepath.FromSlash(n))
+			_ = os.MkdirAll(filepath.Dir(p), 0o755)
+			_ = os.WriteFile(p, []byte("// "+n+" arch="+fmt.Sprint(req.Params["arch"])+"\n"), 0o644)
+			arts = append(arts, map[string]any{"path": n})
+		}
+		out(okResp(req.ID, map[string]any{"artifacts": arts}))
 	case "verified_but_rejected": // inconsistent: verified with a rejected obligation
 		r := okResp(req.ID, nil)
 		r["obligations"] = []any{map[string]any{"id": "o", "status": "rejected", "decl": "d", "statement": "s", "axioms": []any{"sorryAx"}}}

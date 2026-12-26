@@ -4,6 +4,7 @@ import DomainC.Verification.Gate
 import DomainC.Verified.Print
 import DomainC.Backend.GoIR
 import DomainC.Backend.RustIR
+import DomainC.Backend.PythonIR
 /-! Coverage self-test for the IR → TypeScript backend (all IR constructs).
 Usage: irts-selftest <outDir>
 Writes `cover.ts` and `cases.json` (fn, arg, expected result from the Lean IR
@@ -153,6 +154,12 @@ def main (argv : List String) : IO UInt32 := do
     | .ok t => pure t
     | .error e => IO.eprintln s!"FAIL rust emit: {e}"; return 1
   IO.FS.writeFile (System.FilePath.mk out / "cover.rs") rsrc
+  -- Python backend (ADR-0046)
+  let psrc ← match certT "cover" checked >>= DomainC.Backend.PythonIR.emitModule with
+    | .ok t => pure t
+    | .error e => IO.eprintln s!"FAIL python emit: {e}"; return 1
+  IO.FS.createDirAll (System.FilePath.mk out / "pycover")
+  IO.FS.writeFile (System.FilePath.mk out / "pycover" / "cover.py") psrc
   let mut cases := #[]
   for (fn, a) in args do
     let some d := checked.find? (·.id == fn) | IO.eprintln s!"FAIL no def {fn}"; return 1

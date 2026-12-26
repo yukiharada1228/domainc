@@ -128,6 +128,8 @@ domainc generate --entry Domain.Subscription --out gen  # TS（default backend�
 domainc generate --entry Domain.Subscription --backend verified --out vgen
 domainc generate --entry Domain.Subscription --target go   --out ggen
 domainc generate --entry Domain.Subscription --target rust --out rgen
+domainc generate --entry Domain.Subscription --target python --out pgen
+domainc generate --entry Domain.Subscription --arch clean --out app          # 層の構成つき（下の 6 章）
 domainc testgen  --entry Domain.Subscription            # Lean の参照意味論から fixture を作る
 domainc graph    --entry Domain.Subscription --abstract # 観測した遷移の図（到達可能性は主張しない）
 ```
@@ -135,8 +137,9 @@ domainc graph    --entry Domain.Subscription --abstract # 観測した遷移の�
 Go と Rust の出力について:
 - Go（`--target go`）は、`package <ドメイン名の小文字>` の 1 ファイルです。自分のモジュールの中のディレクトリに置けば、そのまま import できます。
 - Rust（`--target rust`）は、1 つのモジュールのファイルです。`#[path = "gen/approval.rs"] mod approval;` として取り込むか、`rustc --crate-type lib` でライブラリにします。
-- どちらも外部依存はありません（標準ライブラリだけ）。
-- Go / Rust の出力は証明の対象外です（`backend` / `emission` は `not_verified`）。`domainc testgen` の fixture（Lean の参照意味論での期待値）と照合して確かめます。Go の `Entries`、Rust の `call_entry` は、fixture と同じ JSON 形式で関数を呼べます。データ付き Decider の `decide` のケースには、初期状態と標本の状態から受理されたコマンドで到達した状態も使います。各段で、状態を作ったコマンドの種類ごとに数を抑えて探索するので、準備に何手もかかるコマンド（予約 → 確定 → 出荷など）も受理のケースが得られます（#174）。domainc の CI では、TS / Go / Rust のすべての出力を fixture と照合しています。
+- Python（`--target python`）は、1 つのモジュールのファイルです（Python 3.9 以降。ADR-0046）。有限状態機械のエントリには未対応です。
+- どれも外部依存はありません（標準ライブラリだけ）。
+- Go / Rust / Python の出力は証明の対象外です（`backend` / `emission` は `not_verified`）。`domainc testgen` の fixture（Lean の参照意味論での期待値）と照合して確かめます。Go の `Entries`、Rust の `call_entry` は、fixture と同じ JSON 形式で関数を呼べます。データ付き Decider の `decide` のケースには、初期状態と標本の状態から受理されたコマンドで到達した状態も使います。各段で、状態を作ったコマンドの種類ごとに数を抑えて探索するので、準備に何手もかかるコマンド（予約 → 確定 → 出荷など）も受理のケースが得られます（#174）。Python の `ENTRIES` も同じです。domainc の CI では、TS / Go / Rust / Python のすべての出力を fixture と照合しています。
 
 `domainc-manifest.json` の `verification` が、何が証明済みかを示します。
 
@@ -199,6 +202,84 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 - Nat / Int は、生成コードに同梱した `BigInt` です（外部依存なし）。`BigInt::from(5)`、`{}` での表示、`<` / `==` などの比較が使えます（#164）。リストの引数はスライス（`&[Event]`）で受け取ります。
 - JSON との変換は `approval::encode_event(&e).dump()` と `approval::decode_event(&Json::parse(text)?)` です（#163）。
 
+### Python から使う（ADR-0046）
+`--target python` の出力にも façade があります。名前は Python の慣習に合わせます（関数・引数・フィールドは snake_case、enum のメンバーは大文字）。
+
+```python
+from pgen import subscription as sub   # 生成した subscription.py を置いたパッケージ
+
+s = sub.replay(history)                                   # sub.Sub（frozen な dataclass）
+r = sub.decide(s, sub.Command(kind=sub.CommandKind.CANCEL, plan=sub.Plan.BASIC, day=24))
+if isinstance(r, sub.Ok):
+    ...  # r.value は sub.EventCancelled、sub.EventRefunded(amount=...) などのタプル
+else:
+    ...  # r.error は sub.Error.NOT_ACTIVE など
+```
+
+- レコードと variant のコンストラクタは `@dataclass(frozen=True)`（variant は `EventCharged` のように `<型名><コンストラクタ名>`）、Lean の enum は `Enum` です。
+- Nat / Int は `int` です。Result は `Ok(value)` / `Err(error)`、Option は `Some(value)` / `None` です。
+- façade は、型ヒントが約束すること（型、Nat が負でないこと）を呼び出しのたびに確かめ、違えば `TypeError` / `ValueError` を送出します。
+- JSON との変換は `sub.encode_event(e)` と `json.dumps`、`json.loads` と `sub.decode_event(j)` です。形式は fixture と同じワイヤ形式で、TS / Go / Rust とも共通です。
+- 外部依存はありません。開発時に `mypy --strict` が通ることを確かめています。
+
+## 6. クリーンアーキテクチャの構成で生成する（ADR-0047）
+
+`--arch clean` を付けると、生成した純粋関数をドメイン層に置き、その外側の層（ユースケース・ポート・コントローラ・プレゼンタ）を Decider のシグネチャから機械的に生成します。TypeScript と Python に対応しています。フレームワーク・データベース・通信は含みません。
+
+```sh
+domainc generate --entry Domain.Subscription --arch clean --out app                       # TypeScript
+domainc generate --entry Domain.Subscription --arch clean --backend verified --out app    # ドメイン層を verified backend にする
+domainc generate --entry Domain.Subscription --arch clean --target python --out sub_app   # Python（出力先がパッケージになる）
+```
+
+必要なのは、IR の定義（`ir_decls` / `irDecls`）にある `decide : State → Command → Except Error (List Event)` と `replay : List Event → State` です。
+
+```
+app/
+  domain/subscription.ts              生成した純粋関数（何にも依存しない）
+  application/
+    usecases/start_trial.ts           ユースケースごと: InputData・InputPort・OutputData・OutputPort・Interactor
+    command_handler.ts                全ユースケースに共通の手順（読む・replay・decide・追記）
+    ports/event_store.ts              イベントストアのポート（楽観的並行制御つき）
+  adapters/
+    controllers/subscription_controller.ts   JSON のリクエスト → InputData → InputPort
+    presenters/subscription_presenter.ts     OutputData → ViewModel
+    gateways/in_memory_event_store.ts        メモリ上のイベントストア（テストと例のため）
+    plain_json.ts, schema.ts                 リクエストと ViewModel の JSON の変換
+  main.ts                             Composition Root
+```
+
+- **ユースケースの切り方**: コマンドが variant ならコンストラクタごと、enum のフィールド `kind` を持つレコードなら `kind` の値ごと（残りのフィールドが入力）、enum なら値ごと、それ以外は `execute` の 1 つです。
+- **依存の向き**: domain ← application ← adapters ← main。内側の層は外側を import しません。
+- **使い方**:
+
+  ```ts
+  import { createController } from "./app/main.js";
+
+  const controller = createController();          // 引数なしならメモリ上のイベントストア
+  const vm = await controller.startTrial({ aggregateId: "sub-1", plan: "basic", day: 0 });
+  // { status: "accepted", aggregateId: "sub-1", version: 1, events: [{ kind: "trialStarted", plan: "basic" }], state: { … } }
+  await controller.dispatch("cancel", { aggregateId: "sub-1", plan: "basic", day: "24" });  // ユースケース名で振り分ける
+  ```
+
+  ```python
+  from sub_app.main import create_controller
+
+  controller = create_controller()
+  vm = controller.start_trial({"aggregateId": "sub-1", "plan": "basic", "day": 0})
+  ```
+
+- **ViewModel の `status`**:
+  - `accepted`: イベント・新しい状態・版
+  - `rejected`: ドメインのエラー
+  - `conflict`: ほかの書き込みが先に入った（期待した版と実際の版）
+  - `invalid`: リクエストの形が違う（どのフィールドかをメッセージで示す）
+- **リクエストと ViewModel の JSON**: Nat / Int は 10 進の文字列です（リクエストでは、安全な整数なら数値でも受け付けます）。TypeScript と Python で同じ形式です。イベントを保存する形式ではありません。保存には、ドメインのモジュールの `encodeEvent` / `encode_event`（ワイヤ形式）を使ってください。
+- **自分で書くもの**: データベースに保存するなら、`EventStore` のポートを実装したアダプタを書き、`createController(store)` / `create_controller(store)` に渡します。HTTP などの通信は、コントローラを呼ぶ層として生成物の外に書きます。
+- **TypeScript は非同期、Python は同期**です（ポートは、TypeScript では `Promise` を返します）。
+- **再生成**: 生成物はすべて `Do not edit` で、仕様を変えたら再生成します。コマンドを削除すると、そのユースケースのファイルも削除されます。生成物以外のファイル（自分で書いたアダプタなど）には触れません。
+- **検証の範囲**: 外側の層は配線だけで、業務の規則を持ちません。façade と同じく `not_verified` です。証明が保証する範囲（モデル。`--backend verified` なら IR とバックエンドも）は変わりません。domainc の CI では、同じシナリオを TypeScript と Python のコントローラ経由で実行し、ViewModel が一致することを確かめています。
+
 ### 生成の所要時間を調べる
 
 `domainc generate --backend verified --timings` で、段階ごと・定義ごとの所要時間（ミリ秒）を標準エラーに表で出します。`--timings-json FILE` で同じ内容を JSON でも書き出します。verified の生成では、多くの場合 `translation validation: tv <定義名>` が大半を占めます（#184）。
@@ -255,6 +336,7 @@ match r { Ok(events) => { /* Vec<approval::Event> */ } Err(e) => { /* approval::
 | 症状 | 対処 |
 |---|---|
 | `E_PROJECT_LEAN_NOT_TRUSTED` | `domainc.toml` に `[trust] run_project_lean = true` を書く（信頼できるリポジトリでだけ） |
+| `E_ARCH`（generate --arch clean） | `decide : State → Command → Except Error (List Event)` と `replay : List Event → State` を IR の定義に入れる。対応する target は typescript と python |
 | `E_NO_MACHINE`（explore / graph） | データ付き Decider では `graph --abstract`（`abstraction` を登録）と `testgen` を使う |
 | `W_IR_NOT_VALIDATED` | 翻訳検証が失敗し、`ir` は `not_verified` のまま。メッセージの先頭に失敗した定義名（`failed for …`）、続いて未解決のゴールが出る。同じ内容が manifest の `diagnostics` にも残る（#175）。安全側の失敗なので、誤って verified と表示されることはない |
 | `W_TESTGEN_COVERAGE`（testgen） | 列挙したコマンドでは、受理される `decide` のケースが見つからなかった。探索は有界（深さ 6、各段でコマンドの種類ごとに 2 状態、最大 256 状態）で、見つからないことは「受理されない」ことの証明ではない。必要なら自分のテストで受理の経路を書く |

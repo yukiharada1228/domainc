@@ -1,0 +1,22 @@
+{"aggregateId":"sub-1","error":"notInTrial","status":"rejected"}
+{"aggregateId":"sub-1","events":[{"kind":"trialStarted","plan":"pro"}],"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"pro","refunded":"0","status":"trial"},"status":"accepted","version":1}
+{"aggregateId":"sub-1","error":"alreadyStarted","status":"rejected"}
+{"aggregateId":"sub-1","events":[{"kind":"activated"},{"amount":"3000","day":"3","kind":"charged"}],"state":{"charged":"3000","graceUntil":"0","lastCharge":"3000","periodStart":"3","plan":"pro","refunded":"0","status":"active"},"status":"accepted","version":3}
+{"aggregateId":"sub-1","events":[{"kind":"planChanged","plan":"basic"}],"state":{"charged":"3000","graceUntil":"0","lastCharge":"3000","periodStart":"3","plan":"basic","refunded":"0","status":"active"},"status":"accepted","version":4}
+{"actualVersion":4,"aggregateId":"sub-1","expectedVersion":3,"status":"conflict"}
+{"aggregateId":"sub-1","events":[{"kind":"cancelled"},{"amount":"2000","kind":"refunded"}],"state":{"charged":"3000","graceUntil":"0","lastCharge":"0","periodStart":"3","plan":"basic","refunded":"2000","status":"cancelled"},"status":"accepted","version":6}
+{"aggregateId":"sub-1","error":"alreadyCancelled","status":"rejected"}
+{"aggregateId":"sub-2","events":[{"kind":"trialStarted","plan":"basic"}],"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"basic","refunded":"0","status":"trial"},"status":"accepted","version":1}
+{"aggregateId":"sub-2","events":[{"kind":"activated"},{"amount":"1000","day":"123456789012345678901234567891","kind":"charged"}],"state":{"charged":"1000","graceUntil":"0","lastCharge":"1000","periodStart":"123456789012345678901234567891","plan":"basic","refunded":"0","status":"active"},"status":"accepted","version":3}
+{"message":"plan: expected one of basic, pro","status":"invalid"}
+{"message":"day: expected a natural number (decimal string or integer)","status":"invalid"}
+{"message":"day: expected a natural number (decimal string or integer)","status":"invalid"}
+{"message":"day: expected a natural number (decimal string or integer)","status":"invalid"}
+{"message":"request: missing field \"day\"","status":"invalid"}
+{"message":"request: unknown field \"extra\"","status":"invalid"}
+{"message":"aggregateId: expected a non-empty string","status":"invalid"}
+{"message":"request: missing field \"aggregateId\"","status":"invalid"}
+{"message":"request: expected an object","status":"invalid"}
+{"message":"request: expected an object","status":"invalid"}
+{"message":"day: expected a natural number (decimal string or integer)","status":"invalid"}
+{"message":"unknown use case: refund","status":"invalid"}

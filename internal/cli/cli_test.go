@@ -158,3 +158,59 @@ func TestManifestRecordsWarnings(t *testing.T) {
 		t.Errorf("no warnings, but diagnostics written:\n%s", p)
 	}
 }
+
+// ADR-0047: `--arch clean` is passed to the worker, its nested artifacts are
+// published and recorded; without the flag nested artifacts stay refused.
+func TestGenerateLayout(t *testing.T) {
+	d := chdir(t)
+	t.Setenv("FAKE_WORKER_USECASES", "submit cancel")
+	a, _, e := app(t, "layout")
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "X", "--out", "flat"}); code != 4 {
+		t.Fatalf("nested artifacts without --arch: exit %d\n%s", code, e.String())
+	}
+	if es, _ := os.ReadDir(filepath.Join(d, "flat")); len(es) != 0 {
+		t.Errorf("a refused generation left files: %v", es)
+	}
+	if code := a.Run(context.Background(), []string{"generate", "--entry", "X", "--arch", "clean", "--out", "gen"}); code != 0 {
+		t.Fatalf("exit %d\n%s", code, e.String())
+	}
+	var m struct {
+		Arch      string `json:"arch"`
+		Artifacts []struct{ Path string }
+	}
+	b, _ := os.ReadFile(filepath.Join(d, "gen", "domainc-manifest.json"))
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Arch != "clean" || len(m.Artifacts) != 4 {
+		t.Errorf("manifest: %+v", m)
+	}
+	for _, f := range []string{"domain/order.ts", "main.ts", "application/usecases/submit.ts", "application/usecases/cancel.ts"} {
+		c, err := os.ReadFile(filepath.Join(d, "gen", filepath.FromSlash(f)))
+		if err != nil || !bytes.Contains(c, []byte("arch=clean")) {
+			t.Errorf("%s: %v %q (the worker must receive params.arch)", f, err, c)
+		}
+	}
+	// a hand-written adapter beside the generated files survives regeneration;
+	// the file of a removed use case does not
+	mine := filepath.Join(d, "gen", "application", "usecases", "mine.ts")
+	os.WriteFile(mine, []byte("mine"), 0o644)
+	t.Setenv("FAKE_WORKER_USECASES", "submit")
+	a2, _, e2 := app(t, "layout")
+	if code := a2.Run(context.Background(), []string{"generate", "--entry", "X", "--arch", "clean", "--out", "gen"}); code != 0 {
+		t.Fatalf("exit %d\n%s", code, e2.String())
+	}
+	if _, err := os.Stat(filepath.Join(d, "gen", "application", "usecases", "cancel.ts")); err == nil {
+		t.Errorf("the file of a removed use case was kept")
+	}
+	if c, _ := os.ReadFile(mine); string(c) != "mine" {
+		t.Errorf("a hand-written file was touched: %q", c)
+	}
+	// no staging directory is left behind
+	es, _ := os.ReadDir(filepath.Join(d, "gen"))
+	for _, x := range es {
+		if x.Name() != "domain" && x.Name() != "application" && x.Name() != "main.ts" && x.Name() != "domainc-manifest.json" {
+			t.Errorf("unexpected entry in the output: %s", x.Name())
+		}
+	}
+}

@@ -1,0 +1,8 @@
+{"aggregateId":"lamp","error":"alreadyOff","status":"rejected"}
+{"aggregateId":"lamp","events":["turnedOn"],"state":{"flips":"1","lit":true},"status":"accepted","version":1}
+{"actualVersion":1,"aggregateId":"lamp","expectedVersion":0,"status":"conflict"}
+{"aggregateId":"lamp","error":"alreadyOn","status":"rejected"}
+{"aggregateId":"lamp","events":["turnedOff"],"state":{"flips":"2","lit":false},"status":"accepted","version":2}
+{"aggregateId":"lamp","events":["cleared"],"state":{"flips":"0","lit":false},"status":"accepted","version":3}
+{"message":"request: unknown field \"now\"","status":"invalid"}
+{"message":"request: missing field \"aggregateId\"","status":"invalid"}

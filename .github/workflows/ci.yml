@@ -29,5 +29,7 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Rust toolchain (for the Rust backend test)
         run: rustc --version
+      - name: Python (for the Python backend and clean architecture tests; standard library only)
+        run: python3 --version
       - name: Run all checks
         run: scripts/check.sh

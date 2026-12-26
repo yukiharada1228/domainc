@@ -1,0 +1,10 @@
+[
+  { "useCase": "execute", "request": { "aggregateId": "m", "command": { "amount": 3, "cap": 10 } } },
+  { "useCase": "execute", "request": { "aggregateId": "m", "command": { "amount": 0, "cap": 10 } } },
+  { "useCase": "execute", "request": { "aggregateId": "m", "command": { "amount": 9, "cap": "10" } } },
+  { "useCase": "execute", "stale": true, "request": { "aggregateId": "m", "command": { "amount": 1, "cap": 10 } } },
+  { "useCase": "execute", "request": { "aggregateId": "m", "command": { "amount": 1 } } },
+  { "useCase": "execute", "request": { "aggregateId": "m", "command": { "amount": 1, "cap": 2, "x": 0 } } },
+  { "useCase": "execute", "request": { "aggregateId": "m", "command": [1, 2] } },
+  { "useCase": "execute", "request": { "aggregateId": "m", "amount": 1, "cap": 2 } }
+]

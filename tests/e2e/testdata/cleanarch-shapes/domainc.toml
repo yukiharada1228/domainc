@@ -1,0 +1,43 @@
+# ADR-0047: the command shapes `--arch clean` splits into use cases, beyond
+# the examples: an enum (Toggle), a record without `kind` (Meter: one
+# `execute` use case), and a variant whose names collide with names the
+# layout uses itself (Tricky).
+schema_version = 1
+
+[project]
+root = "."
+entry = "Tricky"
+
+[compiler]
+verification = "strict"
+
+[output]
+target = "typescript"
+dir = "generated"
+
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Tricky"
+module = "Tricky"
+source = "spec/Tricky.lean"
+data_decider = true
+safety = ["Tricky.replay_eq"]
+ir_decls = ["Tricky.initial", "Tricky.decide", "Tricky.evolve", "Tricky.replay"]
+
+[[domain]]
+name = "Toggle"
+module = "Toggle"
+source = "spec/Toggle.lean"
+data_decider = true
+safety = ["Toggle.replay_eq"]
+ir_decls = ["Toggle.initial", "Toggle.decide", "Toggle.evolve", "Toggle.replay"]
+
+[[domain]]
+name = "Meter"
+module = "Meter"
+source = "spec/Meter.lean"
+data_decider = true
+safety = ["Meter.replay_eq"]
+ir_decls = ["Meter.initial", "Meter.decide", "Meter.evolve", "Meter.replay"]

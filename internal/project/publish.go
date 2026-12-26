@@ -24,7 +24,8 @@ const ManifestName = "domainc-manifest.json"
 var ErrPath = errors.New("unsafe path")
 
 // ValidateArtifactName accepts only a flat file name (no directories), so a
-// symlinked subdirectory inside the output dir can never be traversed.
+// symlinked subdirectory inside the output dir can never be traversed. This
+// is the rule for every output except a layout (ValidateLayoutArtifact).
 func ValidateArtifactName(p string) error {
 	if err := ValidateRelPath(p); err != nil {
 		return err
@@ -33,6 +34,68 @@ func ValidateArtifactName(p string) error {
 		return fmt.Errorf("%w: artifact %q must be a flat, non-hidden file name", ErrPath, p)
 	}
 	return nil
+}
+
+// maxLayoutDepth bounds the segments of a layout artifact (ADR-0047 needs four).
+const maxLayoutDepth = 6
+
+// ValidateLayoutArtifact is the rule for the artifacts of a layout
+// (`generate --arch`, ADR-0047), which places files in subdirectories: a
+// clean relative path without hidden segments. Publish refuses to go
+// through a symlink for any directory of the path (checkParents).
+func ValidateLayoutArtifact(p string) error {
+	if err := ValidateRelPath(p); err != nil {
+		return err
+	}
+	segs := strings.Split(p, "/")
+	if len(segs) > maxLayoutDepth {
+		return fmt.Errorf("%w: artifact %q is nested too deeply", ErrPath, p)
+	}
+	for _, seg := range segs {
+		if strings.HasPrefix(seg, ".") {
+			return fmt.Errorf("%w: artifact %q must not have hidden segments", ErrPath, p)
+		}
+	}
+	return nil
+}
+
+// validateArtifact applies the rule of the output kind.
+func validateArtifact(p string, layout bool) error {
+	if layout {
+		return ValidateLayoutArtifact(p)
+	}
+	return ValidateArtifactName(p)
+}
+
+// checkParents verifies that every existing directory on the way from
+// outDir to the artifact is a real directory (never a symlink or a file).
+func checkParents(outDir, rel string) error {
+	segs := strings.Split(rel, "/")
+	cur := outDir
+	for _, seg := range segs[:len(segs)-1] {
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
+			return fmt.Errorf("%w: %s is not a directory", ErrPath, cur)
+		}
+	}
+	return nil
+}
+
+// removeEmptyParents removes the directories of rel that became empty
+// (never outDir itself); a directory with other content stays.
+func removeEmptyParents(outDir, rel string) {
+	for d := filepath.Dir(filepath.FromSlash(rel)); d != "." && d != string(filepath.Separator); d = filepath.Dir(d) {
+		if os.Remove(filepath.Join(outDir, d)) != nil {
+			return
+		}
+	}
 }
 
 // ValidateRelPath accepts only clean, relative, slash-separated paths that
@@ -92,10 +155,12 @@ func sha256File(p string) (string, error) {
 
 // InspectStaging verifies that staging contains exactly the listed artifacts as
 // regular files (no symlinks, no extras) and returns them with sha256 filled.
-func InspectStaging(staging string, arts []protocol.Artifact) ([]protocol.Artifact, error) {
+// Artifacts are flat file names; subdirectories are accepted only for a
+// layout (ADR-0047).
+func InspectStaging(staging string, arts []protocol.Artifact, layout bool) ([]protocol.Artifact, error) {
 	want := map[string]bool{}
 	for _, a := range arts {
-		if err := ValidateArtifactName(a.Path); err != nil {
+		if err := validateArtifact(a.Path, layout); err != nil {
 			return nil, err
 		}
 		if want[a.Path] {
@@ -117,6 +182,9 @@ func InspectStaging(staging string, arts []protocol.Artifact) ([]protocol.Artifa
 			return fmt.Errorf("%w: worker produced symlink %q", ErrPath, rel)
 		}
 		if d.IsDir() {
+			if !layout {
+				return fmt.Errorf("%w: worker produced directory %q", ErrPath, rel)
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -149,9 +217,12 @@ func InspectStaging(staging string, arts []protocol.Artifact) ([]protocol.Artifa
 // Manifest is written next to generated files. It contains no time stamps or
 // absolute paths, so identical inputs give identical bytes.
 type Manifest struct {
-	SchemaVersion   int                   `json:"schemaVersion"`
-	Entry           string                `json:"entry"`
-	Target          string                `json:"target"`
+	SchemaVersion int    `json:"schemaVersion"`
+	Entry         string `json:"entry"`
+	Target        string `json:"target"`
+	// Arch is the layout of the output ("clean", ADR-0047); empty for the
+	// plain output of one module.
+	Arch            string                `json:"arch,omitempty"`
 	ProtocolVersion int                   `json:"protocolVersion"`
 	Verification    protocol.Verification `json:"verification"`
 	Obligations     []protocol.Obligation `json:"obligations"`
@@ -233,7 +304,14 @@ func Publish(staging, outDir string, m Manifest) error {
 			owned[a.Path] = true
 		}
 	}
+	layout := m.Arch != ""
 	for _, a := range m.Artifacts {
+		if err := validateArtifact(a.Path, layout); err != nil {
+			return err
+		}
+		if err := checkParents(outDir, a.Path); err != nil {
+			return err
+		}
 		dst := filepath.Join(outDir, a.Path)
 		fi, err := os.Lstat(dst)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -265,40 +343,82 @@ func Publish(staging, outDir string, m Manifest) error {
 		return err
 	}
 	names := []string{}
+	current := map[string]bool{}
 	for _, a := range m.Artifacts {
 		names = append(names, a.Path)
+		current[a.Path] = true
 	}
 	names = append(names, ManifestName)
+	// A layout (ADR-0047) has one file per use case: when a command is
+	// removed, the files generated for it earlier are removed too. Only for
+	// the same layout and target, and only files the previous manifest lists.
+	var stale []string
+	if prev != nil && layout && prev.Arch == m.Arch && prev.Target == m.Target {
+		for _, a := range prev.Artifacts {
+			if current[a.Path] || ValidateLayoutArtifact(a.Path) != nil || checkParents(outDir, a.Path) != nil {
+				continue
+			}
+			if fi, err := os.Lstat(filepath.Join(outDir, a.Path)); err == nil && fi.Mode().IsRegular() {
+				stale = append(stale, a.Path)
+			}
+		}
+	}
 	type moved struct {
 		name   string
 		hadOld bool
+		isNew  bool
 	}
 	var done []moved
 	rollback := func() {
 		for i := len(done) - 1; i >= 0; i-- {
 			d := done[i]
 			dst := filepath.Join(outDir, d.name)
-			_ = os.Remove(dst)
+			if d.isNew {
+				_ = os.Remove(dst)
+			}
 			if d.hadOld {
+				_ = os.MkdirAll(filepath.Dir(dst), 0o755)
 				_ = os.Rename(filepath.Join(backup, d.name), dst)
+			} else {
+				removeEmptyParents(outDir, d.name)
 			}
 		}
+	}
+	toBackup := func(n string) error {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(backup, n)), 0o755); err != nil {
+			return err
+		}
+		return os.Rename(filepath.Join(outDir, n), filepath.Join(backup, n))
 	}
 	for _, n := range names {
 		dst := filepath.Join(outDir, n)
 		hadOld := false
 		if _, err := os.Lstat(dst); err == nil {
-			if err := os.Rename(dst, filepath.Join(backup, n)); err != nil {
+			if err := toBackup(n); err != nil {
 				rollback()
 				return err
 			}
 			hadOld = true
 		}
-		done = append(done, moved{n, hadOld})
+		done = append(done, moved{n, hadOld, true})
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			rollback()
+			return err
+		}
 		if err := publishRename(filepath.Join(staging, n), dst); err != nil {
 			rollback()
 			return err
 		}
+	}
+	for _, n := range stale {
+		if err := toBackup(n); err != nil {
+			rollback()
+			return err
+		}
+		done = append(done, moved{n, true, false})
+	}
+	for _, n := range stale {
+		removeEmptyParents(outDir, n)
 	}
 	return nil
 }
