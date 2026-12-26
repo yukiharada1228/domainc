@@ -54,3 +54,4 @@
 | [0050](0050-runtime-conformance.md) | 実行規則のモデルと、生成した層の対応の検査 | Proposed |
 | [0051](0051-runtime-faults.md) | 実行規則のモデルに、クラッシュと Read Model の消失を入れる | Proposed |
 | [0052](0052-command-ids.md) | コマンド ID で、送り直されたコマンドを高々 1 回だけ適用する | Proposed |
+| [0053](0053-read-models-and-delivery.md) | 複数の Read Model と、順序が入れ替わり重複する配信のモデル | Proposed |

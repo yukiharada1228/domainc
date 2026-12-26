@@ -506,8 +506,13 @@ async function advance<M>(
 }
 
 /** Keeps the read models up to date. The command side calls `project` after
-it appended events; a transport that delivers events later can call it too.
-`project` and `catchUp` return whether every read model is up to date. */
+it appended events; a transport that delivers events later can call it too,
+with the version the stream had before the append and the events appended.
+Such notifications may arrive in any order, more than once, or not at all:
+one that does not fit a read model's position is not applied to it (that
+read model catches up from the event store instead), so nothing is applied
+twice or out of order. `project` and `catchUp` return whether every read
+model is up to date. */
 export class Projector {
   private readonly events: EventStore<Event>;
   private readonly stores: ReadModelStores;
@@ -1111,8 +1116,13 @@ def _advance(
 
 class Projector:
     \"\"\"Keeps the read models up to date. The command side calls `project` after
-    it appended events; a transport that delivers events later can call it too.
-    `project` and `catch_up` return whether every read model is up to date.\"\"\"
+    it appended events; a transport that delivers events later can call it too,
+    with the version the stream had before the append and the events appended.
+    Such notifications may arrive in any order, more than once, or not at all:
+    one that does not fit a read model's position is not applied to it (that
+    read model catches up from the event store instead), so nothing is applied
+    twice or out of order. `project` and `catch_up` return whether every read
+    model is up to date.\"\"\"
 
     def __init__(self, events: EventStore[Event], stores: ReadModelStores) -> None:
         self._events = events

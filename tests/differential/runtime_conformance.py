@@ -5,6 +5,7 @@ contain. Here the same steps run on the generated layers:
   command    -> the generated controller (use case, execute, projector)
   save       -> the generated Projector
   readStream / readSnap -> a process refreshes its copy
+  deliver    -> the generated Projector receives an earlier notification (ADR-0053)
   crash      -> a process loses its copies (ADR-0051)
   loseReadModel -> the read model stores are replaced by empty ones
 Each process sees the real in-memory stores through proxies that answer
@@ -99,6 +100,8 @@ def main() -> int:
                 p.projector = None
             procs.append(p)
         version = 0
+        # ADR-0053: the notification of every accepted append (version before, events)
+        notifications = []
         for k, step in enumerate(trace["steps"]):
             p = procs[step["proc"]]
             steps += 1
@@ -111,6 +114,19 @@ def main() -> int:
             elif op == "save":
                 if p.projector is not None:
                     p.projector.project(ident, -1, ())
+            elif op == "deliver":
+                # a notification arrives (again, late, or out of order). If it fits the
+                # process's snapshots it is applied as it is, and the process then knows
+                # the stream up to its end; otherwise the Projector catches up from what
+                # the process knows.
+                n_from, n_events = notifications[step["message"]]
+                fits = all((0 if p.snaps.get(name) is None else p.snaps[name].position) == n_from for name in names)
+                if fits:
+                    p.known = tuple(events.load(ident).events)[: n_from + len(n_events)]
+                if (step["outcome"] == "delivered") != fits:
+                    fail(t, k, "whether the notification fits", fits, step["outcome"])
+                seen[step["outcome"]] = seen.get(step["outcome"], 0) + 1
+                p.projector.project(ident, n_from, n_events)
             elif op == "crash":
                 # the process restarts with nothing in hand; what it wrote stays stored
                 p.known = ()
@@ -130,8 +146,11 @@ def main() -> int:
                 seen[step["outcome"]] = seen.get(step["outcome"], 0) + 1
                 if vm["status"] != step["outcome"]:
                     fail(t, k, "status of " + step["useCase"], vm, step["outcome"])
+                if vm["status"] == "accepted":
+                    after = tuple(events.load(ident).events)
+                    notifications.append((version, after[version:]))
             else:
-                fail(t, k, "unknown step", op, "readStream | readSnap | save | command | crash | loseReadModel")
+                fail(t, k, "unknown step", op, "readStream | readSnap | save | command | deliver | crash | loseReadModel")
             # what the stores contain now
             stream = events.load(ident)
             want = step["expect"]

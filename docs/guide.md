@@ -333,6 +333,10 @@ queries = ["billing", "S.billingNet", "billing", "S.billingCovers"]     # 2 つ�
 
 故障も入っています（ADR-0051）。処理がどの時点で止まっても（イベントを追記したあと、Read Model を保存する前を含む）、Read Model のストアが空になっても、上の性質は保たれます。どの状態からでも、1 回邪魔されずに追いつけば、Read Model はイベント列全体の Projection に戻ります（`Runtime.recover`）。イベント列そのものが失われる場合は扱っていません。
 
+Read Model が複数あり、追記の通知が遅れる・重複する・順序が入れ替わる・届かない場合も入っています（ADR-0053）。どの Read Model も、常にイベント列の正当な接頭辞の Projection です。2 つの Read Model は矛盾しません（遅れているほうは、進んでいるほうの過去です）。ただし、同じ時点を見ているとは限りません。
+
+イベントを非同期に配信する層を自分で書くときは、通知ごとに `Projector.project(aggregateId, 追記の前の版, 追記されたイベント)` を呼びます。通知は、どんな順序で、何回届いても、届かなくても構いません。Read Model の position に合わない通知は適用されず、その Read Model はイベントストアから追いつきます。
+
 自分のドメインに当てはめるには、`import DomainC.Model.Runtime` して、汎用の定理に Decider と Projection を渡します。
 
 ```lean

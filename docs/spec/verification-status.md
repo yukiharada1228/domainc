@@ -93,3 +93,7 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 ## コマンド ID（ADR-0052）
 - 証明済み（Lean kernel）: コマンド ID を追記と同じ不可分な書き込みで記録する系では、到達可能なすべての状態で、記録された ID に重複がない（`applied_at_most_once`）。イベント列は記録された追記の並びに等しい（`stream_is_log`）。ID ごとの記録は変わらない（`IStep.result_stable`）。ID がなければ送り直しで二重に適用されること（`resent_command_applies_twice`）と、ID があれば 1 回であること（`resent_command_with_id_applies_once`）も、カウンタの例で示している。
 - 証明されて**いない**こと: 生成した層と自分で書いたアダプタが、ID の記録を追記と原子的に行うこと（生成したメモリ上のストアについては、送り直しを含むトレースで検査している）。最初の試行と同じ答えが返ること（保証するのは、効果が高々 1 回であること）。
+
+## 複数の Read Model と配信（ADR-0053）
+- 証明済み（Lean kernel）: Read Model が複数あり、通知が任意の順序・回数で届く（または届かない）系で、どの Read Model も常にイベント列の正当な接頭辞の Projection である（`mreachable_read_model`）。Read Model どうしは矛盾しない（`read_models_consistent`）。版の合った通知の適用は、イベントをそのまま適用したものに等しい（`receive_is_apply`）。どの Read Model も、1 回追いつけば最新になる（`mcatch_up`）。
+- 証明されて**いない**こと: 2 つの Read Model が同じ時点を見ていること、複数の集約をまたぐ Read Model、配信の層の実装、活性。生成した層については、通知の配達を含むトレースでの検査だけ。

@@ -137,7 +137,14 @@ def runtimeReadModelObligations : List (String × Name) := [
   ("runtime.model.rm_position_mono", ``DomainC.Runtime.Step.rm_position_mono),
   ("runtime.model.catch_up", ``DomainC.Runtime.catch_up),
   ("runtime.model.freachable_read_model", ``DomainC.Runtime.freachable_read_model),
-  ("runtime.model.recover", ``DomainC.Runtime.recover)]
+  ("runtime.model.recover", ``DomainC.Runtime.recover),
+  -- ADR-0053: several read models, notifications in any order
+  ("runtime.model.mreachable_view", ``DomainC.Runtime.mreachable_view),
+  ("runtime.model.mreachable_read_model", ``DomainC.Runtime.mreachable_read_model),
+  ("runtime.model.read_models_consistent", ``DomainC.Runtime.read_models_consistent),
+  ("runtime.model.receive_is_apply", ``DomainC.Runtime.receive_is_apply),
+  ("runtime.model.mcatch_up", ``DomainC.Runtime.mcatch_up),
+  ("runtime.model.blind_delivery_counts_twice", ``DomainC.Runtime.blind_delivery_counts_twice)]
 
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }

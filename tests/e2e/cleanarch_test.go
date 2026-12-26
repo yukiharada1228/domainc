@@ -284,7 +284,9 @@ func TestCleanArchitecture(t *testing.T) {
 				}
 			}
 			for _, id := range []string{"runtime.model.read_model_is_projection", "runtime.model.read_model_history_valid", "runtime.model.read_model_current", "runtime.model.rm_position_mono", "runtime.model.catch_up",
-				"runtime.model.freachable_read_model", "runtime.model.recover"} {
+				"runtime.model.freachable_read_model", "runtime.model.recover",
+				"runtime.model.mreachable_view", "runtime.model.mreachable_read_model", "runtime.model.read_models_consistent",
+				"runtime.model.receive_is_apply", "runtime.model.mcatch_up", "runtime.model.blind_delivery_counts_twice"} {
 				if proved[id] != (d.query != "") {
 					t.Errorf("%s %s: obligation %s recorded=%v, read models registered=%v", d.name, backend, id, proved[id], d.query != "")
 				}
@@ -505,6 +507,10 @@ func TestRuntimeConformance(t *testing.T) {
 				t.Errorf("%s: no %q step in the traces: %v", d.name, o, fx.Outcomes)
 			}
 		}
+		// ... and, with read models, notifications that fit and that do not (ADR-0053)
+		if d.models > 0 && (fx.Outcomes["delivered"] == 0 || fx.Outcomes["stale"] == 0) {
+			t.Errorf("%s: the traces lack delivered or stale notifications: %v", d.name, fx.Outcomes)
+		}
 		if len(fx.ReadModels) != d.models || len(fx.Traces) == 0 {
 			t.Errorf("%s: %d read models, %d traces", d.name, len(fx.ReadModels), len(fx.Traces))
 		}
@@ -525,7 +531,8 @@ func TestRuntimeConformance(t *testing.T) {
 		for who, r := range map[string]result{"typescript": runTS(), "python": runPy()} {
 			if r.Failures != 0 || r.Steps == 0 || r.Traces != len(fx.Traces) ||
 				r.Outcomes["accepted"] != fx.Outcomes["accepted"] || r.Outcomes["conflict"] != fx.Outcomes["conflict"] || r.Outcomes["rejected"] != fx.Outcomes["rejected"] ||
-				r.Outcomes["duplicate"] != fx.Outcomes["duplicate"] || r.WithoutCommandIds != "refused with an id, works without" {
+				r.Outcomes["duplicate"] != fx.Outcomes["duplicate"] || r.WithoutCommandIds != "refused with an id, works without" ||
+				r.Outcomes["delivered"] != fx.Outcomes["delivered"] || r.Outcomes["stale"] != fx.Outcomes["stale"] {
 				t.Errorf("%s %s does not follow the runtime model: %+v (model outcomes %v)", d.name, who, r, fx.Outcomes)
 			}
 		}
@@ -543,6 +550,9 @@ func TestRuntimeConformance(t *testing.T) {
 			{pkg + "/adapters/gateways/in_memory_event_store.py", "!= expected_version:", "!= expected_version and False:", "python"},
 			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "!= expected_position:", "!= expected_position and False:", "python"},
 			{pkg + "/application/read_models.py", "[snapshot.position :]", "[snapshot.position + 1 :]", "python"},
+			// a notification applied without checking the read model's position (twice, or out of order)
+			{"ts/dist/application/read_models.js", "attempt === 0 && snapshot.position === fromVersion", "attempt === 0", "typescript"},
+			{pkg + "/application/read_models.py", "if attempt == 0 and snapshot.position == from_version:", "if attempt == 0:", "python"},
 			// a store that does not record command ids applies a re-sent command again
 			{"ts/dist/adapters/gateways/in_memory_event_store.js", "ofAggregate.set(commandId, [...events]);", ";", "typescript"},
 			{pkg + "/adapters/gateways/in_memory_event_store.py", "self._commands[(aggregate_id, command_id)] = tuple(events)", "pass", "python"},
