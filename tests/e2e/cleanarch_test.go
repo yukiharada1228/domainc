@@ -424,3 +424,146 @@ func TestCleanArchitectureReadModelRefusals(t *testing.T) {
 		}
 	}
 }
+
+// ADR-0050: the generated layers against the runtime model. `testgen
+// --runtime` runs DomainC.Runtime.exec (the model proved in Lean) on the IR
+// evaluator and records, for interleavings of two processes, what the stores
+// must contain after every step; the harnesses replay the steps on the
+// generated TypeScript and Python (controller, use cases, projector, the
+// in-memory stores) and compare. Mutations of the generated code (an
+// unconditional write, a catch-up that skips an event) must be detected.
+func TestRuntimeConformance(t *testing.T) {
+	root := repoRoot(t)
+	data := filepath.Join(root, "tests", "e2e", "testdata", "cleanarch")
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	shapes := filepath.Join("tests", "e2e", "testdata", "cleanarch-shapes")
+	tsHarness := filepath.Join(root, "tests", "differential", "runtime_conformance.mjs")
+	pyHarness := filepath.Join(root, "tests", "differential", "runtime_conformance.py")
+	type result struct {
+		Traces, Steps, Failures int
+		Outcomes                map[string]int
+	}
+	parse := func(out []byte) result {
+		var r result
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		json.Unmarshal([]byte(lines[len(lines)-1]), &r)
+		return r
+	}
+	for _, d := range []struct {
+		name    string
+		entry   []string
+		project string
+		models  int // read models registered
+		mutate  bool
+	}{
+		{"subscription", []string{"--entry", "Domain.Subscription"}, "", 1, true},
+		{"approval", nil, filepath.Join("examples", "approval"), 0, false},
+		{"tricky", []string{"--entry", "Tricky"}, shapes, 2, false},
+		{"toggle", []string{"--entry", "Toggle"}, shapes, 0, false},
+		{"meter", []string{"--entry", "Meter"}, shapes, 1, false},
+	} {
+		ws := t.TempDir()
+		if d.project != "" {
+			for _, f := range []string{"spec", "domainc.toml"} {
+				if err := exec.Command("cp", "-R", filepath.Join(root, d.project, f), ws).Run(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		t.Chdir(ws)
+		t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+		pkg := d.name + "_py"
+		for _, c := range [][]string{
+			append([]string{"testgen", "--runtime", "--out", "fixtures"}, d.entry...),
+			append([]string{"generate", "--arch", "clean", "--out", "ts/gen"}, d.entry...),
+			append([]string{"generate", "--arch", "clean", "--target", "python", "--out", pkg}, d.entry...),
+		} {
+			if code, msg := runCLIHere(t, c...); code != 0 {
+				t.Fatalf("%s %v: %d\n%s", d.name, c, code, msg)
+			}
+		}
+		fixtures := filepath.Join(ws, "fixtures", d.name+".runtime.fixtures.json")
+		var fx struct {
+			ReadModels []string       `json:"readModels"`
+			Outcomes   map[string]int `json:"outcomes"`
+			Traces     []any          `json:"traces"`
+		}
+		fb, _ := os.ReadFile(fixtures)
+		if err := json.Unmarshal(fb, &fx); err != nil {
+			t.Fatalf("%s: %v", d.name, err)
+		}
+		// the traces exercise every outcome of the model, also the two refused writes
+		for _, o := range []string{"accepted", "rejected", "conflict", "saved", "refused"} {
+			if fx.Outcomes[o] == 0 {
+				t.Errorf("%s: no %q step in the traces: %v", d.name, o, fx.Outcomes)
+			}
+		}
+		if len(fx.ReadModels) != d.models || len(fx.Traces) == 0 {
+			t.Errorf("%s: %d read models, %d traces", d.name, len(fx.ReadModels), len(fx.Traces))
+		}
+		os.Remove(filepath.Join(ws, "ts", "gen", "domainc-manifest.json"))
+		cfg, _ := os.ReadFile(filepath.Join(data, "tsconfig.json"))
+		os.WriteFile(filepath.Join(ws, "ts", "tsconfig.json"), cfg, 0o644)
+		run(t, filepath.Join(ws, "ts"), tsc, "-p", filepath.Join(ws, "ts", "tsconfig.json"))
+		runTS := func() result {
+			out, _ := exec.Command("node", tsHarness, filepath.Join(ws, "ts", "dist"), fixtures).Output()
+			return parse(out)
+		}
+		runPy := func() result {
+			// compiled bytecode of an earlier (mutated) source must not be reused
+			exec.Command("find", filepath.Join(ws, pkg), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
+			out, _ := exec.Command("python3", "-I", pyHarness, ws, pkg, fixtures).Output()
+			return parse(out)
+		}
+		for who, r := range map[string]result{"typescript": runTS(), "python": runPy()} {
+			if r.Failures != 0 || r.Steps == 0 || r.Traces != len(fx.Traces) ||
+				r.Outcomes["accepted"] != fx.Outcomes["accepted"] || r.Outcomes["conflict"] != fx.Outcomes["conflict"] || r.Outcomes["rejected"] != fx.Outcomes["rejected"] {
+				t.Errorf("%s %s does not follow the runtime model: %+v (model outcomes %v)", d.name, who, r, fx.Outcomes)
+			}
+		}
+		if !d.mutate {
+			continue
+		}
+		// the comparison notices generated code that leaves the model
+		mutations := []struct {
+			file, from, to string
+			lang           string
+		}{
+			{"ts/dist/adapters/gateways/in_memory_event_store.js", "current.length !== expectedVersion", "false", "typescript"},
+			{"ts/dist/adapters/gateways/in_memory_read_model_store.js", "!== expectedPosition", "!== expectedPosition && false", "typescript"},
+			{"ts/dist/application/read_models.js", "events.slice(snapshot.position)", "events.slice(snapshot.position + 1)", "typescript"},
+			{pkg + "/adapters/gateways/in_memory_event_store.py", "!= expected_version:", "!= expected_version and False:", "python"},
+			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "!= expected_position:", "!= expected_position and False:", "python"},
+			{pkg + "/application/read_models.py", "[snapshot.position :]", "[snapshot.position + 1 :]", "python"},
+		}
+		for _, mu := range mutations {
+			p := filepath.Join(ws, filepath.FromSlash(mu.file))
+			orig, _ := os.ReadFile(p)
+			mutated := bytes.Replace(orig, []byte(mu.from), []byte(mu.to), 1)
+			if bytes.Equal(orig, mutated) {
+				t.Fatalf("mutation of %s did not apply (%q not found)", mu.file, mu.from)
+			}
+			os.WriteFile(p, mutated, 0o644)
+			var r result
+			if mu.lang == "typescript" {
+				r = runTS()
+			} else {
+				r = runPy()
+			}
+			os.WriteFile(p, orig, 0o644)
+			if r.Failures == 0 {
+				t.Errorf("%s: %q -> %q was not detected: %+v", mu.file, mu.from, mu.to, r)
+			}
+		}
+		if r := runPy(); r.Failures != 0 {
+			t.Errorf("python after restoring the sources: %+v", r)
+		}
+	}
+	// a finite state machine, or pure functions without a decider, has no runtime traces
+	t.Chdir(t.TempDir())
+	for _, entry := range []string{"Domain.Order", "Domain.Account"} {
+		if code, msg := runCLIHere(t, "testgen", "--entry", entry, "--runtime", "--out", "fx"); code != 3 || !strings.Contains(msg, "E_ARCH") {
+			t.Errorf("testgen --runtime %s: %d %s", entry, code, msg)
+		}
+	}
+}
