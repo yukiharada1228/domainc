@@ -12,7 +12,14 @@
 scripts/package.sh                                  # dist/domainc-<ver>-<os>-<arch>.tar.gz (+ .sha256)
 scripts/install-smoke.sh dist/domainc-*.tar.gz      # 別の場所に展開して doctor→生成→fixture まで実行
 ```
-アーカイブの中身: `bin/domainc`、`compiler/`（worker、`.olean`、検証用のソース）、`examples/`、`sbom.cdx.json`（CycloneDX 1.5）、`LICENSE`、`SECURITY.md`、`docs/`。実行には、`compiler/lean-toolchain` が指定する Lean toolchain（elan で取得）が必要です。Go のバイナリだけでは動作しません。
+アーカイブの中身: `bin/domainc`、`compiler/`（worker、DomainC のライブラリのすべてのモジュールの `.olean`、検証用のソース）、`examples/`、`sbom.cdx.json`（CycloneDX 1.5）、`LICENSE`、`SECURITY.md`、`docs/`。実行には、`compiler/lean-toolchain` が指定する Lean toolchain（elan で取得）が必要です。Go のバイナリだけでは動作しません。
+
+### ライブラリの .olean（#239）
+利用者の仕様は、パッケージの中の DomainC のライブラリ（`DomainC.Model.DataDecider`、`DomainC.Model.DecideOk` など）を import します。`scripts/package.sh` は、worker と、lakefile のライブラリ `DomainC` の両方をビルドします。worker だけでは、ライブラリのすべてのモジュールはビルドされません（`DomainC`、`DomainC.Model.DecideOk`、`DomainC.IR.Show` は、ライブラリのルートからしか import されていません）。
+
+パッケージを作った後、`scripts/package-check.sh` が、パッケージに入った DomainC のソース（`compiler/DomainC.lean` と `compiler/DomainC/**/*.lean`）それぞれに `.olean` があることを確かめます。欠けていれば、package.sh は失敗します。
+
+`scripts/check.sh` は、ほかの Lean のビルドより先にパッケージを作ります。clean な実行（CI、`compiler/.lake/build` を消した後）では、パッケージは package.sh が自分でビルドしたものだけでできています。後の install smoke と user smoke は、このパッケージを使います。
 
 ## 未実施（所有者の判断待ち）
 - 配布物の**署名**（鍵の管理と方式）

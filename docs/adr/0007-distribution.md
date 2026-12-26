@@ -15,3 +15,12 @@ GoReleaser による CLI 配布、Lean worker のプラットフォーム別配�
 - 古いビルドの検出は、Lake のトレースに記録されたパスを末尾で照合するので、展開先でも機能する。
 - 対応表: macOS arm64 / Linux x86_64。Windows は未検証なので載せない（docs/distribution.md）。
 - **署名・リリースの公開・配布チャネルは実施しない**（ゴールの制約と所有者の判断待ち）。
+
+## 追記: パッケージに入れるライブラリの .olean（#239）
+- 問題: `scripts/package.sh` は worker だけをビルドしていた。`compiler/.lake/build` を消した直後に package.sh だけを実行すると、`DomainC`、`DomainC.Model.DecideOk`、`DomainC.IR.Show` の `.olean` を含まないパッケージができ、`DecideOk` を import する利用者の仕様（approval、reservation）は check も生成も失敗した。check.sh では、前の段のテストのビルドでこれらが作られるので、CI では表に出なかった
+- 決定:
+  - package.sh は、worker と lakefile のライブラリ `DomainC` の両方をビルドする。ビルドの対象は lakefile の定義（`lake build DomainC domainc-worker`）で決め、モジュール名の一覧は書かない
+  - パッケージの DomainC のソースそれぞれに `.olean` があることを `scripts/package-check.sh` で確かめ、欠けていれば package.sh を失敗させる
+  - check.sh は、ほかの Lean のビルドより先にパッケージを作る。clean な実行では、install smoke と user smoke が、package.sh だけでビルドしたパッケージを使う。あわせて、`.olean` を 1 つ消したパッケージを package-check.sh が拒否することを確かめる
+- パッケージの中身は、意図していたもの（利用者が import するライブラリ全体）に戻る。形式は変えない
+

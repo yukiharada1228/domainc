@@ -12,7 +12,9 @@ name="domainc-${version}-${os}-${arch}"
 lean_pin="$(cat compiler/lean-toolchain)"
 lean_ver="${lean_pin##*:v}"
 
-(cd compiler && lake build domainc-worker >/dev/null)
+# #239: the worker and the DomainC library users import (DomainC.Model.DecideOk,
+# ...): the worker alone does not build every module of the library
+(cd compiler && lake build DomainC domainc-worker >/dev/null)
 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -buildid=" -o bin/domainc ./cmd/domainc
 
 stage="dist/$name"
@@ -62,5 +64,7 @@ cat > "$stage/sbom.cdx.json" <<JSON
   ]
 }
 JSON
+# #239: refuse a package whose DomainC library is incomplete
+scripts/package-check.sh "$stage" >&2
 (cd dist && tar -czf "$name.tar.gz" "$name" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
 echo "dist/$name.tar.gz"
