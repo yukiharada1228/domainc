@@ -1,0 +1,59 @@
+# After each ci run, tell "a runner was never assigned" apart from
+# "the tests failed" (ADR-0044). Runs the default branch's copy of this file
+# and scripts only; it never checks out or runs the code under test.
+name: ci-runner
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+permissions:
+  contents: read
+  checks: read     # annotations of the ci jobs
+  statuses: write  # commit status ci/runner
+jobs:
+  outcome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Classify the jobs
+        run: |
+          scripts/ci-outcome.sh collect "$RUN_ID" "$ATTEMPT" > doc.json
+          scripts/ci-outcome.sh classify < doc.json > outcome.tsv
+          {
+            echo "### ci run $RUN_ID attempt $ATTEMPT"
+            echo
+            echo "| job | outcome |"
+            echo "|---|---|"
+            awk -F'\t' '{print "| " $2 " | " $3 " |"}' outcome.tsv
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat outcome.tsv
+      - name: Commit status ci/runner
+        run: |
+          names() { awk -F'\t' -v o="$1" '$3 == o {print $2}' outcome.tsv | paste -sd, -; }
+          failed=$(names test_failure)
+          na=$(names not_acquired)
+          other=$(awk -F'\t' '$3 != "success" && $3 != "skipped" && $3 != "test_failure" && $3 != "not_acquired" {print $2}' outcome.tsv | paste -sd, -)
+          if [ -n "$failed" ]; then
+            state=failure; desc="tests failed: $failed"
+          elif [ -n "$na" ] || [ -n "$other" ]; then
+            state=error
+            desc="tests NOT run (attempt $ATTEMPT)"
+            [ -n "$na" ] && desc="$desc; no runner assigned: $na"
+            [ -n "$other" ] && desc="$desc; cancelled: $other"
+          else
+            state=success; desc="all jobs ran and passed (attempt $ATTEMPT)"
+          fi
+          echo "$state: $desc"
+          gh api "repos/$GH_REPO/statuses/$SHA" \
+            -f state="$state" -f context=ci/runner \
+            -f description="${desc:0:140}" \
+            -f target_url="${{ github.server_url }}/$GH_REPO/actions/runs/$RUN_ID" >/dev/null
