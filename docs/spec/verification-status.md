@@ -101,3 +101,8 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 ## 書き込みが「全部か無か」でないとき（ADR-0054）
 - 証明済み（Lean kernel）: 1 回の追記が一部だけ書かれると、イベント列が正当な履歴でなくなり、`step` が保つ不変条件が破れる（`torn_append_breaks_invariants`。反例）。Read Model のストアがどう壊れても、保存されたイベント列は不変条件を満たす（`creachable_safe`）。壊れた Read Model は追いつきでは直らない（`corrupt_position_defeats_catch_up`。反例）が、Read Model とスナップショットを捨てて追いつけば直る（`scrub_recovers`）。
 - 証明されて**いない**こと: 自分で書いたアダプタが、追記を全部か無かで行うこと。壊れたことの検出。イベントストアの消失からの復旧（できない）。
+
+## Dispatcher（ADR-0055）
+- 証明済み（Lean kernel）: あるプロセスが Read Model を順に追いつかせると、邪魔されなければ、そのすべてがイベント列全体の Projection になる（`dispatch_all`）。Dispatcher の 1 巡はモデルでは追いつきの並びなので、これまでの不変条件と復旧の性質がそのまま成り立つ。
+- **検査**（証明ではない）: チェックポイントの規則（追いつかせられなかった集約を越えて進めない）、複数の集約にまたがる動作、`deferred` での動作を、TypeScript と Python で e2e で確かめている。
+- 証明も検査もして**いない**こと: 巡回が呼ばれ続けること（活性）、`changesSince` の通し番号の順序についての要求をアダプタが満たすこと。

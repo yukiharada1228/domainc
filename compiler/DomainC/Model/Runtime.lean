@@ -692,6 +692,41 @@ theorem mcatch_up {s : MSys Pid Ev R'} (r : MReachable D P s) (i : Pid) (m : M) 
 
 end
 
+/-- Several steps in a row. -/
+inductive MSteps {M : Type} {R' : M → Type} [DecidableEq Pid] [DecidableEq M] (D : DataDecider S C E Ev)
+    (P : (m : M) → Projection Ev (R' m)) : MSys Pid Ev R' → MSys Pid Ev R' → Prop
+  | refl (s : MSys Pid Ev R') : MSteps D P s s
+  | tail {s t u : MSys Pid Ev R'} : MSteps D P s t → MStep D P t u → MSteps D P s u
+
+theorem MSteps.reachable {M : Type} {R' : M → Type} [DecidableEq Pid] [DecidableEq M] {D : DataDecider S C E Ev}
+    {P : (m : M) → Projection Ev (R' m)} {s t : MSys Pid Ev R'} (r : MReachable D P s) (st : MSteps D P s t) :
+    MReachable D P t := by
+  induction st with
+  | refl => exact r
+  | tail _ st ih => exact .step ih st
+
+/-- One round of a dispatcher (ADR-0055): a process catches up each of the
+given read models in turn. Undisturbed, this leaves every one of them the
+projection of the whole stream, whatever was missed before, and does not
+touch the stream. -/
+theorem dispatch_all {M : Type} {R' : M → Type} [DecidableEq Pid] [DecidableEq M] {D : DataDecider S C E Ev}
+    {P : (m : M) → Projection Ev (R' m)} {s : MSys Pid Ev R'} (r : MReachable D P s) (i : Pid) (ms : List M) :
+    ∃ t, MSteps D P s t ∧ t.stream = s.stream ∧
+      ∀ m ∈ ms, (t.rm m).2 = s.stream.length ∧ (t.rm m).1 = (P m).run s.stream := by
+  induction ms with
+  | nil => exact ⟨s, .refl s, rfl, fun _ h => by simp at h⟩
+  | cons m rest ih =>
+    obtain ⟨t, hst, hstream, hrest⟩ := ih
+    obtain ⟨t₁, t₂, t₃, h₁, h₂, h₃, hs₃, hpos, hmodel, hother⟩ := mcatch_up (MSteps.reachable r hst) i m
+    refine ⟨t₃, .tail (.tail (.tail hst h₁) h₂) h₃, by rw [hs₃, hstream], fun m' hm' => ?_⟩
+    by_cases hm : m' = m
+    · subst hm
+      rw [hpos, hmodel, hstream]
+      exact ⟨rfl, rfl⟩
+    · rw [hother m' hm]
+      simp only [List.mem_cons] at hm'
+      exact hrest m' (hm'.resolve_left hm)
+
 /-- Why the position is checked before a notification is applied: applying
 the same notification twice gives a read model that is the projection of no
 history (here: a count of 2 for one event). -/
@@ -875,6 +910,7 @@ inductive Action (C : Type) where
 
 inductive Outcome where
   | read | accepted | rejected | conflict | saved | refused | crashed | lost | duplicate | delivered | stale
+  | dispatched | idle
   deriving DecidableEq, Repr
 
 def Outcome.name : Outcome → String
@@ -882,6 +918,7 @@ def Outcome.name : Outcome → String
   | .conflict => "conflict" | .saved => "saved" | .refused => "refused"
   | .crashed => "crashed" | .lost => "lost" | .duplicate => "duplicate"
   | .delivered => "delivered" | .stale => "stale"
+  | .dispatched => "dispatched" | .idle => "idle"
 
 def exec (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) : Action C → Sys Nat Ev R × Outcome
   | .readStream i => ({ s with procs := upd s.procs i { s.procs i with known := s.stream } }, .read)

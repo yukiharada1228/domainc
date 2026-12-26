@@ -82,7 +82,7 @@ domainc generate --entry Domain.Subscription --arch clean --out app
 domainc generate --entry Domain.Subscription --arch clean --target python --out sub_app
 ```
 
-`domain/`（生成した純粋関数）、`application/`（コマンドごとのユースケース、イベントストアのポート）、`adapters/`（コントローラ、プレゼンタ、メモリ上のイベントストア）、`main`（Composition Root）ができます。フレームワークやデータベースは含みません。Read Model（イベントの fold）とクエリを登録すると、Query 側（クエリのユースケース、Read Model のストアのポート、Projector）も生成します（CQRS。ADR-0048）。生成する手順（版を条件とする追記、position を条件とする Read Model の保存）は Lean でモデル化してあり、並行して実行しても、保存されるイベント列が正当な履歴であること、Read Model が壊れないことを証明しています（モデルについての証明です。ADR-0049）。詳しくは [docs/guide.md](docs/guide.md) の 6 章にあります。
+`domain/`（生成した純粋関数）、`application/`（コマンドごとのユースケース、イベントストアのポート）、`adapters/`（コントローラ、プレゼンタ、メモリ上のイベントストア）、`main`（Composition Root）ができます。フレームワークやデータベースは含みません。Read Model（イベントの fold）とクエリを登録すると、Query 側（クエリのユースケース、Read Model のストアのポート、Projector、Read Model をコマンドから切り離して更新する Dispatcher）も生成します（CQRS。ADR-0048、ADR-0055）。生成する手順（版を条件とする追記、position を条件とする Read Model の保存）は Lean でモデル化してあり、並行して実行しても、保存されるイベント列が正当な履歴であること、Read Model が壊れないことを証明しています（モデルについての証明です。ADR-0049）。詳しくは [docs/guide.md](docs/guide.md) の 6 章にあります。
 
 ## 実ドメインを書く
 自分の業務ドメインを仕様にしてコードを生成し、アプリから使うまでの手順は [docs/guide.md](docs/guide.md) にあります（例: `examples/subscription/`）。不変条件の証明の定型は [docs/proof-recipe.md](docs/proof-recipe.md) にあります。

@@ -363,6 +363,35 @@ theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid E
 
 Read Model のストアがどう壊れても、書き込み側（イベント列と、その不変条件）は影響を受けません。
 
+### Read Model をコマンドから切り離して更新する（Dispatcher。ADR-0055）
+既定では、コマンドがイベントを追記すると、同じ流れで Read Model を更新します。切り離すには、コントローラを `deferred` で作り、同じストアに対する Dispatcher を別に動かします。
+
+```ts
+import { createController, createDispatcher, inMemoryReadModels } from "./app/main.js";
+
+const store = new InMemoryEventStore();            // 実際には、自分のアダプタ
+const readModels = inMemoryReadModels();
+const controller = createController(store, readModels, "deferred");
+const dispatcher = createDispatcher(store, readModels);   // 3 番目の引数にチェックポイントのストア
+
+await controller.startTrial({ aggregateId: "sub-1", plan: "basic", day: 1 });   // accepted, readModelsCurrent: false
+await dispatcher.runOnce();   // { changes: 1, checkpoint: 1, current: true }
+```
+
+```python
+controller = create_controller(store, read_models, "deferred")
+dispatcher = create_dispatcher(store, read_models)
+dispatcher.run_once()
+```
+
+- 1 巡（`runOnce` / `run_once`）は、チェックポイントより後の追記を読み、それが名指す集約の Read Model を追いつかせます。**いつ、何回呼んでも、複数同時に動かしても構いません**（追いつきは冪等で、Read Model は後退しません）。
+- 追いつかせられなかった集約があると、チェックポイントはその手前で止まり、結果の `current` が `false` になります。次の巡回でやり直します。途中で止まっても、飛ばすことはありません。
+- **定期実行は生成しません。** タイマーやジョブから `runOnce` を呼んでください。
+- `deferred` のあいだ、クエリは Dispatcher が追いつかせるまで以前の値を返します（結果の `position` で分かります）。
+- **自分でイベントストアのアダプタを書くとき**: `changesSince(sequence)` / `changes_since(sequence)` を実装します。`sequence` より後の追記を、ストア全体の順序で、増える通し番号つきで返します。ある番号までを返したあとで、それより小さい番号の追記が見えるようになってはいけません（Dispatcher が飛ばします）。SQL の自動採番は、確定の順と番号の順が食い違うことがあるので注意してください。
+- **Read Model を作り直すとき**: Read Model のストアを空にしただけでは、Dispatcher は動きません（新しい追記がないため）。チェックポイントを 0 に戻すか、`Projector.catchUp` を直接呼んでください。
+- チェックポイントのストア（`CheckpointStore`）も、自分のアダプタに差し替えられます。
+
 ### コマンドの送り直し（コマンド ID。ADR-0052）
 タイムアウトやクラッシュのあと、呼び出し側は結果を知らないまま同じコマンドを送り直します。リクエストに `commandId`（空でない文字列）を付けると、同じ ID のコマンドは高々 1 回だけ適用されます。
 

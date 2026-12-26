@@ -146,6 +146,7 @@ def runtimeReadModelObligations : List (String × Name) := [
   ("runtime.model.read_models_consistent", ``DomainC.Runtime.read_models_consistent),
   ("runtime.model.receive_is_apply", ``DomainC.Runtime.receive_is_apply),
   ("runtime.model.mcatch_up", ``DomainC.Runtime.mcatch_up),
+  ("runtime.model.dispatch_all", ``DomainC.Runtime.dispatch_all),
   ("runtime.model.blind_delivery_counts_twice", ``DomainC.Runtime.blind_delivery_counts_twice),
   -- ADR-0054: a damaged read model store
   ("runtime.model.creachable_safe", ``DomainC.Runtime.creachable_safe),
