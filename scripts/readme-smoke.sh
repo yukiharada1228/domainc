@@ -21,6 +21,12 @@ test -f demo/generated-expense/expense.ts
 grep -q '"ir": *"verified"' demo/generated-bank/domainc-manifest.json || { echo "Bank ir is not verified after the README build"; cat demo/generated-bank/domainc-manifest.json; exit 1; }
 grep -q '"emission": *"not_verified"' demo/generated-bank/domainc-manifest.json || { echo "emission must stay not_verified"; exit 1; }
 if grep -qE '^import |require\(' demo/generated/account.ts; then echo "generated code has imports"; exit 1; fi
+# #245: a project-side domain (imports DomainC.Model.DecideOk and
+# DataDecider, as user specs do) from the README build alone
+cp -R examples/approval demo-approval
+rm -rf demo-approval/.domainc demo-approval/app/generated demo-approval/app/dist demo-approval/fixtures
+(cd demo-approval && ../bin/domainc check >/dev/null && ../bin/domainc generate --backend verified --out gen >/dev/null) || { echo "a project-side domain fails after the README build"; exit 1; }
+grep -q '"ir": *"verified"' demo-approval/gen/domainc-manifest.json || { echo "project-side domain: ir is not verified after the README build"; cat demo-approval/gen/domainc-manifest.json; exit 1; }
 # run the generated fixtures on the generated code (test tooling from the main tree)
 tsc="$root/tests/ts/node_modules/.bin/tsc"
 printf '{"extends": "%s/tests/ts/tsconfig.json", "compilerOptions": {"outDir": "js", "rootDir": "generated"}, "include": ["generated/*.ts"]}' "$root" > demo/tsconfig.json
