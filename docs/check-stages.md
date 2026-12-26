@@ -1,0 +1,41 @@
+# scripts/check.sh の段と、その依存
+
+`scripts/check.sh` の段を足す・並べ替えるときに、この表を見て更新してください（#244）。
+
+段には 2 種類あります。
+- **開発者向けのテスト:** リポジトリのビルド（`compiler/.lake/build`、`bin/domainc`）を使ってよい
+- **利用者の環境の再現:** 利用者が手にするもの（パッケージ、README の手順だけでビルドしたもの）だけで動かす。リポジトリや前の段が作ったものに頼ると、利用者の環境で壊れる不具合を見逃す（#239、#245、#246）
+
+再現の段がリポジトリから使ってよいのは、**テスト用の道具**（`tests/ts` の tsc、`tests/differential/fixture_runner.mjs`、`tests/ts/tsconfig.json`）だけです。確かめる対象（パッケージ、CLI、コンパイラのライブラリ、例のプロジェクト、生成コード）は、利用者が手にするものから取ります。
+
+clean な実行（CI、または `compiler/.lake/build` を消した後）では、段は上から順に実行されます。
+
+## 一覧
+
+| # | 段 | 種類 | 作るもの | 読むもの・前の段に頼る箇所 | 判断 |
+|---|---|---|---|---|---|
+| 1 | go vet / go test | 開発者 | Go のビルドキャッシュ | Go のソース | 前の段なし |
+| 2 | package（#239） | 再現の準備 | `dist/domainc-*.tar.gz`、`bin/domainc`、`compiler/.lake/build`（worker とライブラリ `DomainC` 全体） | Lean と Go のソース | ほかの Lean のビルドより先に実行するので、clean な実行では package.sh が自分でビルドしたものだけがパッケージに入る。`package-check.sh` が、DomainC のソースそれぞれの `.olean` を確かめる。`.olean` を 1 つ消したパッケージが拒否されることも、ここで確かめる |
+| 3 | lean build | 開発者 | worker、自己テストの実行ファイル、テストの `.olean` | 段 2 のビルドを再利用する | パッケージは段 2 で作り終えているので、ここで作るテストの `.olean` はパッケージに入らない |
+| 4 | module boundaries | 開発者 | なし | `compiler/DomainC/IR/*.lean` | ソースだけを見る |
+| 5 | proof audit self-test | 開発者 | なし | 段 3 の `audit-selftest` | 段 3 がなければ、実行ファイルがなく失敗する（見逃しではない） |
+| 6 | translation validation self-test | 開発者 | なし | 段 3 の `tv-selftest` | 同上。`--list` が空なら失敗する |
+| 7 | no sorry/admit/native_decide | 開発者 | なし | 信頼側のソース | ソースだけを見る |
+| 8 | domainc check（Domain.Order） | 開発者 | `bin/domainc`（作り直す） | リポジトリの `compiler/`（`DOMAINC_COMPILER_DIR`） | リポジトリのビルドを使うことが目的 |
+| 9 | negative Lean tests | 開発者 | なし | リポジトリの `compiler/`（`lake env lean`） | `.olean` が欠けていれば「意図した理由」と違うエラーになり、失敗する（見逃しではない） |
+| 10 | e2e | 開発者 | `tests/ts/node_modules`（`npm ci`）、一時ディレクトリ | リポジトリの `compiler/`、段 3 のビルド | リポジトリのビルドに対するテスト。`TestStaleBuildRefused` は `examples/order` を書き換えて戻すので、最後に単独で実行する（#216）。Python は `-B` で実行し、バイトコードのキャッシュを使わない（#254: 大きさの変わらない変異を、同じ秒のうちに書くと古い `.pyc` が使われ、変異を見逃していた） |
+| 11 | README quickstart | **再現** | 一時ディレクトリ（作業ツリーの tracked なファイルだけのコピー） | コピーの中で README の手順どおりにビルドする。リポジトリからは段 10 の tsc（道具）だけ | `compiler/.lake` と `node_modules` がないことを最初に確かめる。#245 から、DecideOk を import するプロジェクト側のドメイン（approval）の check と verified 生成も、README のビルドだけで確かめる |
+| 12 | CI job classification | 開発者 | なし | 記録した入力（`scripts/testdata/ci-outcome`） | 前の段なし |
+| 13 | licenses | 開発者 | なし | 段 10 の `tests/ts/node_modules/typescript`、段 2・3 の worker | #247 から、worker がなければ失敗する（以前は、静的リンクと SBOM の照合を黙って飛ばしていた） |
+| 14 | install smoke | **再現** | 一時ディレクトリ | 段 2 のパッケージ。リポジトリからは tsc・fixture runner・tsconfig（道具）だけ | 組み込みのドメインと、パッケージの中の例（booking）を使う |
+| 15 | user smoke | **再現** | 一時ディレクトリ | 段 2 のパッケージ。リポジトリからは tsc（道具）だけ | #246 から、例のプロジェクト（approval、reservation）をパッケージの中からコピーする（以前はリポジトリからコピーしていた） |
+
+## 残している依存と、その理由
+- **再現の段（11、14、15）が、段 10 の `tests/ts/node_modules` の tsc を使う:** tsc は、生成コードの型を検査するテスト用の道具で、利用者のアプリの依存ではない（生成コードは依存なし）。段 10 より前に動かすと、tsc がなく失敗するだけで、見逃しにはならない
+- **段 13 が、段 10 の `node_modules/typescript` を読む:** テストにだけ使う TypeScript のライセンスの確認。なければ失敗する
+- **段 5・6・9・10 が、段 2・3 のビルドを使う:** 開発者向けのテストで、リポジトリのビルドを確かめることが目的。ビルドがなければ失敗する
+
+## 段を足すときに確かめること
+- その段は、開発者向けのテストか、利用者の環境の再現か
+- 再現の段なら、確かめる対象を、パッケージや README の手順だけでビルドしたものから取っているか。リポジトリから取ってよいのは、テスト用の道具だけ
+- 前の段が作ったものがなかったとき、その段は**失敗する**か、**黙って通る**か。黙って通るなら、その段を直す

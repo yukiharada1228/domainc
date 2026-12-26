@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Runs every check required by the plan's Definition of Done (§16) for P0/P1.
+# The stages, what each builds and relies on: docs/check-stages.md (#249).
+# Update it when adding or reordering a stage.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
