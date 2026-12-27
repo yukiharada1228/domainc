@@ -158,30 +158,34 @@ func TestSqliteAdapters(t *testing.T) {
 				}
 			}
 		}
-		if !d.mutate {
-			continue
-		}
-		// the tests notice gateways that leave the requirements
+		// the tests notice gateways that leave the requirements. The mutation of
+		// the race needs a domain where conflicts are certain: it is tried where
+		// the sound gateways were just seen to meet conflicts (d.races); a domain
+		// with few accepted commands may run without any, and would let it pass.
 		for _, mu := range []struct {
 			lang, file string
 			edits      [][2]string
 			by         string // "kit:<check>", "race" or "crash"
+			on         bool   // whether it is tried on this domain
 		}{
 			// an append without the version check (the primary key then refuses the second writer: an error, not a conflict)
-			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "kit:eventStore.conditionalAppend"},
-			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "kit:eventStore.conditionalAppend"},
-			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "race"},
-			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "race"},
+			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "kit:eventStore.conditionalAppend", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "kit:eventStore.conditionalAppend", d.mutate},
+			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "race", d.races && len(d.models) == 2},
+			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "race", d.races && len(d.models) == 2},
 			// a save without the position check
-			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{"if (stored !== expectedPosition)", "if (false)"}}, "kit:readModelStore.billing.conditionalSave"},
-			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{"!= expected_position:", "!= expected_position and False:"}}, "kit:readModelStore.billing.conditionalSave"},
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{"if (stored !== expectedPosition)", "if (false)"}}, "kit:readModelStore.billing.conditionalSave", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{"!= expected_position:", "!= expected_position and False:"}}, "kit:readModelStore.billing.conditionalSave", d.mutate},
 			// a command id that is not recorded
-			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"commandId ?? null", "null"}}, "kit:eventStore.commandIds"},
-			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"(aggregate_id, expected_version, len(events), command_id),", "(aggregate_id, expected_version, len(events), None),"}}, "kit:eventStore.commandIds"},
+			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"commandId ?? null", "null"}}, "kit:eventStore.commandIds", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"(aggregate_id, expected_version, len(events), command_id),", "(aggregate_id, expected_version, len(events), None),"}}, "kit:eventStore.commandIds", d.mutate},
 			// writes that are not one transaction: a process that stops between them leaves a part
-			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{`db.exec("BEGIN IMMEDIATE")`, `db.exec("SELECT 1")`}, {`db.exec("COMMIT")`, `db.exec("SELECT 1")`}, {`db.exec("ROLLBACK")`, `db.exec("SELECT 1")`}}, "crash"},
-			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{`connection.execute("BEGIN IMMEDIATE")`, `connection.execute("SELECT 1")`}, {`connection.execute("COMMIT")`, `connection.execute("SELECT 1")`}, {`connection.execute("ROLLBACK")`, `connection.execute("SELECT 1")`}}, "crash"},
+			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{`db.exec("BEGIN IMMEDIATE")`, `db.exec("SELECT 1")`}, {`db.exec("COMMIT")`, `db.exec("SELECT 1")`}, {`db.exec("ROLLBACK")`, `db.exec("SELECT 1")`}}, "crash", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{`connection.execute("BEGIN IMMEDIATE")`, `connection.execute("SELECT 1")`}, {`connection.execute("COMMIT")`, `connection.execute("SELECT 1")`}, {`connection.execute("ROLLBACK")`, `connection.execute("SELECT 1")`}}, "crash", d.mutate},
 		} {
+			if !mu.on {
+				continue
+			}
 			p := filepath.Join(ws, filepath.FromSlash(mu.file))
 			orig, _ := os.ReadFile(p)
 			mutated := orig
