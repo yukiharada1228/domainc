@@ -8,6 +8,8 @@
 //   crash <dist> <fixtures>   a process is killed (SIGKILL) before its k-th
 //                             SQL statement, for every k; the database is
 //                             inspected, then a new process carries on
+//                             (crash-rebuild: only the k inside the rebuild
+//                             that ends the run)
 //
 //   rebuild <dist> <fixtures> the rows of the read models are damaged with SQL
 //                             (a wrong position; data that cannot be read),
@@ -213,17 +215,19 @@ if (mode === "worker-crash") {
     console.log(JSON.stringify({ done: i, status: vm.status }));
   }
   // ... and, after the commands, a rebuild (ADR-0059: a discard is two writes)
+  console.log(JSON.stringify({ rebuildAt: counter.n }));
   if (names.length > 0) await new (await load("application", "read_models.js")).Projector(stores.events, stores.readModels).rebuild(id);
   console.log(JSON.stringify({ statements: counter.n }));
   process.exit(0);
 }
 
-if (mode === "crash") {
+// crash-rebuild: only the kill points inside the rebuild (to try a mutation of the discard without the whole run)
+if (mode === "crash" || mode === "crash-rebuild") {
   const problems = [];
   const run = (path, killAt, start) => {
     const r = spawnSync(process.execPath, [self, "worker-crash", dist, fixturesPath, path, String(killAt), String(start)], { encoding: "utf8" });
     const lines = r.stdout.trim() === "" ? [] : r.stdout.trim().split("\n").map((l) => JSON.parse(l));
-    return { killed: r.signal === "SIGKILL", code: r.status, done: lines.filter((l) => l.done !== undefined), statements: lines.find((l) => l.statements !== undefined)?.statements, stderr: r.stderr };
+    return { killed: r.signal === "SIGKILL", code: r.status, done: lines.filter((l) => l.done !== undefined), statements: lines.find((l) => l.statements !== undefined)?.statements, rebuildAt: lines.find((l) => l.rebuildAt !== undefined)?.rebuildAt, stderr: r.stderr };
   };
   const state = async (path) => {
     const db = open(path);
@@ -270,7 +274,7 @@ if (mode === "crash") {
   let killedRuns = 0;
   let midCommand = 0;
   let inRebuild = 0;
-  for (let k = 1; k <= ref.statements; k++) {
+  for (let k = mode === "crash" ? 1 : ref.rebuildAt + 1; k <= ref.statements; k++) {
     const path = tmp();
     const first = run(path, k, 0);
     if (!first.killed) {
@@ -319,7 +323,7 @@ if (mode === "crash") {
     });
   }
   // (without read models a command executes nothing after its commit: there is no such point)
-  if (midCommand === 0 && names.length > 0) problems.push("no kill point fell after a commit (the test did not stop a process between a commit and its reply)");
+  if (mode === "crash" && midCommand === 0 && names.length > 0) problems.push("no kill point fell after a commit (the test did not stop a process between a commit and its reply)");
   if (inRebuild === 0 && names.length > 0) problems.push("no kill point fell between the discard and the save of the rebuild");
   console.log(JSON.stringify({ ok: problems.length === 0, problems: problems.slice(0, 10), commands: ref.done.length, accepted, statements: ref.statements, killedRuns, appliedButNotReplied: midCommand }));
   process.exit(0);
