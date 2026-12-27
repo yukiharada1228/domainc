@@ -185,7 +185,7 @@ func TestSqliteAdapters(t *testing.T) {
 		for _, mu := range []struct {
 			lang, file string
 			edits      [][2]string
-			by         string // "kit:<check>", "race" or "crash"
+			by         string // "kit:<check>", or a mode of sqlite_processes
 			on         bool   // whether it is tried on this domain
 		}{
 			// an append without the version check (the primary key then refuses the second writer: an error, not a conflict)
@@ -216,8 +216,8 @@ func TestSqliteAdapters(t *testing.T) {
 			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{`DO UPDATE SET generation = generation + 1`, `DO UPDATE SET generation = generation`}, {`VALUES (?, ?, 1)`, `VALUES (?, ?, 0)`}}, "stale", d.mutate},
 			// ... and a discard whose two writes are not one transaction: a process that
 			// stops between them leaves the read model removed in its old generation
-			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{"\n        (0, sqlite_js_1.transaction)(this.db, () => {", "\n        ((_db, body) => body())(this.db, () => {"}}, "crash", d.mutate},
-			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{"\n        transaction(self._connection, body)", "\n        body()"}}, "crash", d.mutate},
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{"\n        (0, sqlite_js_1.transaction)(this.db, () => {", "\n        ((_db, body) => body())(this.db, () => {"}}, "crash-rebuild", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{"\n        transaction(self._connection, body)", "\n        body()"}}, "crash-rebuild", d.mutate},
 			// writes that are not one transaction: a process that stops between them leaves a part
 			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{`db.exec("BEGIN IMMEDIATE")`, `db.exec("SELECT 1")`}, {`db.exec("COMMIT")`, `db.exec("SELECT 1")`}, {`db.exec("ROLLBACK")`, `db.exec("SELECT 1")`}}, "crash", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{`connection.execute("BEGIN IMMEDIATE")`, `connection.execute("SELECT 1")`}, {`connection.execute("COMMIT")`, `connection.execute("SELECT 1")`}, {`connection.execute("ROLLBACK")`, `connection.execute("SELECT 1")`}}, "crash", d.mutate},

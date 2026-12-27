@@ -9,7 +9,9 @@ show: the conformance kit's own checks run in one process.
   crash <parent> <package> <fixtures>   a process is killed (SIGKILL) before its
                                         k-th SQL statement, for every k; the
                                         database is inspected, then a new
-                                        process carries on
+                                        process carries on (crash-rebuild:
+                                        only the k inside the rebuild that
+                                        ends the run)
 
   rebuild <parent> <package> <fixtures> the rows of the read models are damaged
                                         with SQL (a wrong position; data that
@@ -286,6 +288,7 @@ def worker_crash():
         # a line per finished command: what the client of this process knows
         print(json.dumps({"done": i, "status": vm["status"]}), flush=True)
     # ... and, after the commands, a rebuild (ADR-0059: a discard is two writes)
+    print(json.dumps({"rebuildAt": connection.n}), flush=True)
     if names:
         mod("application.read_models").Projector(stores.events, stores.read_models).rebuild(IDENT)
     print(json.dumps({"statements": connection.n}), flush=True)
@@ -300,7 +303,15 @@ def crash():
         )
         lines = [json.loads(line) for line in r.stdout.strip().splitlines()]
         statements = next((x["statements"] for x in lines if "statements" in x), None)
-        return {"killed": r.returncode == -signal.SIGKILL, "code": r.returncode, "done": [x for x in lines if "done" in x], "statements": statements, "stderr": r.stderr}
+        rebuild_at = next((x["rebuildAt"] for x in lines if "rebuildAt" in x), None)
+        return {
+            "killed": r.returncode == -signal.SIGKILL,
+            "code": r.returncode,
+            "done": [x for x in lines if "done" in x],
+            "statements": statements,
+            "rebuildAt": rebuild_at,
+            "stderr": r.stderr,
+        }
 
     def state(path):
         connection = raw(path)
@@ -344,7 +355,7 @@ def crash():
     if accepted < 3:
         problems.append("the script accepts only %d commands" % accepted)
     killed_runs = mid_command = in_rebuild = 0
-    for k in range(1, ref["statements"] + 1):
+    for k in range(1 if mode == "crash" else ref["rebuildAt"] + 1, ref["statements"] + 1):
         path = tmp()
         first = run(path, k, 0)
         if not first["killed"]:
@@ -401,7 +412,7 @@ def crash():
             if not (d["status"] == r or (d["done"] == nxt and r == "accepted" and d["status"] == "duplicate")):
                 problems.append("%s: command %d returned %s, the uninterrupted run %s" % (where, d["done"], d["status"], r))
     # (without read models a command executes nothing after its commit: there is no such point)
-    if mid_command == 0 and names:
+    if mode == "crash" and mid_command == 0 and names:
         problems.append("no kill point fell after a commit (the test did not stop a process between a commit and its reply)")
     if in_rebuild == 0 and names:
         problems.append("no kill point fell between the discard and the save of the rebuild")
@@ -687,6 +698,8 @@ def legacy():
 {
     "race": race,
     "crash": crash,
+    # only the kill points inside the rebuild (to try a mutation of the discard without the whole run)
+    "crash-rebuild": crash,
     "rebuild": rebuild,
     "stale": stale,
     "legacy": legacy,
