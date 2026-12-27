@@ -361,7 +361,7 @@ theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid E
 | イベントストア | 版は、イベントの件数に等しい | Read Model の position と合わなくなる | `eventStore.versionCountsEvents` |
 | イベントストア | 保存したものは失われない | 復旧できない（真実の源） | `eventStore.durable`（`reopen` を渡したとき） |
 | Read Model のストア | 保存は、position が期待どおりのときだけ行う。モデルと position は一緒に保存する | 古い Projection が新しいものを上書きする | `readModelStore.<名前>.conditionalSave` |
-| Read Model のストア | 壊れたら（保存が途中で止まった、など）、検出して作り直す | 追いつきでは直らない（position を信じるため）。**ストアを空にし、古いスナップショットを持つ処理を止めてから追いつかせれば、直る** | **検査できない**（空にできることだけ: `readModelStore.<名前>.clear`） |
+| Read Model のストア | 壊れたら（保存が途中で止まった、など）、検出して作り直す | 追いつきでは直らない（position を信じるため）。**作り直せば直る**（下の「Read Model を作り直す」） | 検出は**検査できない**。作り直しに使う `discard` は `readModelStore.<名前>.discard` |
 
 Read Model のストアがどう壊れても、書き込み側（イベント列と、その不変条件）は影響を受けません。
 
@@ -391,8 +391,32 @@ dispatcher.run_once()
 - **定期実行は生成しません。** タイマーやジョブから `runOnce` を呼んでください。
 - `deferred` のあいだ、クエリは Dispatcher が追いつかせるまで以前の値を返します（結果の `position` で分かります）。
 - **自分でイベントストアのアダプタを書くとき**: `changesSince(sequence)` / `changes_since(sequence)` を実装します。`sequence` より後の追記を、ストア全体の順序で、増える通し番号つきで返します。ある番号までを返したあとで、それより小さい番号の追記が見えるようになってはいけません（Dispatcher が飛ばします）。SQL の自動採番は、確定の順と番号の順が食い違うことがあるので注意してください。
-- **Read Model を作り直すとき**: Read Model のストアを空にしただけでは、Dispatcher は動きません（新しい追記がないため）。チェックポイントを 0 に戻すか、`Projector.catchUp` を直接呼んでください。
+- **Read Model を作り直すとき**: `Projector.rebuild` / `rebuildAll` を使います（下の「Read Model を作り直す」）。Read Model のストアを自分で空にしただけでは、Dispatcher は動きません（新しい追記がないため）。
 - チェックポイントのストア（`CheckpointStore`）も、自分のアダプタに差し替えられます。
+
+### Read Model を作り直す（ADR-0058）
+Read Model が壊れたとき（position が実際より進んでいる、モデルが違う、保存した行が読めない）、追いつき（`catchUp`）では直りません。保存されている position を信じるからです。捨てて、最初のイベントから作り直します。
+
+```ts
+import { Projector } from "./app/application/read_models.js";
+
+const projector = new Projector(stores.events, stores.readModels);
+await projector.rebuild("sub-1");      // この集約の Read Model を捨てて、作り直す。true: すべて最新になった
+await projector.rebuildAll();          // イベントストアにあるすべての集約。{ aggregates: 12, current: true }
+```
+
+```python
+projector = Projector(stores.events, stores.read_models)
+projector.rebuild("sub-1")
+projector.rebuild_all()                # (12, True)
+```
+
+- 作り直したあとの Read Model は、イベント列全体の Projection です（モデルで証明しています。`Runtime.rebuild_recovers`。保存されていた値がどう壊れていても成り立ちます）。イベント列には触れません。
+- **壊れているあいだに Read Model を読んだ処理が、まだ動いていないことを確かめてください。** そういう処理は、作り直しのあとで、壊れた値の上に保存することがあります（`Runtime.damaged_snapshot_survives_rebuild`）。生成したコードは呼び出しをまたいで値を持たないので、実行中のコマンドや Dispatcher の巡回が終わるのを待てば足ります。
+- 作り直しのあいだ、クエリは「まだ何も適用されていない」状態か、途中の値を返すことがあります（結果の `position` で分かります）。
+- 壊れていることの検出は、生成しません。いつ作り直すかは、自分で決めます。
+- **自分で Read Model のストアのアダプタを書くとき**: `discard(aggregateId)` / `discard(aggregate_id)` を実装します。その集約の Read Model を、中身を読まずに取り除きます。`discard` のないストアでは、`rebuild` は例外を送出します（それ以外の動作は、これまでどおりです）。
+- `rebuildAll` には、イベントストアの `changesSince` が要ります。
 
 ### SQLite に保存する（ADR-0057）
 `--arch clean` は、SQLite のストア（イベントストア、Read Model のストア、チェックポイントのストア）も生成します。依存は増えません（Python は標準ライブラリの `sqlite3`。TypeScript の生成物は SQLite のモジュールを import せず、接続を受け取ります）。
@@ -507,7 +531,7 @@ domainc testgen --entry Domain.Subscription --runtime          # fixtures/subscr
 
 - **検査すること**: トレースの再生（`traces`。生成した層を自分のストアの上で動かし、各手のあとのストアの中身をモデルと照合する）と、上の表の要件ごとの検査（ストアを直接呼ぶ。同時の書き込みは、6 つの書き手で起こす）。コマンド ID（`eventStore.commandIds`）、追記の一覧（`eventStore.changes`）、チェックポイント（`checkpointStore.roundTrip`）も検査します。
 - **`reopen` を渡すと**: 耐久性の検査を行います。同時の書き込みの検査は、書き手ごとに開き直したストア（別の接続）で行います。データベースのアダプタでは、渡してください。渡さないと、1 つの接続の中の排他しか検査されません。
-- **トレースに必要なもの**: イベントストアの `findCommand`、Read Model があれば `changesSince`。ないと、トレースは再生されず、`traces` が `failed` になります（要件ごとの検査は行います）。
+- **トレースに必要なもの**: イベントストアの `findCommand`、Read Model があれば `changesSince` と、Read Model のストアの `discard`（トレースが Read Model を壊して作り直すため）。ないと、トレースは再生されず、`traces` が `failed` になります（要件ごとの検査は行います）。
 - **検査できないこと**: 書き込みの途中で処理が止まったときに何が残るか。壊れた Read Model を検出できるか。`changesSince` が、あとから小さい番号を見せないか（並行するトランザクションの確定の順）。電源断のあとに残るか。これらは、アダプタごとに確かめてください。
 - **これは検査で、証明ではありません。** 合格しても、要件を満たす保証にはなりません。Python の同時の書き込みの検査は、スレッドを使います。ストアは、複数のスレッドから呼べるか、`reopen` で別の接続を返せる必要があります。
 - 道具は実行時の依存を増やしません。本番のコードからは import しないでください（どの層も `conformance/` に依存しません）。

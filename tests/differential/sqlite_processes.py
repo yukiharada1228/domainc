@@ -11,7 +11,11 @@ show: the conformance kit's own checks run in one process.
                                         database is inspected, then a new
                                         process carries on
 
-Both print one JSON line: {"ok": ..., "problems": [...], ...}.
+  rebuild <parent> <package> <fixtures> the rows of the read models are damaged
+                                        with SQL (a wrong position; data that
+                                        cannot be read), then rebuilt (ADR-0058)
+
+All print one JSON line: {"ok": ..., "problems": [...], ...}.
 (worker-race / worker-crash are the child processes.)
 """
 import dataclasses
@@ -380,4 +384,58 @@ def crash():
     )
 
 
-{"race": race, "crash": crash, "worker-race": worker_race, "worker-crash": worker_crash}[mode]()
+# ---------------------------------------------------------------- rebuild
+def rebuild():
+    problems = []
+    if not names:
+        print(json.dumps({"ok": True, "problems": [], "aggregates": 0}))
+        return
+    path = tmp()
+    connection = raw(path)
+    stores = app.sqlite_stores(connection)
+    controller = controller_of(stores)
+    projector = mod("application.read_models").Projector(stores.events, stores.read_models)
+    script = script_of()
+    for a in ("x", "y"):
+        for i, c in enumerate(script):
+            controller.dispatch(c[0], request(c, a, "c%d" % i))
+    sound = {a: read_models_of(stores.read_models, a) for a in ("x", "y")}
+    version = stores.events.load("x").version
+    if version == 0 or sound["x"] != projected(stores, "x"):
+        problems.append("before the damage the read models are not the projection of the stream")
+    # damage, behind the back of the gateways: x claims a position it never reached, y cannot be read at all
+    connection.execute("UPDATE domainc_read_models SET position = position + 5 WHERE aggregate_id = ?", ("x",))
+    connection.execute("UPDATE domainc_read_models SET data = ? WHERE aggregate_id = ?", ("{ not json", "y"))
+    if read_models_of(stores.read_models, "x") == sound["x"]:
+        problems.append("the damage to x was not stored")
+    # catching up trusts the position: it reports x as current and leaves it damaged
+    if not projector.catch_up("x") or read_models_of(stores.read_models, "x") == sound["x"]:
+        problems.append("catching up repaired x (it is expected not to)")
+    try:
+        read_models_of(stores.read_models, "y")
+        problems.append("the damaged row of y could be read")
+    except Exception:  # noqa: BLE001 - the row cannot be read
+        pass
+    # rebuild x: the projection again; y is untouched
+    if not projector.rebuild("x") or read_models_of(stores.read_models, "x") != sound["x"]:
+        problems.append("after rebuilding x its read models are not the projection of its stream")
+    # rebuild everything: also the row that cannot be read (it is deleted without being read)
+    everything = projector.rebuild_all()
+    if tuple(everything) != (2, True):
+        problems.append("rebuild_all returned %r" % (everything,))
+    for a in ("x", "y"):
+        got = read_models_of(stores.read_models, a)
+        if got != sound[a] or got != projected(stores, a):
+            problems.append("after rebuild_all the read models of %s are not the projection of its stream" % a)
+    # the stream was never touched, and another connection sees the rebuilt read models
+    if stores.events.load("x").version != version:
+        problems.append("the stream changed")
+    connection.close()
+    again = app.sqlite_stores(raw(path))
+    for a in ("x", "y"):
+        if read_models_of(again.read_models, a) != sound[a]:
+            problems.append("another connection does not see the rebuilt read models of %s" % a)
+    print(json.dumps({"ok": not problems, "problems": problems[:10], "aggregates": everything[0], "version": version}, sort_keys=True))
+
+
+{"race": race, "crash": crash, "rebuild": rebuild, "worker-race": worker_race, "worker-crash": worker_crash}[mode]()

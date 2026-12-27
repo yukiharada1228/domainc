@@ -40,3 +40,7 @@ class SqliteReadModelStore(Generic[M]):
             return True
 
         return transaction(self._connection, body)
+
+    def discard(self, aggregate_id: str) -> None:
+        """Deletes the row without reading it (it may not be readable)."""
+        self._connection.execute("DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?", (self._name, aggregate_id))

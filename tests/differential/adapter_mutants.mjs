@@ -27,6 +27,10 @@ class MapStore {
     this.snapshots.set(a, this.kind === "positionApart" ? { model: snapshot.model, position: expected + 1 } : snapshot);
     return true;
   }
+  async discard(a) {
+    // a discard that leaves the snapshot: a rebuild then starts from the damage
+    if (this.kind !== "discardKeepsSnapshot") this.snapshots.delete(a);
+  }
 }
 
 export function subjects(kit) {
@@ -38,7 +42,7 @@ export function subjects(kit) {
   const withModels = (kind) => async () => {
     const set = await kit.inMemory();
     let stores = Object.fromEntries(names(set).map((n) => [n, new MapStore(kind)]));
-    const readModels = Object.fromEntries(names(set).map((n) => [n, { load: (a) => stores[n].load(a), save: (a, e, s) => stores[n].save(a, e, s) }]));
+    const readModels = Object.fromEntries(names(set).map((n) => [n, { load: (a) => stores[n].load(a), save: (a, e, s) => stores[n].save(a, e, s), discard: (a) => stores[n].discard(a) }]));
     return {
       ...set,
       readModels,
@@ -147,6 +151,12 @@ export function subjects(kit) {
     unconditionalSave: withModels("unconditionalSave"),
     racySave: withModels("racySave"),
     positionApart: withModels("positionApart"),
+    discardKeepsSnapshot: withModels("discardKeepsSnapshot"),
+    // a store that cannot discard cannot run the traces (they rebuild): said, not skipped
+    withoutDiscard: async () => {
+      const set = await withModels("sound")();
+      return { ...set, readModels: Object.fromEntries(Object.entries(set.readModels ?? {}).map(([n, st]) => [n, { load: (a) => st.load(a), save: (a, e, sn) => st.save(a, e, sn) }])) };
+    },
     clearKeepsSnapshots: async () => ({ ...(await withModels("sound")()), clearReadModels: async () => {} }),
     // --- checkpoint store
     oneCheckpointForAll: async () => {

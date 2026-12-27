@@ -911,6 +911,8 @@ inductive Action (C : Type) where
 inductive Outcome where
   | read | accepted | rejected | conflict | saved | refused | crashed | lost | duplicate | delivered | stale
   | dispatched | idle
+  /-- ADR-0058: the stored read model was damaged; a process rebuilt it. -/
+  | damaged | rebuilt
   deriving DecidableEq, Repr
 
 def Outcome.name : Outcome → String
@@ -919,6 +921,7 @@ def Outcome.name : Outcome → String
   | .crashed => "crashed" | .lost => "lost" | .duplicate => "duplicate"
   | .delivered => "delivered" | .stale => "stale"
   | .dispatched => "dispatched" | .idle => "idle"
+  | .damaged => "damaged" | .rebuilt => "rebuilt"
 
 def exec (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) : Action C → Sys Nat Ev R × Outcome
   | .readStream i => ({ s with procs := upd s.procs i { s.procs i with known := s.stream } }, .read)
@@ -1258,6 +1261,85 @@ theorem iexecAll_reachable {K : Type} [DecidableEq K] (D : DataDecider S C E Ev)
     · rw [h]; exact r
     · exact .step r h
 
+/-! ## Rebuilding a read model (ADR-0058)
+
+Catching up trusts the stored position, so it does not repair a damaged read
+model (`corrupt_position_defeats_catch_up`). The operation that does: a
+process discards the stored read model and catches up from nothing.
+`rebuild` is that operation, made of actions of the model (the loss of the
+read model, then read the snapshot, read the stream, save).
+
+* `rebuild_recovers`: whatever was stored, and whatever the processes hold,
+  the read model is afterwards the projection of the whole stream, at the
+  position of its end; the stream is untouched.
+* `rebuild_restores_inv`: if no other process still holds a snapshot taken
+  from the damaged read model, every invariant of the model holds again.
+* `damaged_snapshot_survives_rebuild`: that condition is needed. A process
+  that read the damaged read model before the rebuild can save it again. -/
+
+/-- Process `i` discards the stored read model and catches up from nothing. -/
+def rebuild (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (i : Nat) : Sys Nat Ev R :=
+  execAll D P s [.loseReadModel, .readSnap i, .readStream i, .save i]
+
+/-- What a rebuild leaves: the stream as it was, the read model the projection
+of all of it, and the rebuilding process with the stream and no snapshot. -/
+theorem rebuild_eq (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (i : Nat) :
+    rebuild D P s i = { stream := s.stream, rm := (P.run s.stream, s.stream.length),
+                        procs := upd s.procs i { known := s.stream, snap := (P.initial, 0) } } := by
+  have hp : upd (upd s.procs i { s.procs i with snap := (P.initial, 0) }) i { known := s.stream, snap := (P.initial, 0) }
+      = upd s.procs i { known := s.stream, snap := (P.initial, 0) } := by
+    funext j
+    by_cases hj : j = i <;> simp [upd, hj]
+  simp [rebuild, execAll, exec, upd, advanced, Projection.run]
+  exact hp
+
+/-- Rebuild: from any state at all (any damage to the stored read model, any
+snapshots in the hands of the processes), the read model is afterwards the
+projection of the whole stream, at the position of its end. The stream is
+untouched. -/
+theorem rebuild_recovers (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (i : Nat) :
+    (rebuild D P s i).stream = s.stream ∧ (rebuild D P s i).rm = (P.run s.stream, s.stream.length) := by
+  rw [rebuild_eq]
+  exact ⟨rfl, rfl⟩
+
+/-- The actions of `exec` keep a state reachable when the read model store
+can be damaged. -/
+theorem execAll_creachable (D : DataDecider S C E Ev) (P : Projection Ev R) {s : Sys Nat Ev R}
+    (r : CReachable D P s) (as : List (Action C)) : CReachable D P (execAll D P s as) := by
+  induction as generalizing s with
+  | nil => exact r
+  | cons a as ih =>
+    simp only [execAll, List.foldl_cons]
+    apply ih
+    rcases exec_sound D P s a with h | h
+    · rw [h]; exact r
+    · exact .step r (.inl h)
+
+/-- A rebuild is made of steps of the model. -/
+theorem rebuild_creachable (D : DataDecider S C E Ev) (P : Projection Ev R) {s : Sys Nat Ev R}
+    (r : CReachable D P s) (i : Nat) : CReachable D P (rebuild D P s i) :=
+  execAll_creachable D P r _
+
+/-- After a rebuild, if the other processes hold no snapshot of a damaged
+read model (they were restarted, or took their snapshots from a sound one),
+the whole invariant holds again: from here on the read model is, and stays,
+the projection of a valid prefix of the stream. -/
+theorem rebuild_restores_inv {D : DataDecider S C E Ev} {P : Projection Ev R} {s : Sys Nat Ev R}
+    (h : StreamInv D s) (i : Nat) (hs : ∀ j, j ≠ i → Consistent D P s.stream (s.procs j).snap) :
+    Inv D P (rebuild D P s i) := by
+  rw [rebuild_eq]
+  refine { valid := h.valid, known := fun j => ?_, knownValid := fun j => ?_, rm := ?_, snap := fun j => ?_ }
+  · by_cases hj : j = i
+    · simp [upd, hj]
+    · simpa [upd, hj] using h.known j
+  · by_cases hj : j = i
+    · simpa [upd, hj] using h.valid
+    · simpa [upd, hj] using h.knownValid j
+  · exact ⟨Nat.le_refl _, by simp, by simpa using h.valid⟩
+  · by_cases hj : j = i
+    · simpa [upd, hj] using consistent_initial (D := D) (P := P) s.stream
+    · simpa [upd, hj] using hs j hj
+
 /-! ### The problem and its fix, on a counter -/
 
 /-- A counter: every command is accepted and adds one event. -/
@@ -1289,5 +1371,20 @@ theorem corrupt_position_defeats_catch_up :
     (execAll counter count s [.readSnap 0, .readStream 0, .save 0]).rm = (5, 1) ∧ count.run [()] ≠ 5 := by
   intro count s
   exact ⟨rfl, by decide⟩
+
+/-- The condition of `rebuild_restores_inv` is needed: a process that read
+the damaged read model before the rebuild still holds it, and saves on top of
+it when its position fits. (Stored: model 5 at position 1. Process 1 reads it;
+process 0 rebuilds, giving the projection 1, and appends a second event;
+process 1 reads the stream and saves: model 6 at position 2, where the
+projection is 2.) -/
+theorem damaged_snapshot_survives_rebuild :
+    let count : Projection Unit Nat := { initial := 0, apply := fun n _ => n + 1 }
+    let s : Sys Nat Unit Nat := { stream := [()], rm := (5, 1), procs := fun _ => fresh count }
+    let rebuilt := rebuild counter count (execAll counter count s [.readSnap 1]) 0
+    rebuilt.rm = (1, 1) ∧
+      (execAll counter count rebuilt [.command 0 (), .readStream 1, .save 1]).rm = (6, 2) ∧ count.run [(), ()] = 2 := by
+  intro count s rebuilt
+  exact ⟨rfl, rfl, rfl⟩
 
 end DomainC.Runtime

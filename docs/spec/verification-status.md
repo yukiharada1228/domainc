@@ -114,3 +114,8 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 ## SQLite のアダプタ（ADR-0057）
 - **検査**（証明ではない）: 生成した SQLite のストアが、検査の道具の全トレースと、外から行える全検査に合格する（TypeScript・Python、別の接続からの同時の書き込みと耐久性を含む）。4 プロセスからの同時の書き込みで、イベント列が受理されたコマンドの列に一致する。プロセスをすべての SQL 文の直前で強制終了しても、データベースはモデルの到達できる状態にあり、同じコマンド ID で送り直して続ければ、止めなかった実行と同じ結果になる。版の確認・position の確認・コマンド ID の記録・トランザクションを外す変異が検出される。
 - 検査して**いない**こと: 電源断・OS のクラッシュ、ネットワーク上のファイルシステム、TypeScript と Python のあいだでのデータベースの共用、仕様を変えたあとの保存済みのイベント。SQLite そのものは信頼している。
+
+## Read Model の作り直し（ADR-0058）
+- 証明済み（Lean kernel、公理は `propext`・`Quot.sound`）: どんな状態からでも、作り直し（Read Model を捨てて、読む・読む・保存）のあとの Read Model は、イベント列全体の Projection である（`rebuild_recovers`）。ほかの処理が壊れたスナップショットを持っていなければ、モデルの不変条件が戻る（`rebuild_restores_inv`）。持っていれば、壊れた値が書き戻されうる（`damaged_snapshot_survives_rebuild`。反例）。
+- **検査**（証明ではない）: 生成した `Projector.rebuild` が、モデルの `rebuild` と同じ結果になること（壊す手と作り直す手を含むトレース。TypeScript・Python、メモリ上のストアと SQLite）。SQLite の行を SQL で直接壊しても（position の改変、読めないデータ）、作り直しで Projection に戻ること。
+- 証明も検査もして**いない**こと: 壊れていることの検出、作り直しの最中にほかの書き手が動く場合の活性、件数が多いときの `rebuildAll`。

@@ -32,6 +32,7 @@ func TestSqliteAdapters(t *testing.T) {
 		Statements, KilledRuns         int
 		AppliedButNotReplied, Commands int
 		OneId                          []string
+		Aggregates                     int
 	}
 	parse := func(out []byte) result {
 		var r result
@@ -135,7 +136,7 @@ func TestSqliteAdapters(t *testing.T) {
 				}
 			}
 			for _, m := range d.models {
-				for _, c := range []string{"conditionalSave", "durable", "clear"} {
+				for _, c := range []string{"conditionalSave", "durable", "clear", "discard"} {
 					if r.Checks["readModelStore."+m+"."+c] != "passed" {
 						t.Errorf("%s %s: check readModelStore.%s.%s did not run: %v", d.name, lang, m, c, r.Checks)
 					}
@@ -148,6 +149,14 @@ func TestSqliteAdapters(t *testing.T) {
 			}
 			if d.races && race.Conflict == 0 {
 				t.Errorf("%s %s: no command met a conflict (no race took place): %+v", d.name, lang, race)
+			}
+			// ADR-0058: read models damaged with SQL behind the gateways (a wrong
+			// position; a row that cannot be read) are rebuilt from the events
+			if rebuilt := processes(lang, "rebuild"); !rebuilt.Ok || (len(d.models) > 0 && rebuilt.Aggregates != 2) {
+				t.Errorf("%s %s: rebuilding damaged read models: %+v", d.name, lang, rebuilt)
+			}
+			if len(d.models) > 0 && r.Checks["layers.rebuild"] != "passed" {
+				t.Errorf("%s %s: check layers.rebuild did not run: %v", d.name, lang, r.Checks)
 			}
 			// a process killed before each of its SQL statements
 			if d.crash {
@@ -178,6 +187,11 @@ func TestSqliteAdapters(t *testing.T) {
 			// a command id that is not recorded
 			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"commandId ?? null", "null"}}, "kit:eventStore.commandIds"},
 			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"(aggregate_id, expected_version, len(events), command_id),", "(aggregate_id, expected_version, len(events), None),"}}, "kit:eventStore.commandIds"},
+			// ADR-0058: a discard that deletes nothing leaves the damage for the rebuild to start from
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "kit:readModelStore.billing.discard"},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "kit:readModelStore.billing.discard"},
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "rebuild"},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "rebuild"},
 			// writes that are not one transaction: a process that stops between them leaves a part
 			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{`db.exec("BEGIN IMMEDIATE")`, `db.exec("SELECT 1")`}, {`db.exec("COMMIT")`, `db.exec("SELECT 1")`}, {`db.exec("ROLLBACK")`, `db.exec("SELECT 1")`}}, "crash"},
 			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{`connection.execute("BEGIN IMMEDIATE")`, `connection.execute("SELECT 1")`}, {`connection.execute("COMMIT")`, `connection.execute("SELECT 1")`}, {`connection.execute("ROLLBACK")`, `connection.execute("SELECT 1")`}}, "crash"},
@@ -199,7 +213,8 @@ func TestSqliteAdapters(t *testing.T) {
 				detected = !r.Ok && r.Checks[check] == "failed"
 			} else {
 				r := processes(mu.lang, mu.by)
-				detected = !r.Ok && len(r.Problems) > 0
+				// (a harness that stops on an exception of the gateways prints nothing: also not ok)
+				detected = !r.Ok
 			}
 			os.WriteFile(p, orig, 0o644)
 			if !detected {

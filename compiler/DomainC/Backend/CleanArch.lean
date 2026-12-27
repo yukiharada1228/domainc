@@ -552,9 +552,14 @@ export interface ReadModelStore<M> {
   when another writer got in first: an older projection never overwrites a
   newer one. The model and its position are stored together. If a save can
   be torn, or the stored read model is damaged in any other way, catching up
-  does not repair it (the position is trusted): clear the store and catch up
-  again (the read model is rebuilt from the events). */
+  does not repair it (the position is trusted): rebuild it
+  (`Projector.rebuild`: discard it and catch up from the first event). */
   save(aggregateId: string, expectedPosition: number, snapshot: ReadModelSnapshot<M>): Promise<boolean>;
+  /** Removes the stored read model of the aggregate, whatever it is: `load`
+  then answers `undefined`, and a save expecting position 0 is accepted.
+  Required only to rebuild a read model (ADR-0058; `Projector.rebuild`
+  refuses a store without it). */
+  discard?(aggregateId: string): Promise<void>;
 }
 "
 
@@ -573,6 +578,10 @@ export class InMemoryReadModelStore<M> implements ReadModelStore<M> {
     if ((this.snapshots.get(aggregateId)?.position ?? 0) !== expectedPosition) return false;
     this.snapshots.set(aggregateId, snapshot);
     return true;
+  }
+
+  async discard(aggregateId: string): Promise<void> {
+    this.snapshots.delete(aggregateId);
   }
 }
 "
@@ -649,9 +658,35 @@ export class Projector implements ReadModelUpdater {
   "    return current;
   }
 
-  /** Brings the read models of the aggregate up to date from the event store (after a failure, or to rebuild them). */
+  /** Brings the read models of the aggregate up to date from the event store
+  (after a failure). It trusts the stored position: it does not repair a
+  damaged read model. */
   catchUp(aggregateId: string): Promise<boolean> {
     return this.project(aggregateId, -1, []);
+  }
+
+  /** Rebuilds the read models of the aggregate (ADR-0058): discards what is
+  stored, whatever it is, and catches up from the first event. Afterwards the
+  read models are the projection of the whole stream (if nobody else wrote in
+  between). Stop, or let finish, whatever may still hold a snapshot of the
+  damaged read model: it could save it again. Returns whether every read
+  model is up to date. */
+  async rebuild(aggregateId: string): Promise<boolean> {
+    const stores: ReadonlyArray<{ discard?(aggregateId: string): Promise<void> }> = [" ++ ", ".intercalate (m.readModels.map fun r => s!"this.stores.{r.name}") ++ "];
+    for (const store of stores) {
+      if (store.discard === undefined) throw new Error(\"a read model store cannot discard a read model (discard is missing)\");
+    }
+    for (const store of stores) await store.discard?.(aggregateId);
+    return this.catchUp(aggregateId);
+  }
+
+  /** Rebuilds the read models of every aggregate the event store lists. */
+  async rebuildAll(): Promise<{ readonly aggregates: number; readonly current: boolean }> {
+    if (this.events.changesSince === undefined) throw new Error(\"the event store does not list its changes (changesSince is missing)\");
+    const ids = new Set((await this.events.changesSince(0)).map((change) => change.aggregateId));
+    let current = true;
+    for (const id of ids) current = (await this.rebuild(id)) && current;
+    return { aggregates: ids.size, current };
   }
 }
 "
@@ -1369,8 +1404,14 @@ class ReadModelStore(Protocol[M]):
         nothing, when another writer got in first: an older projection never
         overwrites a newer one. The model and its position are stored together.
         If a save can be torn, or the stored read model is damaged in any other
-        way, catching up does not repair it (the position is trusted): clear
-        the store and catch up again (the read model is rebuilt from the events).\"\"\"
+        way, catching up does not repair it (the position is trusted): rebuild
+        it (`Projector.rebuild`: discard it and catch up from the first event).
+
+        To rebuild a read model (ADR-0058) the adapter must also offer
+        `discard(aggregate_id)`: it removes the stored read model of the
+        aggregate, whatever it is (`load` then answers None, and a save
+        expecting position 0 is accepted). `Projector.rebuild` refuses a store
+        without it.\"\"\"
         ...
 "
 
@@ -1396,12 +1437,15 @@ class InMemoryReadModelStore(Generic[M]):
             return False
         self._snapshots[aggregate_id] = snapshot
         return True
+
+    def discard(self, aggregate_id: str) -> None:
+        self._snapshots.pop(aggregate_id, None)
 "
 
 def readModels (m : Model) (f : PythonIR.Facade) (nm : String → String) : Except String String := do
   let aliases ← m.readModels.mapM fun r => do return s!"{capFirst r.name}Model = {← ty f r.ty}\n"
   return header m "Read models: their types, their stores, and the projector that applies events to them." ++ future ++
-    "from dataclasses import dataclass\nfrom typing import Callable, Protocol, Sequence, TypeVar\n\n" ++
+    "from dataclasses import dataclass\nfrom typing import Any, Callable, Protocol, Sequence, Tuple, TypeVar\n\n" ++
     s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import EventStore\nfrom .ports.read_model_store import ReadModelSnapshot, ReadModelStore\n\n" ++
     s!"Event = {← ty f m.event}\n" ++ String.join aliases ++ "\nM = TypeVar(\"M\")\n\n\n" ++
     "@dataclass(frozen=True)\nclass ReadModelStores:\n    \"\"\"One store per read model.\"\"\"\n\n" ++
@@ -1478,8 +1522,39 @@ class Projector:
       s!"        current = _advance(self._events, self._stores.{snake r.name}, domain.{nm r.initialId}, domain.{nm r.applyId}, aggregate_id, from_version, events) and current\n") ++ "        return current
 
     def catch_up(self, aggregate_id: str) -> bool:
-        \"\"\"Brings the read models of the aggregate up to date from the event store (after a failure, or to rebuild them).\"\"\"
+        \"\"\"Brings the read models of the aggregate up to date from the event store
+        (after a failure). It trusts the stored position: it does not repair a
+        damaged read model.\"\"\"
         return self.project(aggregate_id, -1, ())
+
+    def rebuild(self, aggregate_id: str) -> bool:
+        \"\"\"Rebuilds the read models of the aggregate (ADR-0058): discards what is
+        stored, whatever it is, and catches up from the first event. Afterwards
+        the read models are the projection of the whole stream (if nobody else
+        wrote in between). Stop, or let finish, whatever may still hold a
+        snapshot of the damaged read model: it could save it again. Returns
+        whether every read model is up to date.\"\"\"
+        stores: Tuple[Any, ...] = (" ++ String.join (m.readModels.map fun r => s!"self._stores.{snake r.name}, ") ++ ")
+        discards = [getattr(store, \"discard\", None) for store in stores]
+        if any(discard is None for discard in discards):
+            raise RuntimeError(\"a read model store cannot discard a read model (discard is missing)\")
+        for discard in discards:
+            if discard is not None:
+                discard(aggregate_id)
+        return self.catch_up(aggregate_id)
+
+    def rebuild_all(self) -> Tuple[int, bool]:
+        \"\"\"Rebuilds the read models of every aggregate the event store lists.
+        Returns how many aggregates, and whether all their read models are up
+        to date.\"\"\"
+        changes_since = getattr(self._events, \"changes_since\", None)
+        if changes_since is None:
+            raise RuntimeError(\"the event store does not list its changes (changes_since is missing)\")
+        ids = list(dict.fromkeys(change.aggregate_id for change in changes_since(0)))
+        current = True
+        for aggregate_id in ids:
+            current = self.rebuild(aggregate_id) and current
+        return (len(ids), current)
 "
 
 def query (m : Model) (f : PythonIR.Facade) (nm : String → String) (r : ReadModel) (x : Query) : Except String String := do

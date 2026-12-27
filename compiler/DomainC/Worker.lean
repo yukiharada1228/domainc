@@ -151,7 +151,12 @@ def runtimeReadModelObligations : List (String × Name) := [
   -- ADR-0054: a damaged read model store
   ("runtime.model.creachable_safe", ``DomainC.Runtime.creachable_safe),
   ("runtime.model.corrupt_position_defeats_catch_up", ``DomainC.Runtime.corrupt_position_defeats_catch_up),
-  ("runtime.model.scrub_recovers", ``DomainC.Runtime.scrub_recovers)]
+  ("runtime.model.scrub_recovers", ``DomainC.Runtime.scrub_recovers),
+  -- ADR-0058: rebuilding a read model
+  ("runtime.model.rebuild_recovers", ``DomainC.Runtime.rebuild_recovers),
+  ("runtime.model.rebuild_restores_inv", ``DomainC.Runtime.rebuild_restores_inv),
+  ("runtime.model.rebuild_creachable", ``DomainC.Runtime.rebuild_creachable),
+  ("runtime.model.damaged_snapshot_survives_rebuild", ``DomainC.Runtime.damaged_snapshot_survives_rebuild)]
 
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }

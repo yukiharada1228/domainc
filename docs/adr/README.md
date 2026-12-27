@@ -59,3 +59,4 @@
 | [0055](0055-dispatcher.md) | 配信の層を生成する（イベントストアを読む Dispatcher） | Accepted |
 | [0056](0056-adapter-conformance-kit.md) | 自分で書いたアダプタを、実行規則のモデルに照らして検査する道具 | Proposed |
 | [0057](0057-sqlite-adapters.md) | SQLite のアダプタを生成する（最初の永続アダプタ） | Proposed |
+| [0058](0058-read-model-rebuild.md) | Read Model を作り直す操作 | Proposed |

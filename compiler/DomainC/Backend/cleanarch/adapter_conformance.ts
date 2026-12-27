@@ -5,6 +5,7 @@
 export interface AnyReadModelStore {
   load(aggregateId: string): Promise<{ readonly model: unknown; readonly position: number } | undefined>;
   save(aggregateId: string, expectedPosition: number, snapshot: { readonly model: unknown; readonly position: number }): Promise<boolean>;
+  discard?(aggregateId: string): Promise<void>;
 }
 
 export interface AnyCheckpointStore {
@@ -59,6 +60,8 @@ interface Controller {
 }
 interface Updater {
   project(aggregateId: string, fromVersion: number, events: ReadonlyArray<Event>): Promise<boolean>;
+  rebuild(aggregateId: string): Promise<boolean>;
+  rebuildAll(): Promise<{ readonly aggregates: number; readonly current: boolean }>;
 }
 interface Rounds {
   runOnce(): Promise<{ readonly changes: number; readonly checkpoint: number; readonly current: boolean }>;
@@ -140,7 +143,11 @@ export const inMemory: Subject = () => {
     Object.fromEntries(
       READ_MODELS.map((name): [string, AnyReadModelStore] => [
         name,
-        { load: (a) => now(name).load(a), save: (a, expected, snapshot) => now(name).save(a, expected, snapshot) },
+        {
+          load: (a) => now(name).load(a),
+          save: (a, expected, snapshot) => now(name).save(a, expected, snapshot),
+          discard: async (a) => now(name).discard?.(a),
+        },
       ]),
     ),
   );
@@ -200,7 +207,15 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
               Object.fromEntries(
                 READ_MODELS.map((name): [string, AnyReadModelStore] => [
                   name,
-                  { load: async () => state.snaps[name], save: (a, expected, snapshot) => storeOf(models, name).save(a, expected, snapshot) },
+                  {
+                    load: async () => state.snaps[name],
+                    save: (a, expected, snapshot) => storeOf(models, name).save(a, expected, snapshot),
+                    // a process that discards the read model knows it holds none
+                    discard: async (a) => {
+                      state.snaps[name] = undefined;
+                      await storeOf(models, name).discard?.(a);
+                    },
+                  },
                 ]),
               ),
             );
@@ -248,6 +263,22 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
           // the process restarts with nothing in hand; what it wrote stays stored
           p.known = [];
           p.snaps = {};
+        } else if (step.op === "damageReadModel" && models !== undefined) {
+          // ADR-0058: the stored read models are replaced by what the model says they now are (damage of some kind)
+          for (const name of READ_MODELS) {
+            const want = step.expect.readModels[name];
+            const desc = MODEL_DESCS[name];
+            const parsed = want === undefined || desc === undefined ? undefined : fromPlain(desc, want.model);
+            if (want === undefined || parsed === undefined || !parsed.ok) throw new Error(`no damaged read model "${name}" in the trace`);
+            await storeOf(models, name).discard?.(id);
+            if (!(await storeOf(models, name).save(id, 0, { model: parsed.value, position: want.position }))) throw new Error("after discard, a save at position 0 was refused");
+          }
+          tally.saw(step.outcome);
+        } else if (step.op === "rebuild" && p !== undefined && proc?.projector !== undefined) {
+          // ADR-0058: the process discards the read models and catches up from nothing, reading the stream now
+          p.known = [...(await events.load(id)).events];
+          await proc.projector.rebuild(id);
+          tally.saw(step.outcome);
         } else if (step.op === "loseReadModel") {
           // the stored read models are gone; the events are not
           if (set.clearReadModels !== undefined) await set.clearReadModels();
@@ -262,7 +293,7 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
             notifications.push({ from: version, events: after.events.slice(version) });
           }
         } else {
-          tally.fail(t, k, "a step this version does not know", step.op, "readStream | readSnap | save | command | deliver | dispatch | crash | loseReadModel");
+          tally.fail(t, k, "a step this version does not know", step.op, "readStream | readSnap | save | command | deliver | dispatch | crash | loseReadModel | damageReadModel | rebuild");
         }
         // what the stores contain now
         const stream = await events.load(id);
@@ -502,6 +533,22 @@ async function directChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pr
       return undefined;
     });
 
+    await run(`readModelStore.${name}.discard`, "read model store: discard removes the read model of one aggregate, whatever it is (to rebuild it)", async (set) => {
+      const s = store(set);
+      if (s.discard === undefined) return SKIP + "the store has no `discard` (its read models cannot be rebuilt)";
+      if (ms.length === 0) throw new Mismatch("the traces hold no read model to store");
+      await s.discard("a");
+      expect((await s.load("a")) === undefined, "discarding nothing stored something");
+      await s.save("a", 0, { model: model(0), position: 7 });
+      await s.save("b", 0, { model: model(1), position: 2 });
+      await s.discard("a");
+      expect((await s.load("a")) === undefined, "after discard a snapshot is still stored");
+      expect(same(plain(await s.load("b")), plain({ model: model(1), position: 2 })), "discarding one aggregate changed another");
+      expect(!(await s.save("a", 7, { model: model(1), position: 8 })), "after discard a save at the old position was accepted");
+      expect(await s.save("a", 0, { model: model(1), position: 1 }), "after discard a save at position 0 was refused");
+      return undefined;
+    });
+
     await run(`readModelStore.${name}.clear`, "read model store: clearing empties it (a damaged read model is rebuilt from an empty store)", async (set) => {
       if (ms.length === 0) throw new Mismatch("the traces hold no read model to store");
       await store(set).save("a", 0, { model: model(0), position: 2 });
@@ -627,6 +674,54 @@ async function layerChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pro
     if (!refused) problems.push("a store without changesSince was accepted");
     return problems;
   });
+
+  await attempt("layers.rebuild", "rebuilding gives back the projection of the stream, whatever was stored", async (set) => {
+    const real = set.events;
+    const stores = set.readModels as Stores;
+    if (real.changesSince === undefined) return "the store has no `changesSince`";
+    if (READ_MODELS.some((name) => storeOf(stores, name).discard === undefined)) return "a read model store has no `discard`";
+    const controller = wiring.controller(real, stores, "sync");
+    const projector = wiring.projector(real, stores);
+    if (projector === undefined) return "the layout has no projector";
+    const problems: string[] = [];
+    const plainOf = async (a: string): Promise<unknown> => Promise.all(READ_MODELS.map(async (name) => {
+      const snapshot = await storeOf(stores, name).load(a);
+      const desc = MODEL_DESCS[name];
+      return snapshot === undefined || desc === undefined ? undefined : { position: snapshot.position, model: toPlain(desc, snapshot.model) };
+    }));
+    for (const a of ["a", "b"]) await controller.dispatch(useCase, request(a));
+    const sound = { a: await plainOf("a"), b: await plainOf("b") };
+    // damage: another model, at the position of the end of the stream (catching up finds nothing to do)
+    const others = samples(fx).models;
+    for (const a of ["a", "b"]) {
+      const version = (await real.load(a)).version;
+      for (const name of READ_MODELS) {
+        const desc = MODEL_DESCS[name];
+        const stored = await storeOf(stores, name).load(a);
+        if (desc === undefined || stored === undefined) throw new Mismatch(`no read model ${name} after a command`);
+        const wrong = (others[name] ?? []).find((m) => !same(toPlain(desc, m), toPlain(desc, stored.model)));
+        await storeOf(stores, name).discard?.(a);
+        await storeOf(stores, name).save(a, 0, { model: wrong ?? stored.model, position: wrong === undefined ? version + 2 : version });
+      }
+    }
+    if (!(await projector.project("a", -1, []))) problems.push("catching up reported a damaged read model as not current");
+    if (same(await plainOf("a"), sound.a)) problems.push("the damage was not stored (nothing to rebuild)");
+    const one = await projector.rebuild("a");
+    if (!one || !same(await plainOf("a"), sound.a)) problems.push(`after rebuilding a: ${show(await plainOf("a"))}, the projection is ${show(sound.a)}`);
+    if (same(await plainOf("b"), sound.b)) problems.push("rebuilding a changed b");
+    const all = await projector.rebuildAll();
+    if (all.aggregates !== 2 || !all.current) problems.push(`rebuildAll returned ${show(all)}`);
+    if (!same(await plainOf("a"), sound.a) || !same(await plainOf("b"), sound.b)) problems.push("after rebuildAll the read models are not the projections");
+    let refused = false;
+    try {
+      const without = asStores(Object.fromEntries(READ_MODELS.map((name): [string, AnyReadModelStore] => [name, { load: (a) => storeOf(stores, name).load(a), save: (a, e, sn) => storeOf(stores, name).save(a, e, sn) }])));
+      await wiring.projector(real, without)?.rebuild("a");
+    } catch {
+      refused = true;
+    }
+    if (!refused) problems.push("a read model store without discard was accepted");
+    return problems;
+  });
 }
 
 /** Checks the stores a `subject` makes against the runtime model: replays
@@ -649,10 +744,13 @@ export async function checkAdapters(fixtures: unknown, subject: Subject = inMemo
     ...(probe.events.findCommand === undefined ? ["findCommand"] : []),
     ...(READ_MODELS.length > 0 && probe.events.changesSince === undefined ? ["changesSince"] : []),
   ];
+  const stores = probe.readModels;
+  const noDiscard = stores !== undefined && READ_MODELS.some((name) => storeOf(stores, name).discard === undefined);
   if (probe.close !== undefined) await probe.close();
   const requirement = "the generated layers over these stores do what the runtime model does, step by step";
-  if (missing.length > 0) {
-    checks.push({ id: "traces", requirement, status: "failed", detail: `not run: the traces need ${missing.join(" and ")} of the event store` });
+  if (missing.length > 0 || noDiscard) {
+    const what = [...(missing.length > 0 ? [`${missing.join(" and ")} of the event store`] : []), ...(noDiscard ? ["discard of the read model stores"] : [])];
+    checks.push({ id: "traces", requirement, status: "failed", detail: `not run: the traces need ${what.join(" and ")}` });
   } else {
     await replay(fx, subject, tally);
     checks.push({ id: "traces", requirement, status: tally.failures === 0 ? "passed" : "failed", detail: tally.failures === 0 ? "" : `${tally.failures} differences` });
