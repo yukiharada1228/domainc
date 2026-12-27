@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -112,7 +113,9 @@ func layerOf(rel string) string {
 }
 
 // The dependency rule: imports point inwards only (domain <- application <-
-// adapters <- main), and the domain imports nothing of the layout.
+// adapters <- main), and the domain imports nothing of the layout. The
+// conformance kit (ADR-0056) stands outside: it may import every layer, and
+// no layer imports it.
 func checkDependencyRule(t *testing.T, dir string) {
 	t.Helper()
 	violations, n := dependencyViolations(dir)
@@ -132,6 +135,7 @@ func dependencyViolations(dir string) ([]string, int) {
 		"application": {"domain", "application"},
 		"adapters":    {"domain", "application", "adapters"},
 		"main":        {"domain", "application", "adapters", "main"},
+		"conformance": {"domain", "application", "adapters", "main", "conformance"},
 	}
 	tsImport := regexp.MustCompile(`(?m)^import .* from "(\.[^"]*)";$`)
 	pyImport := regexp.MustCompile(`(?m)^from (\.+)([\w.]*) import `)
@@ -189,6 +193,9 @@ func TestDependencyRuleChecker(t *testing.T) {
 		"application/usecases/ok.py":  "from ...domain import d as domain\nfrom .. import command_handler as handler\nfrom ..ports.event_store import EventStore\n",
 		"adapters/controllers/ok.py":  "from ...application.usecases.x import XInputPort\nfrom .. import schema\n",
 		"application/escape.py":       "from ...elsewhere import x\n",
+		"conformance/ok.ts":           "import * as app from \"../main.js\";\nimport * as schema from \"../adapters/schema.js\";\n",
+		"adapters/kit.ts":             "import { checkAdapters } from \"../conformance/adapter_conformance.js\";\n",
+		"adapters/kit.py":             "from ..conformance import adapter_conformance\n",
 	}
 	for n, c := range files {
 		p := filepath.Join(dir, filepath.FromSlash(n))
@@ -197,13 +204,13 @@ func TestDependencyRuleChecker(t *testing.T) {
 	}
 	violations, n := dependencyViolations(dir)
 	got := strings.Join(violations, "\n")
-	for _, bad := range []string{"application/usecases/bad.ts", "domain/bad.ts", "adapters/bad.py", "application/usecases/bad.py", "application/escape.py"} {
+	for _, bad := range []string{"application/usecases/bad.ts", "domain/bad.ts", "adapters/bad.py", "application/usecases/bad.py", "application/escape.py", "adapters/kit.ts", "adapters/kit.py"} {
 		if !strings.Contains(got, bad+" (") {
 			t.Errorf("%s was not reported:\n%s", bad, got)
 		}
 	}
-	if len(violations) != 5 || n != 12 {
-		t.Errorf("want 5 violations among 12 imports, got %d among %d:\n%s", len(violations), n, got)
+	if len(violations) != 7 || n != 16 {
+		t.Errorf("want 7 violations among 16 imports, got %d among %d:\n%s", len(violations), n, got)
 	}
 }
 
@@ -298,7 +305,8 @@ func TestCleanArchitecture(t *testing.T) {
 			}
 			for _, f := range []string{"domain/" + d.name + ".ts", "application/command_handler.ts", "application/ports/event_store.ts",
 				"application/usecases/" + d.useCase + ".ts", "adapters/controllers/" + d.name + "_controller.ts",
-				"adapters/presenters/" + d.name + "_presenter.ts", "adapters/gateways/in_memory_event_store.ts", "main.ts"} {
+				"adapters/presenters/" + d.name + "_presenter.ts", "adapters/gateways/in_memory_event_store.ts", "main.ts",
+				"conformance/adapter_conformance.ts"} {
 				if _, err := os.Stat(filepath.Join(base, "gen", filepath.FromSlash(f))); err != nil {
 					t.Errorf("%s %s: missing %s", d.name, backend, f)
 				}
@@ -331,6 +339,11 @@ func TestCleanArchitecture(t *testing.T) {
 			t.Fatalf("%s python: %d\n%s", d.name, code, msg)
 		}
 		checkDependencyRule(t, filepath.Join(ws, pkg))
+		for _, f := range []string{"conformance/__init__.py", "conformance/adapter_conformance.py"} {
+			if _, err := os.Stat(filepath.Join(ws, pkg, filepath.FromSlash(f))); err != nil {
+				t.Errorf("%s python: missing %s", d.name, f)
+			}
+		}
 		if _, err := exec.LookPath("python3"); err != nil {
 			t.Fatal("python3 is required for the clean architecture test (3.9 or later)")
 		}
@@ -451,9 +464,13 @@ func TestRuntimeConformance(t *testing.T) {
 	shapes := filepath.Join("tests", "e2e", "testdata", "cleanarch-shapes")
 	tsHarness := filepath.Join(root, "tests", "differential", "runtime_conformance.mjs")
 	pyHarness := filepath.Join(root, "tests", "differential", "runtime_conformance.py")
+	tsMutants := filepath.Join(root, "tests", "differential", "adapter_mutants.mjs")
+	pyMutants := filepath.Join(root, "tests", "differential", "adapter_mutants.py")
 	type result struct {
+		Ok                      bool
 		Traces, Steps, Failures int
 		Outcomes                map[string]int
+		Checks                  map[string]string
 		WithoutCommandIds       string
 		DispatcherCheck         string
 	}
@@ -529,17 +546,46 @@ func TestRuntimeConformance(t *testing.T) {
 		cfg, _ := os.ReadFile(filepath.Join(data, "tsconfig.json"))
 		os.WriteFile(filepath.Join(ws, "ts", "tsconfig.json"), cfg, 0o644)
 		run(t, filepath.Join(ws, "ts"), tsc, "-p", filepath.Join(ws, "ts", "tsconfig.json"))
-		runTS := func() result {
-			out, _ := exec.Command("node", tsHarness, filepath.Join(ws, "ts", "dist"), fixtures).Output()
+		// subject: a subject of the mutants' module; none: the layout's in-memory stores
+		runTS := func(subject ...string) result {
+			args := []string{tsHarness, filepath.Join(ws, "ts", "dist"), fixtures}
+			if len(subject) > 0 {
+				args = append(args, tsMutants, subject[0])
+			}
+			out, _ := exec.Command("node", args...).Output()
 			return parse(out)
 		}
-		runPy := func() result {
+		runPy := func(subject ...string) result {
 			// compiled bytecode of an earlier (mutated) source must not be reused
 			exec.Command("find", filepath.Join(ws, pkg), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
-			out, _ := exec.Command("python3", "-I", pyHarness, ws, pkg, fixtures).Output()
+			args := []string{"-I", pyHarness, ws, pkg, fixtures}
+			if len(subject) > 0 {
+				args = append(args, pyMutants, subject[0])
+			}
+			out, _ := exec.Command("python3", args...).Output()
 			return parse(out)
 		}
+		// ADR-0056: the kit's checks of the requirements on adapters. On the
+		// in-memory stores every check passes, except those that need a
+		// storage to reopen and the one no outside check can make.
+		wantChecks := map[string]string{"traces": "passed", "eventStore.allOrNothing": "passed", "eventStore.conditionalAppend": "passed",
+			"eventStore.versionCountsEvents": "passed", "eventStore.durable": "skipped", "eventStore.commandIds": "passed", "eventStore.changes": "passed",
+			"checkpointStore.roundTrip": "passed", "layers.commandIdNeedsSupport": "passed"}
+		if d.models > 0 {
+			wantChecks["layers.dispatcher"] = "passed"
+			wantChecks["readModelStore.damageDetected"] = "skipped"
+			for _, name := range fx.ReadModels {
+				wantChecks["readModelStore."+name+".conditionalSave"] = "passed"
+				wantChecks["readModelStore."+name+".durable"] = "skipped"
+				wantChecks["readModelStore."+name+".clear"] = "passed"
+			}
+		} else {
+			wantChecks["checkpointStore.roundTrip"] = "skipped"
+		}
 		for who, r := range map[string]result{"typescript": runTS(), "python": runPy()} {
+			if !r.Ok || !reflect.DeepEqual(r.Checks, wantChecks) {
+				t.Errorf("%s %s: the kit's checks on the in-memory stores: ok=%v %v, want %v", d.name, who, r.Ok, r.Checks, wantChecks)
+			}
 			if r.Failures != 0 || r.Steps == 0 || r.Traces != len(fx.Traces) ||
 				r.Outcomes["accepted"] != fx.Outcomes["accepted"] || r.Outcomes["conflict"] != fx.Outcomes["conflict"] || r.Outcomes["rejected"] != fx.Outcomes["rejected"] ||
 				r.Outcomes["duplicate"] != fx.Outcomes["duplicate"] || r.WithoutCommandIds != "refused with an id, works without" ||
@@ -600,6 +646,54 @@ func TestRuntimeConformance(t *testing.T) {
 		}
 		if r := runPy(); r.Failures != 0 {
 			t.Errorf("python after restoring the sources: %+v", r)
+		}
+		// ADR-0056: an adapter that breaks a requirement fails the check of
+		// that requirement (the mutants wrap the in-memory stores; see
+		// adapter_mutants). With a storage to reopen, the durability checks
+		// run and pass.
+		for _, lang := range []string{"typescript", "python"} {
+			runSubject := runTS
+			if lang == "python" {
+				runSubject = runPy
+			}
+			if r := runSubject("soundReopen"); !r.Ok || r.Checks["eventStore.durable"] != "passed" || r.Checks["readModelStore.billing.durable"] != "passed" {
+				t.Errorf("%s: sound stores that can be reopened: %+v", lang, r)
+			}
+			for _, mu := range []struct{ subject, check string }{
+				// event store: all or nothing
+				{"tornCommandId", "eventStore.allOrNothing"},
+				{"tornAppend", "eventStore.allOrNothing"},
+				// event store: check and write are one step
+				{"racyAppend", "eventStore.conditionalAppend"},
+				// event store: the version is the number of events
+				{"versionCountsAppends", "eventStore.versionCountsEvents"},
+				// event store: what is stored is not lost
+				{"forgetsOnReopen", "eventStore.durable"},
+				// event store: command ids (ADR-0052), the list of changes (ADR-0055)
+				{"forgetsCommandIds", "eventStore.commandIds"},
+				{"commandIdsAcrossAggregates", "eventStore.commandIds"},
+				{"listsRefusedAppends", "eventStore.changes"},
+				{"changesNotAfter", "eventStore.changes"},
+				// read model store: conditional save, model and position together
+				{"unconditionalSave", "readModelStore.billing.conditionalSave"},
+				{"racySave", "readModelStore.billing.conditionalSave"},
+				{"positionApart", "readModelStore.billing.conditionalSave"},
+				{"forgetsOnReopen", "readModelStore.billing.durable"},
+				{"clearKeepsSnapshots", "readModelStore.billing.clear"},
+				{"oneCheckpointForAll", "checkpointStore.roundTrip"},
+				// a store without command ids cannot run the traces: said, not skipped
+				{"withoutCommandIds", "traces"},
+			} {
+				if r := runSubject(mu.subject); r.Ok || r.Checks[mu.check] != "failed" {
+					t.Errorf("%s: the adapter %s was not caught by %s: %+v", lang, mu.subject, mu.check, r)
+				}
+			}
+			// what only concurrent writers show is not in the traces: the direct checks find it
+			for _, subject := range []string{"racyAppend", "racySave"} {
+				if r := runSubject(subject); r.Checks["traces"] != "passed" {
+					t.Errorf("%s: %s is expected to pass the traces (they are sequential): %+v", lang, subject, r)
+				}
+			}
 		}
 	}
 	// a finite state machine, or pure functions without a decider, has no runtime traces
