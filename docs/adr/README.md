@@ -57,3 +57,4 @@
 | [0053](0053-read-models-and-delivery.md) | 複数の Read Model と、順序が入れ替わり重複する配信のモデル | Accepted |
 | [0054](0054-non-atomic-writes.md) | 書き込みが「全部か無か」でないとき（1 手の途中の停止） | Accepted |
 | [0055](0055-dispatcher.md) | 配信の層を生成する（イベントストアを読む Dispatcher） | Accepted |
+| [0056](0056-adapter-conformance-kit.md) | 自分で書いたアダプタを、実行規則のモデルに照らして検査する道具 | Proposed |

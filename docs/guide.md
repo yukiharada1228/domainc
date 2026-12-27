@@ -247,6 +247,7 @@ app/
     gateways/in_memory_event_store.ts        メモリ上のイベントストア（テストと例のため）
     plain_json.ts, schema.ts                 リクエストと ViewModel の JSON の変換
   main.ts                             Composition Root
+  conformance/adapter_conformance.ts  自分で書いたアダプタを検査する道具（下の「自分のアダプタを検査する」。どの層にも属さない）
 ```
 
 - **ユースケースの切り方**: コマンドが variant ならコンストラクタごと、enum のフィールド `kind` を持つレコードなら `kind` の値ごと（残りのフィールドが入力）、enum なら値ごと、それ以外は `execute` の 1 つです。
@@ -352,14 +353,14 @@ theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid E
 
 **これはモデルについての証明です。** 生成された TypeScript / Python がモデルどおりに動くことは証明していません（シナリオのテストで確かめています）。また、モデルは次を前提にしています。`EventStore` や `ReadModelStore` のアダプタを自分で書くときは、満たすようにしてください（ADR-0054）。
 
-| ストア | 満たすこと | 破れるとどうなるか |
-|---|---|---|
-| イベントストア | 1 回の追記のイベント（とコマンド ID の記録）は、全部が見えるか、何も見えないか。途中で止まっても同じ | イベント列が正当な履歴でなくなり、証明した不変条件が破れる。直す手段はない |
-| イベントストア | 追記は、版が期待どおりのときだけ行う。確認と書き込みは不可分 | 古いデータの上での判定が追記される |
-| イベントストア | 版は、イベントの件数に等しい | Read Model の position と合わなくなる |
-| イベントストア | 保存したものは失われない | 復旧できない（真実の源） |
-| Read Model のストア | 保存は、position が期待どおりのときだけ行う。モデルと position は一緒に保存する | 古い Projection が新しいものを上書きする |
-| Read Model のストア | 壊れたら（保存が途中で止まった、など）、検出して作り直す | 追いつきでは直らない（position を信じるため）。**ストアを空にし、古いスナップショットを持つ処理を止めてから追いつかせれば、直る** |
+| ストア | 満たすこと | 破れるとどうなるか | 道具の検査（下の節） |
+|---|---|---|---|
+| イベントストア | 1 回の追記のイベント（とコマンド ID の記録）は、全部が見えるか、何も見えないか。途中で止まっても同じ | イベント列が正当な履歴でなくなり、証明した不変条件が破れる。直す手段はない | `eventStore.allOrNothing`（拒否された追記が何も残さないこと。**途中で止まった場合は検査できない**） |
+| イベントストア | 追記は、版が期待どおりのときだけ行う。確認と書き込みは不可分 | 古いデータの上での判定が追記される | `eventStore.conditionalAppend` |
+| イベントストア | 版は、イベントの件数に等しい | Read Model の position と合わなくなる | `eventStore.versionCountsEvents` |
+| イベントストア | 保存したものは失われない | 復旧できない（真実の源） | `eventStore.durable`（`reopen` を渡したとき） |
+| Read Model のストア | 保存は、position が期待どおりのときだけ行う。モデルと position は一緒に保存する | 古い Projection が新しいものを上書きする | `readModelStore.<名前>.conditionalSave` |
+| Read Model のストア | 壊れたら（保存が途中で止まった、など）、検出して作り直す | 追いつきでは直らない（position を信じるため）。**ストアを空にし、古いスナップショットを持つ処理を止めてから追いつかせれば、直る** | **検査できない**（空にできることだけ: `readModelStore.<名前>.clear`） |
 
 Read Model のストアがどう壊れても、書き込み側（イベント列と、その不変条件）は影響を受けません。
 
@@ -418,7 +419,69 @@ domainc testgen --entry Domain.Subscription --runtime          # fixtures/subscr
 - トレースを作るのは、Lean で証明したモデルの関数（`Runtime.exec`）そのものです。Decider と Projection には、IR の定義を評価器で動かしたものを使います。`initial` と `evolve` が IR の定義に必要です。
 - domainc の CI では、同じトレースを、生成した TypeScript と Python の層（コントローラ、ユースケース、Projector、メモリ上のストア）で実行し、すべての手のあとの状態が一致することを確かめています（ハーネスは `tests/differential/runtime_conformance.mjs` / `.py`）。追記や保存を無条件にする変異が検出されることも確かめています。
 - これは検査で、証明ではありません。トレースは標本です。
-- ハーネスは、各処理に「読み出しは自分の写し、書き込みは本物のストア」という代理を渡します。本物のストアを自分のアダプタに差し替えれば、アダプタが条件つきの書き込みを正しく実装しているかの検査にも使えます。
+- 再生するのは、生成物に含まれる道具（`conformance/adapter_conformance`）です。ハーネスはそれを呼ぶだけです。同じ道具で、自分のアダプタも検査できます（次の節）。
+
+### 自分のアダプタを検査する（ADR-0056）
+`--arch clean` の生成物には、ストアのアダプタを実行規則のモデルに照らして検査する道具が入っています。データベースのアダプタを書いたら、自分のテストから呼んでください。
+
+1. トレースを作ります（生成物と同じエントリ、同じ仕様から）。
+
+   ```sh
+   domainc testgen --entry Domain.Subscription --runtime --out fixtures
+   ```
+
+2. 「空のストア一式を新しく作る関数」を渡して、`checkAdapters` / `check_adapters` を呼びます。関数は、トレース 1 本ごと、検査 1 つごとに呼ばれます（毎回、空のデータベースを用意してください）。
+
+   ```ts
+   import { readFileSync } from "node:fs";
+   import { checkAdapters, type StoreSet } from "./app/conformance/adapter_conformance.js";
+
+   const fixtures = JSON.parse(readFileSync("fixtures/subscription.runtime.fixtures.json", "utf8"));
+
+   async function open(db: MyDatabase): Promise<StoreSet> {
+     return {
+       events: new MyEventStore(db),
+       readModels: { billing: new MyReadModelStore(db, "billing") },   // Read Model があるドメインでは必須
+       clearReadModels: () => db.deleteAllReadModels(),                 // 同上（トレースが Read Model を消す）
+       checkpoints: new MyCheckpointStore(db),                          // 任意
+       reopen: async () => open(await db.connectAgain()),               // 任意（同じ保存先を、別の接続で開く）
+       close: () => db.close(),                                         // 任意
+     };
+   }
+
+   const report = await checkAdapters(fixtures, async () => open(await MyDatabase.createEmpty()));
+   if (!report.ok) throw new Error(report.messages.join("\n"));
+   ```
+
+   ```python
+   import json
+   from sub_app.conformance.adapter_conformance import StoreSet, check_adapters
+
+   with open("fixtures/subscription.runtime.fixtures.json", encoding="utf-8") as f:
+       fixtures = json.load(f)
+
+   def open_stores(db):
+       return StoreSet(
+           events=MyEventStore(db),
+           read_models=ReadModelStores(billing=MyReadModelStore(db, "billing")),
+           clear_read_models=db.delete_all_read_models,
+           checkpoints=MyCheckpointStore(db),
+           reopen=lambda: open_stores(db.connect_again()),
+           close=db.close,
+       )
+
+   report = check_adapters(fixtures, lambda: open_stores(MyDatabase.create_empty()))
+   assert report.ok, "\n".join(report.messages)
+   ```
+
+3. 結果（`Report`）を見ます。`ok` は、トレースの差分がなく、失敗した検査がないことです。`checks` に、検査ごとの `passed` / `failed` / `skipped` と理由が入ります。`skipped` は合格ではありません。何が検査されなかったかを確かめてください。
+
+- **検査すること**: トレースの再生（`traces`。生成した層を自分のストアの上で動かし、各手のあとのストアの中身をモデルと照合する）と、上の表の要件ごとの検査（ストアを直接呼ぶ。同時の書き込みは、6 つの書き手で起こす）。コマンド ID（`eventStore.commandIds`）、追記の一覧（`eventStore.changes`）、チェックポイント（`checkpointStore.roundTrip`）も検査します。
+- **`reopen` を渡すと**: 耐久性の検査を行います。同時の書き込みの検査は、書き手ごとに開き直したストア（別の接続）で行います。データベースのアダプタでは、渡してください。渡さないと、1 つの接続の中の排他しか検査されません。
+- **トレースに必要なもの**: イベントストアの `findCommand`、Read Model があれば `changesSince`。ないと、トレースは再生されず、`traces` が `failed` になります（要件ごとの検査は行います）。
+- **検査できないこと**: 書き込みの途中で処理が止まったときに何が残るか。壊れた Read Model を検出できるか。`changesSince` が、あとから小さい番号を見せないか（並行するトランザクションの確定の順）。電源断のあとに残るか。これらは、アダプタごとに確かめてください。
+- **これは検査で、証明ではありません。** 合格しても、要件を満たす保証にはなりません。Python の同時の書き込みの検査は、スレッドを使います。ストアは、複数のスレッドから呼べるか、`reopen` で別の接続を返せる必要があります。
+- 道具は実行時の依存を増やしません。本番のコードからは import しないでください（どの層も `conformance/` に依存しません）。
 
 ### 生成の所要時間を調べる
 

@@ -873,6 +873,37 @@ def main (m : Model) : String :=
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++ (include_str "cleanarch/plain_json.ts")
 
+/-- The conformance kit (ADR-0056): the traces of the runtime model and the
+requirements on adapters, run on stores the user supplies. A layer of its own
+(`conformance/`): it knows every other layer, nothing knows it. -/
+def conformance (m : Model) : String :=
+  let hasQ := !m.readModels.isEmpty
+  header m "Conformance kit: checks stores (your adapters) against the runtime model (ADR-0056)." ++
+  "import * as app from \"../main.js\";\nimport * as schema from \"../adapters/schema.js\";\n" ++
+  "import { fromPlain, toPlain, type PlainDesc } from \"../adapters/plain_json.js\";\n" ++
+  "import { InMemoryEventStore } from \"../adapters/gateways/in_memory_event_store.js\";\n" ++
+  (if hasQ then "import { InMemoryCheckpointStore } from \"../adapters/gateways/in_memory_checkpoint_store.js\";\n" else "") ++
+  "import type * as handler from \"../application/command_handler.js\";\n" ++
+  "import type { AppendResult, EventStore, EventStream } from \"../application/ports/event_store.js\";\n" ++
+  (if hasQ then "import { Projector, type ReadModelStores } from \"../application/read_models.js\";\n" else "") ++
+  "\ntype Event = handler.Event;\n\n" ++
+  (if hasQ then "/** One store per read model (the layout's `ReadModelStores`). */\nexport type Stores = ReadModelStores;\n\n"
+   else "/** The domain has no read models. */\nexport type Stores = { readonly [name: string]: never };\n\n") ++
+  s!"const ENTRY = {q m.entry};\n" ++
+  s!"const READ_MODELS: ReadonlyArray<string> = {strs (m.readModels.map (·.name))};\n" ++
+  s!"const MODEL_DESCS: \{ readonly [name: string]: PlainDesc } = {if hasQ then "schema.readModels" else "{}"};\n" ++
+  "const wiring: Wiring = {\n" ++
+  (if hasQ then
+    "  controller: (events, models, projection) => app.createController(events, models, projection),\n" ++
+    "  projector: (events, models) => new Projector(events, models),\n" ++
+    "  dispatcher: (events, models, checkpoints) => app.createDispatcher(events, models, checkpoints),\n" ++
+    "  inMemoryModels: () => app.inMemoryReadModels(),\n" ++
+    "  inMemoryCheckpoints: () => new InMemoryCheckpointStore(),\n"
+   else
+    "  controller: (events) => app.createController(events),\n" ++
+    "  projector: () => undefined,\n  dispatcher: () => undefined,\n  inMemoryModels: () => undefined,\n  inMemoryCheckpoints: () => undefined,\n") ++
+  "};\n" ++ (include_str "cleanarch/adapter_conformance.ts")
+
 def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (List File) := do
   let fn (id : String) : Except String String :=
     match info.fns.find? (·.1 == id) with
@@ -904,7 +935,8 @@ def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (
     ⟨s!"adapters/presenters/{m.stem}_presenter.ts", presenter m⟩,
     ⟨s!"adapters/controllers/{m.stem}_controller.ts", controller m⟩,
     ⟨"adapters/gateways/in_memory_event_store.ts", inMemoryEventStore m⟩,
-    ⟨"main.ts", main m⟩]
+    ⟨"main.ts", main m⟩,
+    ⟨"conformance/adapter_conformance.ts", conformance m⟩]
 
 end TS
 
@@ -1636,6 +1668,37 @@ def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++
   s!"from ..domain import {m.stem} as domain\n" ++ (include_str "cleanarch/plain_json.py")
 
+/-- The conformance kit (ADR-0056); see `TS.conformance`. -/
+def conformance (m : Model) : String :=
+  let hasQ := !m.readModels.isEmpty
+  header m "Conformance kit: checks stores (your adapters) against the runtime model (ADR-0056)." ++ future ++
+  "import json\nimport threading\nfrom dataclasses import dataclass\nfrom typing import Any, Callable, Dict, List, Optional, Sequence, Tuple\n\n" ++
+  "from ..adapters import schema\n" ++
+  (if hasQ then "from ..adapters.gateways.in_memory_checkpoint_store import InMemoryCheckpointStore\n" else "") ++
+  "from ..adapters.gateways.in_memory_event_store import InMemoryEventStore\nfrom ..adapters.plain_json import from_plain, to_plain\n" ++
+  "from ..application.ports import event_store as ports\n" ++
+  (if hasQ then "from ..application.ports import read_model_store as read_model_ports\nfrom ..application.read_models import Projector, ReadModelStores\n" ++
+    "from ..main import create_controller, create_dispatcher, in_memory_read_models\n" else "from ..main import create_controller\n") ++
+  s!"\nENTRY = {q m.entry}\n# (name in the traces, attribute of ReadModelStores)\n" ++
+  s!"READ_MODELS: Tuple[Tuple[str, str], ...] = ({String.join (m.readModels.map fun r => s!"({q r.name}, {q (snake r.name)}),")})\n" ++
+  (if hasQ then
+    "MODEL_DESCS: Dict[str, Any] = schema.READ_MODELS\n\n\n" ++
+    "def _controller(events: Any, models: Any, projection: str) -> Any:\n    return create_controller(events, models, projection)\n\n\n" ++
+    "def _projector(events: Any, models: Any) -> Any:\n    return Projector(events, models)\n\n\n" ++
+    "def _dispatcher(events: Any, models: Any, checkpoints: Any) -> Any:\n    return create_dispatcher(events, models, checkpoints)\n\n\n" ++
+    "def _in_memory_models() -> Any:\n    return in_memory_read_models()\n\n\n" ++
+    "def _in_memory_checkpoints() -> Any:\n    return InMemoryCheckpointStore()\n\n\n" ++
+    "def _stores(by_attribute: Dict[str, Any]) -> Any:\n    return ReadModelStores(**by_attribute)\n"
+   else
+    "MODEL_DESCS: Dict[str, Any] = {}\nread_model_ports: Any = None\n\n\n" ++
+    "def _controller(events: Any, models: Any, projection: str) -> Any:\n    return create_controller(events)\n\n\n" ++
+    "def _projector(events: Any, models: Any) -> Any:\n    return None\n\n\n" ++
+    "def _dispatcher(events: Any, models: Any, checkpoints: Any) -> Any:\n    return None\n\n\n" ++
+    "def _in_memory_models() -> Any:\n    return None\n\n\n" ++
+    "def _in_memory_checkpoints() -> Any:\n    return None\n\n\n" ++
+    "def _stores(by_attribute: Dict[str, Any]) -> Any:\n    return None\n") ++
+  (include_str "cleanarch/adapter_conformance.py")
+
 def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String (List File) := do
   let fn (id : String) : Except String String :=
     match f.fns.find? (·.1 == id) with
@@ -1683,7 +1746,9 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
     ⟨s!"adapters/controllers/{m.stem}_controller.py", controller m⟩,
     ⟨"adapters/gateways/__init__.py", pkgInit m "Gateways (implementations of the ports)."⟩,
     ⟨"adapters/gateways/in_memory_event_store.py", inMemoryEventStore m⟩,
-    ⟨"main.py", main m⟩]
+    ⟨"main.py", main m⟩,
+    ⟨"conformance/__init__.py", pkgInit m "Conformance kit: checks adapters against the runtime model. Knows every layer; nothing depends on it."⟩,
+    ⟨"conformance/adapter_conformance.py", conformance m⟩]
 
 end Py
 
