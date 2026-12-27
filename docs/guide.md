@@ -224,7 +224,7 @@ else:
 
 ## 6. クリーンアーキテクチャの構成で生成する（ADR-0047）
 
-`--arch clean` を付けると、生成した純粋関数をドメイン層に置き、その外側の層（ユースケース・ポート・コントローラ・プレゼンタ）を Decider のシグネチャから機械的に生成します。TypeScript と Python に対応しています。フレームワーク・データベース・通信は含みません。
+`--arch clean` を付けると、生成した純粋関数をドメイン層に置き、その外側の層（ユースケース・ポート・コントローラ・プレゼンタ）を Decider のシグネチャから機械的に生成します。TypeScript と Python に対応しています。フレームワーク・データベースのドライバ・通信は含みません（SQLite のストアは生成します。標準の機能だけを使います）。
 
 ```sh
 domainc generate --entry Domain.Subscription --arch clean --out app                       # TypeScript
@@ -245,6 +245,7 @@ app/
     controllers/subscription_controller.ts   JSON のリクエスト → InputData → InputPort
     presenters/subscription_presenter.ts     OutputData → ViewModel
     gateways/in_memory_event_store.ts        メモリ上のイベントストア（テストと例のため）
+    gateways/sqlite*.ts                      SQLite のストア（下の「SQLite に保存する」）
     plain_json.ts, schema.ts                 リクエストと ViewModel の JSON の変換
   main.ts                             Composition Root
   conformance/adapter_conformance.ts  自分で書いたアダプタを検査する道具（下の「自分のアダプタを検査する」。どの層にも属さない）
@@ -276,8 +277,8 @@ app/
   - `conflict`: ほかの書き込みが先に入った（期待した版と実際の版）
   - `duplicate`: 同じ `commandId` のコマンドがすでに適用されている（下の「コマンドの送り直し」）
   - `invalid`: リクエストの形が違う（どのフィールドかをメッセージで示す）
-- **リクエストと ViewModel の JSON**: Nat / Int は 10 進の文字列です（リクエストでは、安全な整数なら数値でも受け付けます）。TypeScript と Python で同じ形式です。イベントを保存する形式ではありません。保存には、ドメインのモジュールの `encodeEvent` / `encode_event`（ワイヤ形式）を使ってください。
-- **自分で書くもの**: データベースに保存するなら、`EventStore` のポートを実装したアダプタを書き、`createController(store)` / `create_controller(store)` に渡します。HTTP などの通信は、コントローラを呼ぶ層として生成物の外に書きます。
+- **リクエストと ViewModel の JSON**: Nat / Int は 10 進の文字列です（リクエストでは、安全な整数なら数値でも受け付けます）。TypeScript と Python で同じ形式です。イベントを保存する形式ではありません。保存には、ドメインのモジュールの `encodeEvent` / `encode_event`（ワイヤ形式）を使ってください（生成する SQLite のストアも、イベントはこの形式で保存します）。
+- **自分で書くもの**: SQLite 以外のデータベースに保存するなら、`EventStore` のポートを実装したアダプタを書き、`createController(store)` / `create_controller(store)` に渡します（SQLite のアダプタは生成されます。下の「SQLite に保存する」）。HTTP などの通信は、コントローラを呼ぶ層として生成物の外に書きます。
 - **TypeScript は非同期、Python は同期**です（ポートは、TypeScript では `Promise` を返します）。
 - **再生成**: 生成物はすべて `Do not edit` で、仕様を変えたら再生成します。コマンドを削除すると、そのユースケースのファイルも削除されます。生成物以外のファイル（自分で書いたアダプタなど）には触れません。
 - **検証の範囲**: 外側の層は配線だけで、業務の規則を持ちません。façade と同じく `not_verified` です。証明が保証する範囲（モデル。`--backend verified` なら IR とバックエンドも）は変わりません。domainc の CI では、同じシナリオを TypeScript と Python のコントローラ経由で実行し、ViewModel が一致することを確かめています。
@@ -392,6 +393,34 @@ dispatcher.run_once()
 - **自分でイベントストアのアダプタを書くとき**: `changesSince(sequence)` / `changes_since(sequence)` を実装します。`sequence` より後の追記を、ストア全体の順序で、増える通し番号つきで返します。ある番号までを返したあとで、それより小さい番号の追記が見えるようになってはいけません（Dispatcher が飛ばします）。SQL の自動採番は、確定の順と番号の順が食い違うことがあるので注意してください。
 - **Read Model を作り直すとき**: Read Model のストアを空にしただけでは、Dispatcher は動きません（新しい追記がないため）。チェックポイントを 0 に戻すか、`Projector.catchUp` を直接呼んでください。
 - チェックポイントのストア（`CheckpointStore`）も、自分のアダプタに差し替えられます。
+
+### SQLite に保存する（ADR-0057）
+`--arch clean` は、SQLite のストア（イベントストア、Read Model のストア、チェックポイントのストア）も生成します。依存は増えません（Python は標準ライブラリの `sqlite3`。TypeScript の生成物は SQLite のモジュールを import せず、接続を受け取ります）。
+
+```ts
+import { DatabaseSync } from "node:sqlite";                    // Node 22.13 以降。better-sqlite3 でも同じ形
+import { createController, createDispatcher, sqliteStores } from "./app/main.js";
+
+const db = new DatabaseSync("app.db", { timeout: 30000 });     // timeout: ほかの接続の書き込みを待つ時間（ミリ秒）
+const stores = sqliteStores(db);                               // 表がなければ作る
+const controller = createController(stores.events, stores.readModels);
+const dispatcher = createDispatcher(stores.events, stores.readModels, stores.checkpoints);
+```
+
+```python
+from sub_app.adapters.gateways.sqlite import connect
+from sub_app.main import create_controller, create_dispatcher, sqlite_stores
+
+stores = sqlite_stores(connect("app.db"))                      # connect: 表がなければ作る。ほかの接続を 30 秒まで待つ
+controller = create_controller(stores.events, stores.read_models)
+dispatcher = create_dispatcher(stores.events, stores.read_models, stores.checkpoints)
+```
+
+- **上の表の要件の満たし方**: 追記と Read Model の保存は、それぞれ 1 つのトランザクション（`BEGIN IMMEDIATE`）です。版や position の確認と書き込みのあいだに、ほかの書き込みは入りません。イベント、追記の記録、コマンド ID は一緒に書かれ、途中で止まれば何も残りません。
+- **接続**: 複数のプロセスや接続から、同じファイルを使えます。Python では、スレッドごとに接続を 1 つ使ってください。busy timeout を設定しないと、ほかの接続が書き込み中のときに、待たずに例外になります。
+- **保存の形式**: イベントは、fixture と同じ値の形式（`encodeEvent` / `encode_event` の形式）で保存します。Read Model は、リクエストや ViewModel と同じプレーンな JSON で保存します（イベントから作り直せるので、消しても構いません）。表は、TypeScript と Python で同じ定義です（`domainc_events`、`domainc_appends`、`domainc_read_models`、`domainc_checkpoints`）。
+- **確かめてあること**（domainc の CI。検査で、証明ではありません）: 検査の道具のすべてのトレースと検査に合格すること。4 つのプロセスが同時に書いても、イベント列が受理されたコマンドの列にちょうど一致すること。プロセスを、すべての SQL 文の直前で強制終了しても、データベースがモデルの到達できる状態にあり、新しいプロセスが同じコマンド ID で送り直せば、止めなかった場合と同じ結果になること。
+- **確かめていないこと**: 電源断や OS のクラッシュ。ネットワーク上のファイルシステム。仕様を変えたあとの、保存済みのイベントの読み方。
 
 ### コマンドの送り直し（コマンド ID。ADR-0052）
 タイムアウトやクラッシュのあと、呼び出し側は結果を知らないまま同じコマンドを送り直します。リクエストに `commandId`（空でない文字列）を付けると、同じ ID のコマンドは高々 1 回だけ適用されます。

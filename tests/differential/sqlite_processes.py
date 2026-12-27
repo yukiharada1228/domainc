@@ -1,0 +1,383 @@
+"""The generated SQLite gateways (ADR-0057) under several processes and under
+processes that stop in the middle of a write. What a single process cannot
+show: the conformance kit's own checks run in one process.
+
+  race  <parent> <package> <fixtures>   several processes send commands to one
+                                        aggregate at the same time, through the
+                                        generated controller, each on its own
+                                        connection
+  crash <parent> <package> <fixtures>   a process is killed (SIGKILL) before its
+                                        k-th SQL statement, for every k; the
+                                        database is inspected, then a new
+                                        process carries on
+
+Both print one JSON line: {"ok": ..., "problems": [...], ...}.
+(worker-race / worker-crash are the child processes.)
+"""
+import dataclasses
+import importlib
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+mode, parent, package, fixtures_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+rest = sys.argv[5:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, parent)
+
+
+def mod(name):
+    return importlib.import_module(package + "." + name)
+
+
+app = mod("main")
+schema = mod("adapters.schema")
+to_plain = mod("adapters.plain_json").to_plain
+with open(fixtures_path, encoding="utf-8") as f:
+    fx = json.load(f)
+names = fx["readModels"]
+attributes = [f.name for f in dataclasses.fields(mod("application.read_models").ReadModelStores)] if names else []
+
+
+def tmp():
+    return os.path.join(tempfile.mkdtemp(prefix="domainc-sqlite-"), "app.db")
+
+
+def raw(path):
+    return sqlite3.connect(path, timeout=30.0, isolation_level=None)
+
+
+def controller_of(stores, events=None):
+    events = stores.events if events is None else events
+    return app.create_controller(events, stores.read_models) if names else app.create_controller(events)
+
+
+def commands():
+    """The distinct commands of the traces, in order of first appearance."""
+    seen, out = set(), []
+    for t in fx["traces"]:
+        for s in t["steps"]:
+            if s["op"] != "command":
+                continue
+            key = json.dumps([s["useCase"], s["request"]], sort_keys=True)
+            if key not in seen:
+                seen.add(key)
+                out.append((s["useCase"], s["request"]))
+    return out
+
+
+def plain_events(events):
+    return [to_plain(schema.EVENT, e) for e in events]
+
+
+def read_models_of(read_models, ident):
+    out = {}
+    for name, attribute in zip(names, attributes):
+        s = getattr(read_models, attribute).load(ident)
+        out[name] = {"position": 0} if s is None else {"position": s.position, "model": to_plain(schema.READ_MODELS[name], s.model)}
+    return out
+
+
+def projected(stores, ident):
+    """What a projection of the stored stream is: a fresh in-memory read model caught up from it."""
+    if not names:
+        return {}
+    fresh = app.in_memory_read_models()
+    mod("application.read_models").Projector(stores.events, fresh).catch_up(ident)
+    return read_models_of(fresh, ident)
+
+
+def request(c, ident, command_id):
+    r = dict(c[1])
+    r[fx["idField"]] = ident
+    r[fx["commandIdField"]] = command_id
+    return r
+
+
+# ---------------------------------------------------------------- race
+WORKERS = 4
+ROUNDS = 30
+
+
+class Slow:
+    """Between reading the stream and appending, other processes get their turn."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def load(self, aggregate_id):
+        s = self._inner.load(aggregate_id)
+        time.sleep(0.002)
+        return s
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def worker_race():
+    path, worker, go = rest[0], int(rest[1]), rest[2]
+    stores = app.sqlite_stores(raw(path))
+    controller = controller_of(stores, Slow(stores.events))
+    cmds = commands()
+    while not os.path.exists(go):
+        time.sleep(0.001)
+    out = []
+    last = {}
+    for r in range(ROUNDS):
+        c = cmds[(worker * 7 + r) % len(cmds)]
+        vm = controller.dispatch(c[0], request(c, "race", "w%d-%d" % (worker, r)))
+        out.append({"status": vm["status"], "version": vm.get("version"), "events": vm.get("events")})
+        # read models never go back (also as seen from another process)
+        for name, attribute in zip(names, attributes):
+            s = getattr(stores.read_models, attribute).load("race")
+            p = 0 if s is None else s.position
+            if p < last.get(name, 0):
+                out.append({"status": "READ MODEL WENT BACK", "name": name, "from": last[name], "to": p})
+            last[name] = max(last.get(name, 0), p)
+    # the same command, with the same id, from every process
+    vm = controller.dispatch(rest[3], request((rest[3], json.loads(rest[4])), "same", "one-id"))
+    out.append({"same": vm["status"], "events": vm.get("events")})
+    print(json.dumps(out))
+
+
+def race():
+    path = tmp()
+    app.sqlite_stores(raw(path))  # creates the tables before the workers start
+    go = path + ".go"
+    first = next(s for t in fx["traces"] for s in t["steps"] if s["op"] == "command" and s["outcome"] == "accepted")
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-I", __file__, "worker-race", parent, package, fixtures_path, path, str(w), go, first["useCase"], json.dumps(first["request"])],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for w in range(WORKERS)
+    ]
+    time.sleep(0.3)
+    open(go, "w").close()
+    problems, everything = [], []
+    for w, child in enumerate(children):
+        stdout, stderr = child.communicate()
+        if child.returncode != 0:
+            problems.append("worker %d failed: %s" % (w, " | ".join(stderr.strip().splitlines()[-2:])))
+        else:
+            everything.extend(dict(x, worker=w) for x in json.loads(stdout.strip().splitlines()[-1]))
+    stores = app.sqlite_stores(raw(path))
+
+    def count(status):
+        return len([x for x in everything if x.get("status") == status])
+
+    # every stored event was appended by exactly one accepted command, decided at the version the stream then had
+    stream = stores.events.load("race")
+    stored = plain_events(stream.events)
+    at = 0
+    for a in sorted((x for x in everything if x.get("status") == "accepted"), key=lambda x: x["version"]):
+        if a["version"] - len(a["events"]) != at:
+            problems.append("an accepted command ends at version %d with %d events, but the one before ends at %d" % (a["version"], len(a["events"]), at))
+        elif stored[at : a["version"]] != a["events"]:
+            problems.append("the events stored at %d..%d are not the accepted command's" % (at, a["version"]))
+        at = a["version"]
+    if at != stream.version:
+        problems.append("the accepted commands account for %d events, the stream has %d" % (at, stream.version))
+    if stream.version != len(stream.events):
+        problems.append("the version is not the number of events")
+    for x in everything:
+        if "status" in x and x["status"] not in ("accepted", "rejected", "conflict"):
+            problems.append("a command returned " + json.dumps(x, sort_keys=True))
+    changes = [c for c in stores.events.changes_since(0) if c.aggregate_id == "race"]
+    if len(changes) != count("accepted"):
+        problems.append("%d accepted commands, %d appends listed" % (count("accepted"), len(changes)))
+    # (whether a race took place - conflicts, several winners - is for the caller to require: it depends on the domain)
+    # one command id sent by every process: applied once
+    same_id = [x for x in everything if "same" in x]
+    applied = [x for x in same_id if x["same"] == "accepted"]
+    once = stores.events.load("same")
+    if len(applied) != 1:
+        problems.append("the command sent by %d processes with one id was accepted %d times: %r" % (WORKERS, len(applied), [x["same"] for x in same_id]))
+    elif plain_events(once.events) != applied[0]["events"]:
+        problems.append("the stream of the command sent with one id is not that command's events")
+    if any(x["same"] not in ("accepted", "duplicate", "rejected", "conflict") for x in same_id):
+        problems.append("one id: %r" % [x["same"] for x in same_id])
+    # the read models are projections of a prefix; caught up, of the whole stream
+    if names:
+        for ident in ("race", "same"):
+            before = read_models_of(stores.read_models, ident)
+            version = stores.events.load(ident).version
+            for name in names:
+                if before[name]["position"] > version:
+                    problems.append("read model %s of %s is ahead of the stream" % (name, ident))
+            mod("application.read_models").Projector(stores.events, stores.read_models).catch_up(ident)
+            want = projected(stores, ident)
+            got = read_models_of(stores.read_models, ident)
+            if got != want:
+                problems.append("read models of %s after catching up: %s, a projection of the stream is %s" % (ident, json.dumps(got, sort_keys=True), json.dumps(want, sort_keys=True)))
+    print(
+        json.dumps(
+            {
+                "ok": not problems,
+                "problems": problems[:10],
+                "workers": WORKERS,
+                "commands": len(everything) - len(same_id),
+                "accepted": count("accepted"),
+                "rejected": count("rejected"),
+                "conflict": count("conflict"),
+                "version": stream.version,
+                "oneId": sorted(x["same"] for x in same_id),
+            },
+            sort_keys=True,
+        )
+    )
+
+
+# ---------------------------------------------------------------- crash
+SCRIPT_MAX = 14
+IDENT = "crash"
+
+
+def script_of():
+    """The commands of the crash test: the distinct commands, in turn."""
+    cmds = commands()
+    return [cmds[i % len(cmds)] for i in range(SCRIPT_MAX)]
+
+
+class Killing:
+    """A connection that kills the process before its `kill_at`-th statement (0: never)."""
+
+    def __init__(self, connection, kill_at):
+        self._connection, self._kill_at, self.n = connection, kill_at, 0
+
+    def execute(self, sql, parameters=()):
+        self.n += 1
+        if self.n == self._kill_at:
+            sys.stdout.flush()
+            os.kill(os.getpid(), signal.SIGKILL)
+            time.sleep(60)  # the signal ends the process; nothing more is executed
+        return self._connection.execute(sql, parameters)
+
+
+def worker_crash():
+    path, kill_at, start = rest[0], int(rest[1]), int(rest[2])
+    connection = Killing(raw(path), kill_at)
+    controller = controller_of(app.sqlite_stores(connection))
+    script = script_of()
+    for i in range(start, len(script)):
+        vm = controller.dispatch(script[i][0], request(script[i], IDENT, "c%d" % i))
+        # a line per finished command: what the client of this process knows
+        print(json.dumps({"done": i, "status": vm["status"]}), flush=True)
+    print(json.dumps({"statements": connection.n}), flush=True)
+
+
+def crash():
+    problems = []
+
+    def run(path, kill_at, start):
+        r = subprocess.run(
+            [sys.executable, "-I", __file__, "worker-crash", parent, package, fixtures_path, path, str(kill_at), str(start)], capture_output=True, text=True
+        )
+        lines = [json.loads(line) for line in r.stdout.strip().splitlines()]
+        statements = next((x["statements"] for x in lines if "statements" in x), None)
+        return {"killed": r.returncode == -signal.SIGKILL, "code": r.returncode, "done": [x for x in lines if "done" in x], "statements": statements, "stderr": r.stderr}
+
+    def state(path):
+        connection = raw(path)
+        stores = app.sqlite_stores(connection)
+        stream = stores.events.load(IDENT)
+        out = {
+            "version": stream.version,
+            "events": plain_events(stream.events),
+            "readModels": read_models_of(stores.read_models, IDENT) if names else {},
+            "projected": projected(stores, IDENT),
+        }
+        # the rows themselves: every append has all its events, and nothing else is stored
+        appends = connection.execute("SELECT from_version, event_count, command_id FROM domainc_appends WHERE aggregate_id = ? ORDER BY sequence", (IDENT,)).fetchall()
+        at, tiled = 0, True
+        for a in appends:
+            tiled = tiled and a[0] == at
+            at += a[1]
+        tiled = tiled and at == connection.execute("SELECT COUNT(*) FROM domainc_events WHERE aggregate_id = ?", (IDENT,)).fetchone()[0]
+        out["tiled"] = tiled
+        out["commandIds"] = [a[2] for a in appends]
+        connection.close()
+        return out
+
+    # the run nobody interrupts: what every interrupted run must end as
+    ref_path = tmp()
+    ref = run(ref_path, 0, 0)
+    if ref["code"] != 0 or ref["statements"] is None:
+        print(json.dumps({"ok": False, "problems": ["the uninterrupted run failed: " + ref["stderr"][-300:]]}))
+        return
+    want = state(ref_path)
+    # the states the stores go through: after each command, the version and the read models
+    boundaries = [{"version": 0}]
+    stores = app.sqlite_stores(raw(tmp()))
+    controller = controller_of(stores)
+    script = script_of()
+    for i, c in enumerate(script):
+        controller.dispatch(c[0], request(c, IDENT, "c%d" % i))
+        boundaries.append({"version": stores.events.load(IDENT).version, "readModels": read_models_of(stores.read_models, IDENT) if names else {}})
+    accepted = len([d for d in ref["done"] if d["status"] == "accepted"])
+    if accepted < 3:
+        problems.append("the script accepts only %d commands" % accepted)
+    killed_runs = mid_command = 0
+    for k in range(1, ref["statements"] + 1):
+        path = tmp()
+        first = run(path, k, 0)
+        if not first["killed"]:
+            problems.append("kill point %d: the process was not killed (code %r) %s" % (k, first["code"], first["stderr"][-200:]))
+            continue
+        killed_runs += 1
+        nxt = len(first["done"])  # the command in flight when the process stopped
+        mid = state(path)
+        before = boundaries[nxt]
+        after = boundaries[min(nxt + 1, len(boundaries) - 1)]
+        where = "kill point %d (command %d in flight)" % (k, nxt)
+        if mid["version"] not in (before["version"], after["version"]):
+            problems.append("%s: the stream is at %d; the command in flight is either applied (%d) or not (%d)" % (where, mid["version"], after["version"], before["version"]))
+        if mid["events"] != want["events"][: mid["version"]]:
+            problems.append(where + ": the stored events are not a prefix of the uninterrupted run's")
+        if not mid["tiled"]:
+            problems.append(where + ": an append is stored without all of its events, or events without their append")
+        if mid["version"] != before["version"]:
+            mid_command += 1
+        for name in names:
+            got = mid["readModels"][name]
+            # a read model is the projection of a prefix that some command ended at
+            b = next((x for x in boundaries if "readModels" in x and x["readModels"][name]["position"] == got["position"]), None)
+            if got["position"] > mid["version"]:
+                problems.append("%s: read model %s is ahead of the stream" % (where, name))
+            elif got["position"] != 0 and (b is None or b["readModels"][name] != got):
+                problems.append("%s: read model %s at position %d is not the projection of that prefix" % (where, name, got["position"]))
+        # a new process carries on: it sends the command in flight again, with its id
+        second = run(path, 0, nxt)
+        if second["code"] != 0:
+            problems.append("%s: the process started afterwards failed: %s" % (where, second["stderr"][-200:]))
+            continue
+        end = state(path)
+        if end["events"] != want["events"]:
+            problems.append(where + ": after carrying on, the stream differs from the uninterrupted run's")
+        if end["readModels"] != want["readModels"] or end["readModels"] != end["projected"]:
+            problems.append(where + ": after carrying on, the read models differ from the uninterrupted run's")
+        if end["commandIds"] != want["commandIds"] or not end["tiled"]:
+            problems.append(where + ": after carrying on, the recorded appends differ from the uninterrupted run's")
+        for d in second["done"]:
+            r = ref["done"][d["done"]]["status"]
+            if not (d["status"] == r or (d["done"] == nxt and r == "accepted" and d["status"] == "duplicate")):
+                problems.append("%s: command %d returned %s, the uninterrupted run %s" % (where, d["done"], d["status"], r))
+    # (without read models a command executes nothing after its commit: there is no such point)
+    if mid_command == 0 and names:
+        problems.append("no kill point fell after a commit (the test did not stop a process between a commit and its reply)")
+    print(
+        json.dumps(
+            {"ok": not problems, "problems": problems[:10], "commands": len(ref["done"]), "accepted": accepted, "statements": ref["statements"], "killedRuns": killed_runs, "appliedButNotReplied": mid_command},
+            sort_keys=True,
+        )
+    )
+
+
+{"race": race, "crash": crash, "worker-race": worker_race, "worker-crash": worker_crash}[mode]()
