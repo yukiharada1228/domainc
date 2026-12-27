@@ -6,12 +6,12 @@
 | 項目 | 状態 | 根拠 |
 |---|---|---|
 | リリース成果物の作り方 | 一部済み／**判断待ち** | `scripts/package.sh` が、現在のプラットフォーム（macOS arm64、Linux x86_64）向けに別の場所へ展開できるアーカイブを作る。check.sh が CI の両 OS で作り、install smoke と user smoke で使う（ADR-0007、#239）。リリース用のツールと workflow は入れていない |
-| checksum の生成と検証 | 済み | package.sh が `.tar.gz.sha256` を作り、install-smoke が展開の前に `shasum -a 256 -c` で照合する。check.sh は、1 バイト足したアーカイブ（gzip としては読める）を照合で拒否することを確かめる（#264） |
-| SBOM | 済み | パッケージに CycloneDX 1.5 の `sbom.cdx.json`。`scripts/license-check.sh` が、パッケージの worker と版に照らして検査する。check.sh は、GMP を消した SBOM を拒否することを確かめる（#263）。以前の照合は、`pipefail` と SIGPIPE のために一度も働いていなかった |
+| checksum の生成と検証 | 済み | package.sh が `.tar.gz.sha256` を作り、install-smoke が展開の前に `shasum -a 256 -c` で照合する。check.sh は、1 バイト足したアーカイブ（gzip としては読める）を照合で拒否することを確かめる（#264、PR #270） |
+| SBOM | 済み | パッケージに CycloneDX 1.5 の `sbom.cdx.json`。`scripts/license-check.sh` が、パッケージの worker と版に照らして検査する。check.sh は、GMP を消した SBOM を拒否することを確かめる（#263、PR #269）。以前の照合は、`pipefail` と SIGPIPE のために一度も働いていなかった |
 | 署名 | **判断待ち** | 未実装（ADR-0007 Proposed） |
 | 依存ライセンスの確認 | 済み（検査）／**判断待ち**（義務と承認） | license-check が、Go の依存なし・Lean の Apache-2.0・TypeScript（テストのみ）・静的リンクされたライブラリを検査する（docs/security/licenses.md、#247、#263）。GMP（LGPL）の静的リンクに伴う義務と、domainc 自体のライセンスの承認（ADR-0001）は判断待ち |
-| 信頼境界の文書 | 済み | `docs/security/trust-boundary.md` を現状に合わせた（#265）。manifest の 4 項目、Go・Rust・Python の出力と façade と `--arch clean` の層が `not_verified` であること、検証キャッシュ、配布物、ci-runner の権限 |
-| セキュリティ文書（報告窓口） | 下書き済み／**判断待ち**（窓口） | `SECURITY.md` に、対象範囲・脆弱性として扱うもの／扱わないもの・報告に書くこと（#266）。窓口と対応する版の方針は未設定 |
+| 信頼境界の文書 | 済み | `docs/security/trust-boundary.md` を現状に合わせた（#265、PR #271）。manifest の 4 項目、Go・Rust・Python の出力と façade と `--arch clean` の層が `not_verified` であること、検証キャッシュ、配布物、ci-runner の権限 |
+| セキュリティ文書（報告窓口） | 下書き済み／**判断待ち**（窓口） | `SECURITY.md` に、対象範囲・脆弱性として扱うもの／扱わないもの・報告に書くこと（#266、PR #273）。窓口と対応する版の方針は未設定 |
 | 公開 | **判断待ち** | 公開リリース・パッケージ公開はしていない |
 
 ## 所有者の判断が要る項目
