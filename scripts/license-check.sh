@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
-# Verifies the dependency/license facts stated in docs/security/licenses.md.
+# Verifies the dependency/license facts stated in docs/security/licenses.md,
+# and the SBOM shipped in a package against what the package really holds.
+# Argument: the package's top directory (dist/domainc-<version>-<os>-<arch>,
+# or the same directory extracted from the archive).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+pkg="$(cd "${1:?usage: license-check.sh <package dir>}" && pwd)"
 cd "$root"
 mods="$(go list -m all)"
 [ "$mods" = "github.com/yukiharada1228/domainc" ] || { echo "unexpected Go module dependencies:"; echo "$mods"; exit 1; }
@@ -10,15 +14,42 @@ grep -q "Apache License" "$sysroot/LICENSE" 2>/dev/null || grep -rqs "Apache Lic
 node -e 'const p=require("./tests/ts/node_modules/typescript/package.json"); if (p.license!=="Apache-2.0") { console.error(p.license); process.exit(1) }'
 node -e 'const l=require("./tests/ts/package-lock.json"); const pk=Object.keys(l.packages).filter(k=>k); if (pk.join()!=="node_modules/typescript") { console.error(pk); process.exit(1) }'
 grep -q "Apache License" LICENSE
-# statically linked libraries of the worker must appear in the SBOM template
-# (#247: the worker must be built; without it this check used to be skipped
-# silently)
-w=compiler/.lake/build/bin/domainc-worker
-[ -x "$w" ] || { echo "license-check: $w is not built (cd compiler && lake build)"; exit 1; }
+
+# #263: the SBOM in the package. Statically linked libraries are read from
+# the packaged worker's symbols; nm's output is captured first (a pipe into
+# `grep -q` under pipefail failed by SIGPIPE, so the check never fired).
+w="$pkg/compiler/.lake/build/bin/domainc-worker"
+[ -x "$w" ] || { echo "license-check: $w is not in the package"; exit 1; }
+[ -f "$pkg/sbom.cdx.json" ] || { echo "license-check: $pkg/sbom.cdx.json is not in the package"; exit 1; }
+syms="$(nm "$w" 2>/dev/null)" || { echo "license-check: nm failed on $w"; exit 1; }
+linked=""
 for pair in "gmp:GNU MP" "_uv_:libuv" "_mi_:mimalloc"; do
   sym="${pair%%:*}"; name="${pair#*:}"
-  if nm "$w" 2>/dev/null | grep -q "$sym" && ! grep -q "$name" scripts/package.sh; then
-    echo "worker links $name but the SBOM does not list it"; exit 1
-  fi
+  if grep -q -- "$sym" <<<"$syms"; then linked="$linked$name"$'\n'; fi
 done
-echo "LICENSE CHECK OK (Go deps: none; Lean: Apache-2.0; statically linked: GMP (LGPL-3.0+/GPL-2.0+), libuv (MIT), mimalloc (MIT); TypeScript (test-only): Apache-2.0)"
+[ -n "$linked" ] || { echo "license-check: no statically linked library found in $w (nm output unexpected)"; exit 1; }
+version="$(sed -n 's/^const Version = "\(.*\)"/\1/p' internal/cli/cli.go)"
+lean_pin="$(cat compiler/lean-toolchain)"
+LINKED="$linked" VERSION="$version" LEAN="${lean_pin##*:v}" GOVER="$(go env GOVERSION)" \
+node -e '
+const fs = require("fs");
+let s;
+try { s = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); }
+catch (e) { console.error("license-check: sbom.cdx.json is not valid JSON: " + e.message); process.exit(1); }
+const fail = m => { console.error("license-check: SBOM " + m); process.exit(1); };
+if (s.bomFormat !== "CycloneDX" || s.specVersion !== "1.5") fail("is not CycloneDX 1.5");
+const top = (s.metadata || {}).component || {};
+if (top.name !== "domainc" || top.version !== process.env.VERSION) fail("names domainc " + top.version + ", the CLI is " + process.env.VERSION);
+const comps = s.components || [];
+const find = p => comps.find(c => typeof c.name === "string" && c.name.startsWith(p));
+const lic = c => (c.licenses || []).length > 0;
+const lean = find("lean4");
+if (!lean || lean.version !== process.env.LEAN || !lic(lean)) fail("lean4 component missing, without a license, or not version " + process.env.LEAN);
+const go = find("go standard library");
+if (!go || go.version !== process.env.GOVER || !lic(go)) fail("go standard library missing, without a license, or not version " + process.env.GOVER);
+for (const name of process.env.LINKED.split("\n").filter(Boolean)) {
+  const c = find(name);
+  if (!c || !lic(c)) fail("does not list " + name + " (with a license), which the worker links statically");
+}
+' "$pkg/sbom.cdx.json"
+echo "LICENSE CHECK OK (Go deps: none; Lean: Apache-2.0; SBOM matches the package: statically linked: $(paste -sd, - <<<"${linked%$'\n'}"); TypeScript (test-only): Apache-2.0)"

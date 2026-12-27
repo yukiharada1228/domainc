@@ -14,4 +14,13 @@
 
 domainc 自体のライセンスは Apache-2.0（候補）。公開前に所有者の承認が必要（ADR-0001）。
 
-パッケージには、Lean toolchain の第三者ライセンス表記を `THIRD_PARTY_LICENSES` として同梱する。`scripts/license-check.sh` は、worker のシンボル（`nm`）から静的リンクされたライブラリを検出し、SBOM に載っていなければ失敗する（独立レビュー B1）。
+パッケージには、Lean toolchain の第三者ライセンス表記を `THIRD_PARTY_LICENSES` として同梱する。`scripts/license-check.sh` は、パッケージの中の worker のシンボル（`nm`）から静的リンクされたライブラリを検出し、パッケージの中の `sbom.cdx.json` に（ライセンス付きで）載っていなければ失敗する（独立レビュー B1）。
+
+### SBOM の検査（#263）
+`scripts/license-check.sh <パッケージのディレクトリ>` は、パッケージに入った `sbom.cdx.json` を JSON として読み、次を確かめる。check.sh は、アーカイブを展開したものに対して実行する。
+- CycloneDX 1.5 であること
+- `metadata.component` が domainc で、版が CLI の版と一致すること
+- lean4 の版が `compiler/lean-toolchain` と、Go 標準ライブラリの版が `go env GOVERSION` と一致し、ライセンスがあること
+- worker に静的リンクされたライブラリ（GMP、libuv、mimalloc）が、ライセンス付きで載っていること
+
+以前の照合は働いていなかった。`set -o pipefail` の下で `nm | grep -q` を条件にしていたので、grep が先に終わると nm が SIGPIPE で落ち、条件がいつも偽になっていた。照合先も package.sh の文面で、コメントにも一致した。check.sh は、GMP を消した SBOM を license-check が拒否することを確かめる。
