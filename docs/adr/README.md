@@ -57,7 +57,7 @@
 | [0053](0053-read-models-and-delivery.md) | 複数の Read Model と、順序が入れ替わり重複する配信のモデル | Accepted |
 | [0054](0054-non-atomic-writes.md) | 書き込みが「全部か無か」でないとき（1 手の途中の停止） | Accepted |
 | [0055](0055-dispatcher.md) | 配信の層を生成する（イベントストアを読む Dispatcher） | Accepted |
-| [0056](0056-adapter-conformance-kit.md) | 自分で書いたアダプタを、実行規則のモデルに照らして検査する道具 | Proposed |
-| [0057](0057-sqlite-adapters.md) | SQLite のアダプタを生成する（最初の永続アダプタ） | Proposed |
-| [0058](0058-read-model-rebuild.md) | Read Model を作り直す操作 | Proposed |
+| [0056](0056-adapter-conformance-kit.md) | 自分で書いたアダプタを、実行規則のモデルに照らして検査する道具 | Accepted |
+| [0057](0057-sqlite-adapters.md) | SQLite のアダプタを生成する（最初の永続アダプタ） | Accepted |
+| [0058](0058-read-model-rebuild.md) | Read Model を作り直す操作 | Accepted |
 | [0059](0059-read-model-generations.md) | Read Model の世代番号（作り直しの前に読んだ処理の保存を拒否する） | Proposed |
