@@ -24,3 +24,14 @@ GoReleaser による CLI 配布、Lean worker のプラットフォーム別配�
   - check.sh は、ほかの Lean のビルドより先にパッケージを作る。clean な実行では、install smoke と user smoke が、package.sh だけでビルドしたパッケージを使う。あわせて、`.olean` を 1 つ消したパッケージを package-check.sh が拒否することを確かめる
 - パッケージの中身は、意図していたもの（利用者が import するライブラリ全体）に戻る。形式は変えない
 
+
+## 追記: パッケージの SBOM の検査（#263）
+- 問題: license-check の「worker に静的リンクされたライブラリが SBOM にある」照合は一度も働いていなかった。`set -o pipefail` の下で `nm | grep -q` を条件にしていたため、grep が先に終わると nm が SIGPIPE で落ち、条件がいつも偽になった。照合先も package.sh の文面で、コメントにも一致した。package.sh から GMP の項目を消しても `LICENSE CHECK OK` になった
+- 決定:
+  - `scripts/license-check.sh` は引数にパッケージのディレクトリを取り、パッケージに入った `sbom.cdx.json` を JSON として検査する（CycloneDX 1.5、domainc・lean4・Go 標準ライブラリの版、静的リンクされたライブラリがライセンス付きで載っていること）。静的リンクの検出は、パッケージの中の worker の `nm` の出力を変数に取ってから行う
+  - check.sh はアーカイブを展開したものに対して実行し、GMP を消した SBOM を拒否することも確かめる
+- パッケージの中身と SBOM の形式は変えない。検査だけを、実際に配る物に向ける
+
+## 追記: checksum の negative test（#264）
+- 問題: install-smoke は `.sha256` を照合していたが、変えたアーカイブを拒否することを確かめるテストがなかった。package.sh の冒頭コメントは、作っていない `SHA256SUMS` と書いていた
+- 決定: check.sh は、1 バイト足したアーカイブ（gzip としては読める）を install-smoke が checksum の不一致で拒否することを確かめる。コメントは実物（アーカイブの横の `.tar.gz.sha256`）に合わせる。checksum の形式は変えない
