@@ -20,7 +20,11 @@ import (
 // model and asks the queries again). Everything printed - the view models,
 // the stores, the rows of the tables with their values parsed - must be what
 // a run in one language only prints.
-func TestSqliteAcrossLanguages(t *testing.T) {
+//
+// (The name keeps this test, in the order by name that scripts/e2e-sharded.sh
+// deals the tests out in, after the heavy ones: TestRuntimeConformance and
+// TestSqliteAdapters stay in different processes.)
+func TestTwoLanguagesOneSqliteFile(t *testing.T) {
 	root := repoRoot(t)
 	data := filepath.Join(root, "tests", "e2e", "testdata", "cleanarch")
 	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
