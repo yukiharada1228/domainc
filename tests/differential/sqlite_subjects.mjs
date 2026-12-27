@@ -15,7 +15,6 @@ export async function subjects(_kit, load) {
     const stores = main.sqliteStores(db);
     return {
       ...stores,
-      ...(stores.readModels === undefined ? {} : { clearReadModels: async () => void db.exec("DELETE FROM domainc_read_models") }),
       reopen: async () => open(path),
       close: async () => db.close(),
     };

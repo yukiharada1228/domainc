@@ -544,37 +544,53 @@ export interface ReadModelSnapshot<M> {
   readonly position: number;
 }
 
+/** What a store holds for one aggregate (ADR-0059). */
+export interface StoredReadModel<M> {
+  /** How many times the read model of the aggregate was discarded (0: never). */
+  readonly generation: number;
+  /** `undefined`: no event of the aggregate has been applied in this generation yet. */
+  readonly snapshot: ReadModelSnapshot<M> | undefined;
+}
+
 export interface ReadModelStore<M> {
-  /** `undefined`: no event of the aggregate has been applied yet. */
-  load(aggregateId: string): Promise<ReadModelSnapshot<M> | undefined>;
-  /** Stores `snapshot` only if the stored read model is still at
-  `expectedPosition` (0: nothing stored yet). Returns false, storing nothing,
-  when another writer got in first: an older projection never overwrites a
-  newer one. The model and its position are stored together. If a save can
-  be torn, or the stored read model is damaged in any other way, catching up
-  does not repair it (the position is trusted): rebuild it
-  (`Projector.rebuild`: discard it and catch up from the first event). */
-  save(aggregateId: string, expectedPosition: number, snapshot: ReadModelSnapshot<M>): Promise<boolean>;
-  /** Removes the stored read model of the aggregate, whatever it is: `load`
-  then answers `undefined`, and a save expecting position 0 is accepted.
-  Required only to rebuild a read model (ADR-0058; `Projector.rebuild`
-  refuses a store without it). */
+  /** The generation and the snapshot as they are stored at one moment (if
+  they are read apart, the generation first). */
+  load(aggregateId: string): Promise<StoredReadModel<M>>;
+  /** Stores `snapshot` only if the stored read model is still in
+  `expectedGeneration` and at `expectedPosition` (0: nothing stored in this
+  generation yet), the two as `load` answered them. Returns false, storing
+  nothing, otherwise: another writer got in first (an older projection never
+  overwrites a newer one), or the read model was discarded since it was read
+  (what was read before a rebuild is never saved after it). The model and
+  its position are stored together. If a save can be torn, or the stored
+  read model is damaged in any other way, catching up does not repair it
+  (the position is trusted): rebuild it (`Projector.rebuild`: discard it and
+  catch up from the first event). */
+  save(aggregateId: string, expectedGeneration: number, expectedPosition: number, snapshot: ReadModelSnapshot<M>): Promise<boolean>;
+  /** Removes the stored read model of the aggregate, whatever it is, and
+  starts its next generation: `load` then answers the generation it had plus
+  one and no snapshot. The generation never goes back, also for an aggregate
+  nothing was stored for. Required only to rebuild a read model (ADR-0058;
+  `Projector.rebuild` refuses a store without it); a store without it is
+  always in generation 0. */
   discard?(aggregateId: string): Promise<void>;
 }
 "
 
 def inMemoryReadModelStore (m : Model) : String :=
   header m "Gateway: a read model store in memory (tests, examples). Replace it with a database adapter." ++
-  "import type { ReadModelSnapshot, ReadModelStore } from \"../../application/ports/read_model_store.js\";
+  "import type { ReadModelSnapshot, ReadModelStore, StoredReadModel } from \"../../application/ports/read_model_store.js\";
 
 export class InMemoryReadModelStore<M> implements ReadModelStore<M> {
   private readonly snapshots = new Map<string, ReadModelSnapshot<M>>();
+  private readonly generations = new Map<string, number>();
 
-  async load(aggregateId: string): Promise<ReadModelSnapshot<M> | undefined> {
-    return this.snapshots.get(aggregateId);
+  async load(aggregateId: string): Promise<StoredReadModel<M>> {
+    return { generation: this.generations.get(aggregateId) ?? 0, snapshot: this.snapshots.get(aggregateId) };
   }
 
-  async save(aggregateId: string, expectedPosition: number, snapshot: ReadModelSnapshot<M>): Promise<boolean> {
+  async save(aggregateId: string, expectedGeneration: number, expectedPosition: number, snapshot: ReadModelSnapshot<M>): Promise<boolean> {
+    if ((this.generations.get(aggregateId) ?? 0) !== expectedGeneration) return false;
     if ((this.snapshots.get(aggregateId)?.position ?? 0) !== expectedPosition) return false;
     this.snapshots.set(aggregateId, snapshot);
     return true;
@@ -582,6 +598,7 @@ export class InMemoryReadModelStore<M> implements ReadModelStore<M> {
 
   async discard(aggregateId: string): Promise<void> {
     this.snapshots.delete(aggregateId);
+    this.generations.set(aggregateId, (this.generations.get(aggregateId) ?? 0) + 1);
   }
 }
 "
@@ -598,8 +615,9 @@ def readModels (m : Model) (info : TSApi.Info) (nm : String → String) : String
 /** One read model, one aggregate: apply `events` (appended when the stream
 was at `fromVersion`). A read model that is not at that position catches up
 from the event store instead, so a missed update repairs itself. The save is
-conditional on the position read; when another writer got in first, the read
-model is read again (a few times). Returns whether it is up to date. */
+conditional on the generation and the position read; when another writer got
+in first, or the read model was discarded in between, the read model is read
+again (a few times). Returns whether it is up to date. */
 async function advance<M>(
   eventStore: EventStore<Event>,
   store: ReadModelStore<M>,
@@ -610,13 +628,14 @@ async function advance<M>(
   events: ReadonlyArray<Event>,
 ): Promise<boolean> {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const snapshot = (await store.load(aggregateId)) ?? { model: initial, position: 0 };
+    const stored = await store.load(aggregateId);
+    const snapshot = stored.snapshot ?? { model: initial, position: 0 };
     const pending =
       attempt === 0 && snapshot.position === fromVersion ? events : (await eventStore.load(aggregateId)).events.slice(snapshot.position);
     if (pending.length === 0) return true;
     let model = snapshot.model;
     for (const event of pending) model = step(model, event);
-    if (await store.save(aggregateId, snapshot.position, { model, position: snapshot.position + pending.length })) return true;
+    if (await store.save(aggregateId, stored.generation, snapshot.position, { model, position: snapshot.position + pending.length })) return true;
   }
   return false;
 }
@@ -668,9 +687,9 @@ export class Projector implements ReadModelUpdater {
   /** Rebuilds the read models of the aggregate (ADR-0058): discards what is
   stored, whatever it is, and catches up from the first event. Afterwards the
   read models are the projection of the whole stream (if nobody else wrote in
-  between). Stop, or let finish, whatever may still hold a snapshot of the
-  damaged read model: it could save it again. Returns whether every read
-  model is up to date. */
+  between). Whatever still holds a snapshot read before the rebuild cannot
+  save it: discarding starts a new generation (ADR-0059). Returns whether
+  every read model is up to date. */
   async rebuild(aggregateId: string): Promise<boolean> {
     const stores: ReadonlyArray<{ discard?(aggregateId: string): Promise<void> }> = [" ++ ", ".intercalate (m.readModels.map fun r => s!"this.stores.{r.name}") ++ "];
     for (const store of stores) {
@@ -702,7 +721,7 @@ def query (m : Model) (info : TSApi.Info) (nm : String → String) (r : ReadMode
   s!"/** Output port: implemented by the presenter. */\nexport interface {P}OutputPort \{\n  complete(output: {P}OutputData): void;\n}\n\n" ++
   s!"export class {P}Interactor implements {P}InputPort \{\n  private readonly store: ReadModelStore<models.{capFirst r.name}Model>;\n  private readonly output: {P}OutputPort;\n\n" ++
   s!"  constructor(store: ReadModelStore<models.{capFirst r.name}Model>, output: {P}OutputPort) \{\n    this.store = store;\n    this.output = output;\n  }\n\n" ++
-  s!"  async handle(input: {P}InputData): Promise<void> \{\n    const snapshot = (await this.store.load(input.{m.idKey})) ?? \{ model: domain.{nm r.initialId}, position: 0 };\n" ++
+  s!"  async handle(input: {P}InputData): Promise<void> \{\n    const snapshot = (await this.store.load(input.{m.idKey})).snapshot ?? \{ model: domain.{nm r.initialId}, position: 0 };\n" ++
   s!"    const result = domain.{nm x.defId}(snapshot.model{args});\n" ++
   s!"    this.output.complete(\{ aggregateId: input.{m.idKey}, position: snapshot.position, result });\n  }\n}\n"
 
@@ -1393,33 +1412,49 @@ class ReadModelSnapshot(Generic[M]):
     position: int
 
 
+@dataclass(frozen=True)
+class StoredReadModel(Generic[M]):
+    \"\"\"What a store holds for one aggregate (ADR-0059).\"\"\"
+
+    #: How many times the read model of the aggregate was discarded (0: never).
+    generation: int
+    #: None: no event of the aggregate has been applied in this generation yet.
+    snapshot: Optional[ReadModelSnapshot[M]]
+
+
 class ReadModelStore(Protocol[M]):
-    def load(self, aggregate_id: str) -> Optional[ReadModelSnapshot[M]]:
-        \"\"\"None: no event of the aggregate has been applied yet.\"\"\"
+    def load(self, aggregate_id: str) -> StoredReadModel[M]:
+        \"\"\"The generation and the snapshot as they are stored at one moment (if
+        they are read apart, the generation first).\"\"\"
         ...
 
-    def save(self, aggregate_id: str, expected_position: int, snapshot: ReadModelSnapshot[M]) -> bool:
-        \"\"\"Stores `snapshot` only if the stored read model is still at
-        `expected_position` (0: nothing stored yet). Returns False, storing
-        nothing, when another writer got in first: an older projection never
-        overwrites a newer one. The model and its position are stored together.
-        If a save can be torn, or the stored read model is damaged in any other
-        way, catching up does not repair it (the position is trusted): rebuild
-        it (`Projector.rebuild`: discard it and catch up from the first event).
+    def save(self, aggregate_id: str, expected_generation: int, expected_position: int, snapshot: ReadModelSnapshot[M]) -> bool:
+        \"\"\"Stores `snapshot` only if the stored read model is still in
+        `expected_generation` and at `expected_position` (0: nothing stored in
+        this generation yet), the two as `load` answered them. Returns False,
+        storing nothing, otherwise: another writer got in first (an older
+        projection never overwrites a newer one), or the read model was
+        discarded since it was read (what was read before a rebuild is never
+        saved after it). The model and its position are stored together. If a
+        save can be torn, or the stored read model is damaged in any other way,
+        catching up does not repair it (the position is trusted): rebuild it
+        (`Projector.rebuild`: discard it and catch up from the first event).
 
         To rebuild a read model (ADR-0058) the adapter must also offer
         `discard(aggregate_id)`: it removes the stored read model of the
-        aggregate, whatever it is (`load` then answers None, and a save
-        expecting position 0 is accepted). `Projector.rebuild` refuses a store
-        without it.\"\"\"
+        aggregate, whatever it is, and starts its next generation (`load` then
+        answers the generation it had plus one and no snapshot). The generation
+        never goes back, also for an aggregate nothing was stored for.
+        `Projector.rebuild` refuses a store without it; a store without it is
+        always in generation 0.\"\"\"
         ...
 "
 
 def inMemoryReadModelStore (m : Model) : String :=
   header m "Gateway: a read model store in memory (tests, examples). Replace it with a database adapter." ++ future ++
-  "from typing import Dict, Generic, Optional, TypeVar
+  "from typing import Dict, Generic, TypeVar
 
-from ...application.ports.read_model_store import ReadModelSnapshot
+from ...application.ports.read_model_store import ReadModelSnapshot, StoredReadModel
 
 M = TypeVar(\"M\")
 
@@ -1427,11 +1462,14 @@ M = TypeVar(\"M\")
 class InMemoryReadModelStore(Generic[M]):
     def __init__(self) -> None:
         self._snapshots: Dict[str, ReadModelSnapshot[M]] = {}
+        self._generations: Dict[str, int] = {}
 
-    def load(self, aggregate_id: str) -> Optional[ReadModelSnapshot[M]]:
-        return self._snapshots.get(aggregate_id)
+    def load(self, aggregate_id: str) -> StoredReadModel[M]:
+        return StoredReadModel(self._generations.get(aggregate_id, 0), self._snapshots.get(aggregate_id))
 
-    def save(self, aggregate_id: str, expected_position: int, snapshot: ReadModelSnapshot[M]) -> bool:
+    def save(self, aggregate_id: str, expected_generation: int, expected_position: int, snapshot: ReadModelSnapshot[M]) -> bool:
+        if self._generations.get(aggregate_id, 0) != expected_generation:
+            return False
         current = self._snapshots.get(aggregate_id)
         if (0 if current is None else current.position) != expected_position:
             return False
@@ -1440,6 +1478,7 @@ class InMemoryReadModelStore(Generic[M]):
 
     def discard(self, aggregate_id: str) -> None:
         self._snapshots.pop(aggregate_id, None)
+        self._generations[aggregate_id] = self._generations.get(aggregate_id, 0) + 1
 "
 
 def readModels (m : Model) (f : PythonIR.Facade) (nm : String → String) : Except String String := do
@@ -1463,10 +1502,12 @@ def _advance(
     \"\"\"One read model, one aggregate: apply `events` (appended when the stream
     was at `from_version`). A read model that is not at that position catches up
     from the event store instead, so a missed update repairs itself. The save is
-    conditional on the position read; when another writer got in first, the read
-    model is read again (a few times). Returns whether it is up to date.\"\"\"
+    conditional on the generation and the position read; when another writer
+    got in first, or the read model was discarded in between, the read model is
+    read again (a few times). Returns whether it is up to date.\"\"\"
     for attempt in range(3):
-        snapshot = store.load(aggregate_id)
+        stored = store.load(aggregate_id)
+        snapshot = stored.snapshot
         if snapshot is None:
             snapshot = ReadModelSnapshot(initial, 0)
         if attempt == 0 and snapshot.position == from_version:
@@ -1478,7 +1519,7 @@ def _advance(
         model = snapshot.model
         for event in pending:
             model = step(model, event)
-        if store.save(aggregate_id, snapshot.position, ReadModelSnapshot(model, snapshot.position + len(pending))):
+        if store.save(aggregate_id, stored.generation, snapshot.position, ReadModelSnapshot(model, snapshot.position + len(pending))):
             return True
     return False
 
@@ -1531,9 +1572,9 @@ class Projector:
         \"\"\"Rebuilds the read models of the aggregate (ADR-0058): discards what is
         stored, whatever it is, and catches up from the first event. Afterwards
         the read models are the projection of the whole stream (if nobody else
-        wrote in between). Stop, or let finish, whatever may still hold a
-        snapshot of the damaged read model: it could save it again. Returns
-        whether every read model is up to date.\"\"\"
+        wrote in between). Whatever still holds a snapshot read before the
+        rebuild cannot save it: discarding starts a new generation (ADR-0059).
+        Returns whether every read model is up to date.\"\"\"
         stores: Tuple[Any, ...] = (" ++ String.join (m.readModels.map fun r => s!"self._stores.{snake r.name}, ") ++ ")
         discards = [getattr(store, \"discard\", None) for store in stores]
         if any(discard is None for discard in discards):
@@ -1572,7 +1613,7 @@ def query (m : Model) (f : PythonIR.Facade) (nm : String → String) (r : ReadMo
     s!"class {P}OutputPort(Protocol):\n    \"\"\"Output port: implemented by the presenter.\"\"\"\n\n    def complete(self, output_data: {P}OutputData) -> None: ...\n\n\n" ++
     s!"class {P}Interactor:\n    def __init__(self, store: ReadModelStore[models.{capFirst r.name}Model], output: {P}OutputPort) -> None:\n" ++
     "        self._store = store\n        self._output = output\n\n" ++
-    s!"    def handle(self, input_data: {P}InputData) -> None:\n        snapshot = self._store.load(input_data.{idAttr m})\n" ++
+    s!"    def handle(self, input_data: {P}InputData) -> None:\n        snapshot = self._store.load(input_data.{idAttr m}).snapshot\n" ++
     s!"        model: models.{capFirst r.name}Model = domain.{nm r.initialId} if snapshot is None else snapshot.model\n" ++
     "        position = 0 if snapshot is None else snapshot.position\n" ++
     s!"        result = domain.{nm x.defId}(model{args})\n" ++

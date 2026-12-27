@@ -15,12 +15,10 @@ def subjects(kit, mod):
     def open_stores(path):
         connection = sqlite.connect(path)
         stores = app.sqlite_stores(connection)
-        models = getattr(stores, "read_models", None)
         return kit.StoreSet(
             events=stores.events,
-            read_models=models,
+            read_models=getattr(stores, "read_models", None),
             checkpoints=getattr(stores, "checkpoints", None),
-            clear_read_models=None if models is None else (lambda: connection.execute("DELETE FROM domainc_read_models") and None),
             reopen=lambda: open_stores(path),
             close=connection.close,
         )

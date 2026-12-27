@@ -156,7 +156,15 @@ def runtimeReadModelObligations : List (String × Name) := [
   ("runtime.model.rebuild_recovers", ``DomainC.Runtime.rebuild_recovers),
   ("runtime.model.rebuild_restores_inv", ``DomainC.Runtime.rebuild_restores_inv),
   ("runtime.model.rebuild_creachable", ``DomainC.Runtime.rebuild_creachable),
-  ("runtime.model.damaged_snapshot_survives_rebuild", ``DomainC.Runtime.damaged_snapshot_survives_rebuild)]
+  -- ADR-0059: generations
+  ("runtime.model.stale_save_refused", ``DomainC.Runtime.stale_save_refused),
+  ("runtime.model.rebuild_live_inv", ``DomainC.Runtime.rebuild_liveInv),
+  ("runtime.model.live_inv_preserved", ``DomainC.Runtime.FStep.liveInv),
+  ("runtime.model.discard_then_any_steps", ``DomainC.Runtime.discard_then_any_steps),
+  ("runtime.model.live_read_model", ``DomainC.Runtime.LiveInv.read_model),
+  ("runtime.model.live_catch_up", ``DomainC.Runtime.LiveInv.catch_up),
+  ("runtime.model.damaged_snapshot_refused_after_rebuild", ``DomainC.Runtime.damaged_snapshot_refused_after_rebuild),
+  ("runtime.model.same_generation_admits_damaged_snapshot", ``DomainC.Runtime.same_generation_admits_damaged_snapshot)]
 
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }

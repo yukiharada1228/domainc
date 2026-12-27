@@ -300,7 +300,10 @@ func TestCleanArchitecture(t *testing.T) {
 				"runtime.model.receive_is_apply", "runtime.model.mcatch_up", "runtime.model.dispatch_all", "runtime.model.blind_delivery_counts_twice",
 				"runtime.model.creachable_safe", "runtime.model.corrupt_position_defeats_catch_up", "runtime.model.scrub_recovers",
 				"runtime.model.rebuild_recovers", "runtime.model.rebuild_restores_inv", "runtime.model.rebuild_creachable",
-				"runtime.model.damaged_snapshot_survives_rebuild"} {
+				// ADR-0059: generations
+				"runtime.model.stale_save_refused", "runtime.model.rebuild_live_inv", "runtime.model.live_inv_preserved",
+				"runtime.model.discard_then_any_steps", "runtime.model.live_read_model", "runtime.model.live_catch_up",
+				"runtime.model.damaged_snapshot_refused_after_rebuild", "runtime.model.same_generation_admits_damaged_snapshot"} {
 				if proved[id] != (d.query != "") {
 					t.Errorf("%s %s: obligation %s recorded=%v, read models registered=%v", d.name, backend, id, proved[id], d.query != "")
 				}
@@ -517,9 +520,10 @@ func TestRuntimeConformance(t *testing.T) {
 		}
 		fixtures := filepath.Join(ws, "fixtures", d.name+".runtime.fixtures.json")
 		var fx struct {
-			ReadModels []string       `json:"readModels"`
-			Outcomes   map[string]int `json:"outcomes"`
-			Traces     []any          `json:"traces"`
+			ReadModels        []string       `json:"readModels"`
+			Outcomes          map[string]int `json:"outcomes"`
+			StaleSavesRefused int            `json:"staleSavesRefused"`
+			Traces            []any          `json:"traces"`
 		}
 		fb, _ := os.ReadFile(fixtures)
 		if err := json.Unmarshal(fb, &fx); err != nil {
@@ -575,6 +579,11 @@ func TestRuntimeConformance(t *testing.T) {
 			if defeated == 0 {
 				t.Errorf("%s: in no trace does a rebuild change what catching up left", d.name)
 			}
+			// ... and saves from a snapshot read before a rebuild (ADR-0059): pending
+			// events, at the stored position, refused for the generation alone
+			if fx.StaleSavesRefused == 0 {
+				t.Errorf("%s: in no trace is a save refused for its generation alone", d.name)
+			}
 		}
 		if len(fx.ReadModels) != d.models || len(fx.Traces) == 0 {
 			t.Errorf("%s: %d read models, %d traces", d.name, len(fx.ReadModels), len(fx.Traces))
@@ -615,7 +624,7 @@ func TestRuntimeConformance(t *testing.T) {
 			for _, name := range fx.ReadModels {
 				wantChecks["readModelStore."+name+".conditionalSave"] = "passed"
 				wantChecks["readModelStore."+name+".durable"] = "skipped"
-				wantChecks["readModelStore."+name+".clear"] = "passed"
+				wantChecks["readModelStore."+name+".generation"] = "passed"
 				wantChecks["readModelStore."+name+".discard"] = "passed"
 			}
 		} else {
@@ -666,6 +675,15 @@ func TestRuntimeConformance(t *testing.T) {
 			// ADR-0058: a rebuild that does not discard what is stored is a catch-up: the damage stays
 			{"ts/dist/application/read_models.js", "await store.discard?.(aggregateId);", ";", "typescript"},
 			{pkg + "/application/read_models.py", "                discard(aggregate_id)", "                pass", "python"},
+			// ADR-0059: a store that does not compare the generation saves what was read before a rebuild
+			{"ts/dist/adapters/gateways/in_memory_read_model_store.js", "!== expectedGeneration", "!== expectedGeneration && false", "typescript"},
+			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "!= expected_generation:", "!= expected_generation and False:", "python"},
+			// ... and so does a discard that starts no generation
+			{"ts/dist/adapters/gateways/in_memory_read_model_store.js", "this.generations.set(aggregateId, (this.generations.get(aggregateId) ?? 0) + 1);", ";", "typescript"},
+			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "self._generations[aggregate_id] = self._generations.get(aggregate_id, 0) + 1", "pass", "python"},
+			// ... and a projector that does not pass on the generation it read (after a discard nothing is saved)
+			{"ts/dist/application/read_models.js", "store.save(aggregateId, stored.generation,", "store.save(aggregateId, 0,", "typescript"},
+			{pkg + "/application/read_models.py", "store.save(aggregate_id, stored.generation,", "store.save(aggregate_id, 0,", "python"},
 		}
 		for _, mu := range mutations {
 			p := filepath.Join(ws, filepath.FromSlash(mu.file))
@@ -721,10 +739,17 @@ func TestRuntimeConformance(t *testing.T) {
 				{"racySave", "readModelStore.billing.conditionalSave"},
 				{"positionApart", "readModelStore.billing.conditionalSave"},
 				{"forgetsOnReopen", "readModelStore.billing.durable"},
-				{"clearKeepsSnapshots", "readModelStore.billing.clear"},
 				// read model store: discard (to rebuild a damaged read model, ADR-0058)
 				{"discardKeepsSnapshot", "readModelStore.billing.discard"},
 				{"withoutDiscard", "traces"},
+				// read model store: generations (ADR-0059). A store that ignores them
+				// also leaves the model in the traces and under the generated rebuild.
+				{"ignoresGeneration", "readModelStore.billing.generation"},
+				{"ignoresGeneration", "traces"},
+				{"ignoresGeneration", "layers.rebuild"},
+				{"discardKeepsGeneration", "readModelStore.billing.generation"},
+				{"discardKeepsGeneration", "traces"},
+				{"noGenerationWithoutSnapshot", "readModelStore.billing.generation"},
 				{"oneCheckpointForAll", "checkpointStore.roundTrip"},
 				// a store without command ids cannot run the traces: said, not skipped
 				{"withoutCommandIds", "traces"},

@@ -5,16 +5,17 @@ import DomainC.Model.DataDecider
 `generate --arch clean` emits, around the pure functions, a fixed procedure:
 load the events, replay, decide, append with an expected version; then bring
 the read models up to date with a save that is conditional on the position
-read (ADR-0047, ADR-0048). This file states that procedure as a transition
+and the generation read (ADR-0047, ADR-0048, ADR-0059). This file states that procedure as a transition
 system over one aggregate and one read model and proves what it guarantees
 under arbitrary interleaving of any number of processes.
 
-* `Sys`: the stored stream, the stored read model with its position, and for
-  every process what it last read (a copy of the stream, a snapshot).
+* `Sys`: the stored stream, the stored read model with its position and its
+  generation (how many times it was discarded), and for every process what
+  it last read (a copy of the stream, a snapshot and its generation).
 * `Step`: the atomic actions. A process reads the stream, appends the events
   decided on its copy when the stream still has the length of that copy,
   reads the snapshot, or saves a snapshot advanced by the events of its copy
-  when the stored position is still the one it read.
+  when the stored position and generation are still the ones it read.
 * `Inv` holds in every reachable state (`reachable_inv`): the stream is a
   valid history of the decider, and the stored read model is the projection
   of a prefix of the stream.
@@ -36,6 +37,8 @@ structure Local (Ev R : Type) where
   known : List Ev
   /-- The read model and its position as the process last read them. -/
   snap : R × Nat
+  /-- The generation the read model was in when the process read it (ADR-0059). -/
+  seen : Nat := 0
 
 /-- One aggregate: its event stream, its stored read model (with the number
 of events applied to it), and the processes working on it. -/
@@ -43,6 +46,9 @@ structure Sys (Pid Ev R : Type) where
   stream : List Ev
   rm : R × Nat
   procs : Pid → Local Ev R
+  /-- The generation of the stored read model (ADR-0059): how many times it
+  was discarded. A save is accepted only from a snapshot of this generation. -/
+  gen : Nat := 0
 
 def upd {α : Type} [DecidableEq Pid] (f : Pid → α) (i : Pid) (v : α) : Pid → α :=
   fun j => if j = i then v else f j
@@ -76,13 +82,14 @@ inductive Step [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R
       (s.procs i).known.length ≠ s.stream.length → Step D P s s
   /-- Load the read model. -/
   | readSnap (s : Sys Pid Ev R) (i : Pid) :
-      Step D P s { s with procs := upd s.procs i { s.procs i with snap := s.rm } }
-  /-- Save the advanced snapshot, the stored one being at the position read. -/
+      Step D P s { s with procs := upd s.procs i { s.procs i with snap := s.rm, seen := s.gen } }
+  /-- Save the advanced snapshot, the stored one being at the position read
+  and in the generation read. -/
   | save (s : Sys Pid Ev R) (i : Pid) :
-      (s.procs i).snap.2 = s.rm.2 → Step D P s { s with rm := advanced P (s.procs i) }
-  /-- The stored read model moved on: nothing is saved. -/
+      (s.procs i).snap.2 = s.rm.2 → (s.procs i).seen = s.gen → Step D P s { s with rm := advanced P (s.procs i) }
+  /-- The stored read model moved on, or was discarded since: nothing is saved. -/
   | saveRefused (s : Sys Pid Ev R) (i : Pid) :
-      (s.procs i).snap.2 ≠ s.rm.2 → Step D P s s
+      ¬ ((s.procs i).snap.2 = s.rm.2 ∧ (s.procs i).seen = s.gen) → Step D P s s
   /-- A process comes to know an earlier version of the stream: its first `n`
   events, which were once the whole stream (ADR-0053: a delivered
   notification that fits the snapshot gives exactly this). -/
@@ -263,6 +270,31 @@ theorem read_model_current {s : Sys Pid Ev R} (r : Reachable D P s)
   have := read_model_is_projection r
   rwa [hp, List.take_length] at this
 
+/-- Catching up needs only this much of the invariant: the stream is a valid
+history and the stored read model is the projection of a valid prefix of it.
+What the processes hold does not matter (the process reads again). -/
+theorem catch_up_of {s : Sys Pid Ev R} (hv : D.Valid s.stream) (hrm : Consistent D P s.stream s.rm) (i : Pid) :
+    ∃ s₁ s₂ s₃, Step D P s s₁ ∧ Step D P s₁ s₂ ∧ Step D P s₂ s₃ ∧
+      s₃.stream = s.stream ∧ s₃.rm.2 = s.stream.length ∧ s₃.rm.1 = P.run s.stream := by
+  let s₁ : Sys Pid Ev R := { s with procs := upd s.procs i { s.procs i with snap := s.rm, seen := s.gen } }
+  let s₂ : Sys Pid Ev R := { s₁ with procs := upd s₁.procs i { s₁.procs i with known := s₁.stream } }
+  have hproc : s₂.procs i = { known := s.stream, snap := s.rm, seen := s.gen } := by simp [s₂, s₁, upd]
+  have hguard : (s₂.procs i).snap.2 = s₂.rm.2 := by rw [hproc]
+  have hgen : (s₂.procs i).seen = s₂.gen := by rw [hproc]
+  refine ⟨s₁, s₂, _, .readSnap s i, .readStream s₁ i, .save s₂ i hguard hgen, rfl, ?_, ?_⟩
+  · have hle := hrm.1
+    simp only [hproc, advanced, List.length_drop]
+    omega
+  · have hc : Consistent D P s.stream (advanced P { known := s.stream, snap := s.rm, seen := s.gen }) :=
+      advanced_consistent (List.prefix_refl _) hv hrm
+    have hlen : (advanced P ({ known := s.stream, snap := s.rm, seen := s.gen } : Local Ev R)).2 = s.stream.length := by
+      have hle := hrm.1
+      simp only [advanced, List.length_drop]
+      omega
+    have := hc.2.1
+    rw [hlen, List.take_length] at this
+    simpa [hproc] using this
+
 /-- Catching up: a process that reads the snapshot, reads the stream and
 saves, with no other action in between, leaves the read model at the end of
 the stream, equal to the projection of the whole stream. The stream itself
@@ -270,24 +302,8 @@ is unchanged. Every appended event is therefore reflected in the read model
 after one undisturbed catch-up, however many updates were missed before. -/
 theorem catch_up {s : Sys Pid Ev R} (h : Inv D P s) (i : Pid) :
     ∃ s₁ s₂ s₃, Step D P s s₁ ∧ Step D P s₁ s₂ ∧ Step D P s₂ s₃ ∧
-      s₃.stream = s.stream ∧ s₃.rm.2 = s.stream.length ∧ s₃.rm.1 = P.run s.stream := by
-  let s₁ : Sys Pid Ev R := { s with procs := upd s.procs i { s.procs i with snap := s.rm } }
-  let s₂ : Sys Pid Ev R := { s₁ with procs := upd s₁.procs i { s₁.procs i with known := s₁.stream } }
-  have hproc : s₂.procs i = { known := s.stream, snap := s.rm } := by simp [s₂, s₁, upd]
-  have hguard : (s₂.procs i).snap.2 = s₂.rm.2 := by rw [hproc]
-  refine ⟨s₁, s₂, _, .readSnap s i, .readStream s₁ i, .save s₂ i hguard, rfl, ?_, ?_⟩
-  · have hle := h.rm.1
-    simp only [hproc, advanced, List.length_drop]
-    omega
-  · have hc : Consistent D P s.stream (advanced P { known := s.stream, snap := s.rm }) :=
-      advanced_consistent (List.prefix_refl _) h.valid h.rm
-    have hlen : (advanced P ({ known := s.stream, snap := s.rm } : Local Ev R)).2 = s.stream.length := by
-      have hle := h.rm.1
-      simp only [advanced, List.length_drop]
-      omega
-    have := hc.2.1
-    rw [hlen, List.take_length] at this
-    simpa [hproc] using this
+      s₃.stream = s.stream ∧ s₃.rm.2 = s.stream.length ∧ s₃.rm.1 = P.run s.stream :=
+  catch_up_of h.valid h.rm i
 
 end
 
@@ -299,8 +315,10 @@ Two things that go wrong outside the procedure itself:
   had read is gone; whatever it had written is stored. Stopping between the
   append and the save of the read model is the case that matters: the events
   are stored and the read model has not seen them.
-* `loseReadModel`: the stored read model is gone (the store was wiped, or the
-  read model is being rebuilt). It is back to the initial model at position 0.
+* `loseReadModel`: the stored read model is gone (it was discarded: the read
+  model is being rebuilt). It is back to the initial model at position 0, in
+  a new generation (ADR-0059): a save from a snapshot read before the loss is
+  refused.
 
 The event stream is the source of truth and is assumed durable: no fault
 touches it. The actions themselves stay atomic. -/
@@ -310,7 +328,7 @@ def fresh (P : Projection Ev R) : Local Ev R := { known := [], snap := (P.initia
 
 inductive Fault [DecidableEq Pid] (P : Projection Ev R) : Sys Pid Ev R → Sys Pid Ev R → Prop
   | crash (s : Sys Pid Ev R) (i : Pid) : Fault P s { s with procs := upd s.procs i (fresh P) }
-  | loseReadModel (s : Sys Pid Ev R) : Fault P s { s with rm := (P.initial, 0) }
+  | loseReadModel (s : Sys Pid Ev R) : Fault P s { s with rm := (P.initial, 0), gen := s.gen + 1 }
 
 /-- One step of the system with faults: an action of the procedure, or a fault. -/
 def FStep [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R) (s t : Sys Pid Ev R) : Prop :=
@@ -430,6 +448,8 @@ theorem dupd_ne [DecidableEq M] {α : M → Type} (f : (m : M) → α m) {m m₀
 structure MLocal (Ev : Type) (R : M → Type) where
   known : List Ev
   snap : (m : M) → R m × Nat
+  /-- The generation each read model was in when the process read it. -/
+  seen : M → Nat
 
 /-- One aggregate with a read model per `m : M`, and the notifications in
 transit: (version before the append, events appended). -/
@@ -438,17 +458,20 @@ structure MSys (Pid Ev : Type) (R : M → Type) where
   rm : (m : M) → R m × Nat
   procs : Pid → MLocal Ev R
   chan : List (Nat × List Ev)
+  /-- The generation of each read model (ADR-0059). -/
+  gen : M → Nat
 
 variable {R' : M → Type}
 
 /-- The system as one read model sees it. -/
 def view (m : M) (s : MSys Pid Ev R') : Sys Pid Ev (R' m) :=
-  { stream := s.stream, rm := s.rm m,
-    procs := fun i => { known := (s.procs i).known, snap := (s.procs i).snap m } }
+  { stream := s.stream, rm := s.rm m, gen := s.gen m,
+    procs := fun i => { known := (s.procs i).known, snap := (s.procs i).snap m, seen := (s.procs i).seen m } }
 
 def minit (P : (m : M) → Projection Ev (R' m)) : MSys Pid Ev R' :=
   { stream := [], rm := fun m => ((P m).initial, 0),
-    procs := fun _ => { known := [], snap := fun m => ((P m).initial, 0) }, chan := [] }
+    procs := fun _ => { known := [], snap := fun m => ((P m).initial, 0), seen := fun _ => 0 }, chan := [],
+    gen := fun _ => 0 }
 
 inductive MStep [DecidableEq Pid] [DecidableEq M] (D : DataDecider S C E Ev) (P : (m : M) → Projection Ev (R' m)) :
     MSys Pid Ev R' → MSys Pid Ev R' → Prop
@@ -462,11 +485,12 @@ inductive MStep [DecidableEq Pid] [DecidableEq M] (D : DataDecider S C E Ev) (P 
                            procs := upd s.procs i { s.procs i with known := s.stream ++ evs },
                            chan := s.chan ++ [(s.stream.length, evs)] }
   | readSnap (s : MSys Pid Ev R') (i : Pid) (m : M) :
-      MStep D P s { s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m) } }
+      MStep D P s { s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m),
+                                                                    seen := upd (s.procs i).seen m (s.gen m) } }
   /-- The conditional save of one read model. -/
   | save (s : MSys Pid Ev R') (i : Pid) (m : M) :
-      ((s.procs i).snap m).2 = (s.rm m).2 →
-      MStep D P s { s with rm := dupd s.rm m (advanced (P m) ⟨(s.procs i).known, (s.procs i).snap m⟩) }
+      ((s.procs i).snap m).2 = (s.rm m).2 → (s.procs i).seen m = s.gen m →
+      MStep D P s { s with rm := dupd s.rm m (advanced (P m) ⟨(s.procs i).known, (s.procs i).snap m, (s.procs i).seen m⟩) }
   /-- A notification in transit reaches a process whose snapshot of `m` is at
   the notification's version: the process now knows the stream up to the end
   of that append. The notification stays in transit (it may arrive again). -/
@@ -474,9 +498,9 @@ inductive MStep [DecidableEq Pid] [DecidableEq M] (D : DataDecider S C E Ev) (P 
       msg ∈ s.chan → ((s.procs i).snap m).2 = msg.1 →
       MStep D P s { s with procs := upd s.procs i { s.procs i with known := s.stream.take (msg.1 + msg.2.length) } }
   | crash (s : MSys Pid Ev R') (i : Pid) :
-      MStep D P s { s with procs := upd s.procs i { known := [], snap := fun m => ((P m).initial, 0) } }
+      MStep D P s { s with procs := upd s.procs i { known := [], snap := fun m => ((P m).initial, 0), seen := fun _ => 0 } }
   | loseReadModel (s : MSys Pid Ev R') (m : M) :
-      MStep D P s { s with rm := dupd s.rm m ((P m).initial, 0) }
+      MStep D P s { s with rm := dupd s.rm m ((P m).initial, 0), gen := upd s.gen m (s.gen m + 1) }
   /-- Notifications are lost. -/
   | loseMessages (s : MSys Pid Ev R') (chan : List (Nat × List Ev)) :
       chan ⊆ s.chan → MStep D P s { s with chan := chan }
@@ -516,20 +540,20 @@ theorem MStep.view {s t : MSys Pid Ev R'} (hc : ChanInv D s) (st : MStep D P s t
     by_cases hm : m = m'
     · subst hm
       refine .inr (.inl ?_)
-      have key : Runtime.view m ({ s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m) } } : MSys Pid Ev R') =
-          { Runtime.view m s with procs := upd (Runtime.view m s).procs i { (Runtime.view m s).procs i with snap := (Runtime.view m s).rm } } := by
+      have key : Runtime.view m ({ s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m), seen := upd (s.procs i).seen m (s.gen m) } } : MSys Pid Ev R') =
+          { Runtime.view m s with procs := upd (Runtime.view m s).procs i { (Runtime.view m s).procs i with snap := (Runtime.view m s).rm, seen := (Runtime.view m s).gen } } := by
         simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj, dupd_same]
       rw [key]; exact .readSnap _ i
     · left
-      simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj, dupd_ne _ _ hm]
-  | save i m' hp =>
+      simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj, hm, dupd_ne _ _ hm]
+  | save i m' hp hg =>
     by_cases hm : m = m'
     · subst hm
       refine .inr (.inl ?_)
-      have key : Runtime.view m ({ s with rm := dupd s.rm m (advanced (P m) ⟨(s.procs i).known, (s.procs i).snap m⟩) } : MSys Pid Ev R') =
+      have key : Runtime.view m ({ s with rm := dupd s.rm m (advanced (P m) ⟨(s.procs i).known, (s.procs i).snap m, (s.procs i).seen m⟩) } : MSys Pid Ev R') =
           { Runtime.view m s with rm := advanced (P m) ((Runtime.view m s).procs i) } := by
         simp only [Runtime.view, dupd_same]
-      rw [key]; exact .save _ i hp
+      rw [key]; exact .save _ i hp hg
     · left
       simp only [Runtime.view, dupd_ne _ _ hm]
   | receive i m' msg hmem _ =>
@@ -540,7 +564,7 @@ theorem MStep.view {s t : MSys Pid Ev R'} (hc : ChanInv D s) (st : MStep D P s t
     rw [key]; exact .recall _ i _ (hc msg hmem).2.2
   | crash i =>
     refine .inr (.inr ?_)
-    have key : Runtime.view m ({ s with procs := upd s.procs i { known := [], snap := fun m => ((P m).initial, 0) } } : MSys Pid Ev R') =
+    have key : Runtime.view m ({ s with procs := upd s.procs i { known := [], snap := fun m => ((P m).initial, 0), seen := fun _ => 0 } } : MSys Pid Ev R') =
         { Runtime.view m s with procs := upd (Runtime.view m s).procs i (fresh (P m)) } := by
       simp only [Runtime.view]; congr 1; funext j; by_cases hj : j = i <;> simp [upd, hj, fresh]
     rw [key]; exact .crash _ i
@@ -548,12 +572,12 @@ theorem MStep.view {s t : MSys Pid Ev R'} (hc : ChanInv D s) (st : MStep D P s t
     by_cases hm : m = m'
     · subst hm
       refine .inr (.inr ?_)
-      have key : Runtime.view m ({ s with rm := dupd s.rm m ((P m).initial, 0) } : MSys Pid Ev R') =
-          { Runtime.view m s with rm := ((P m).initial, 0) } := by
-        simp only [Runtime.view, dupd_same]
+      have key : Runtime.view m ({ s with rm := dupd s.rm m ((P m).initial, 0), gen := upd s.gen m (s.gen m + 1) } : MSys Pid Ev R') =
+          { Runtime.view m s with rm := ((P m).initial, 0), gen := (Runtime.view m s).gen + 1 } := by
+        simp [Runtime.view, dupd_same, upd]
       rw [key]; exact .loseReadModel _
     · left
-      simp only [Runtime.view, dupd_ne _ _ hm]
+      simp [Runtime.view, dupd_ne _ _ hm, upd, hm]
   | loseMessages chan _ => exact .inl rfl
 
 /-- What holds in every reachable state of the system with several read
@@ -603,7 +627,7 @@ theorem MStep.minv {s t : MSys Pid Ev R'} (h : MInv D P s) (st : MStep D P s t) 
         exact (h.known j).trans (List.prefix_append _ _)
   | readSnap i m' =>
     exact ⟨hviews, h.chan, h.valid, fun j => by by_cases hj : j = i <;> simp [upd, hj, h.known]⟩
-  | save i m' _ => exact ⟨hviews, h.chan, h.valid, h.known⟩
+  | save i m' _ _ => exact ⟨hviews, h.chan, h.valid, h.known⟩
   | receive i m' msg _ _ =>
     refine ⟨hviews, h.chan, h.valid, fun j => ?_⟩
     by_cases hj : j = i
@@ -649,7 +673,7 @@ advanced by what the process knows after `receive` is the snapshot with the
 notification's events applied. -/
 theorem receive_is_apply {s : MSys Pid Ev R'} (hc : ChanInv D s) {msg : Nat × List Ev} (hmem : msg ∈ s.chan)
     (m : M) (snap : R' m × Nat) (hs : snap.2 = msg.1) :
-    advanced (P m) ⟨s.stream.take (msg.1 + msg.2.length), snap⟩ =
+    advanced (P m) ⟨s.stream.take (msg.1 + msg.2.length), snap, 0⟩ =
       (msg.2.foldl (P m).apply snap.1, msg.1 + msg.2.length) := by
   obtain ⟨_, hseg, _⟩ := hc msg hmem
   have hlen : (s.stream.take msg.1).length = msg.1 := by
@@ -671,22 +695,24 @@ theorem mcatch_up {s : MSys Pid Ev R'} (r : MReachable D P s) (i : Pid) (m : M) 
       (s₃.rm m).2 = s.stream.length ∧ (s₃.rm m).1 = (P m).run s.stream ∧ ∀ m', m' ≠ m → s₃.rm m' = s.rm m' := by
   have hinv := freachable_inv (mreachable_view r m)
   have hrm : Consistent D (P m) s.stream (s.rm m) := hinv.rm
-  let s₁ : MSys Pid Ev R' := { s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m) } }
+  let s₁ : MSys Pid Ev R' := { s with procs := upd s.procs i { s.procs i with snap := dupd (s.procs i).snap m (s.rm m),
+                                                                               seen := upd (s.procs i).seen m (s.gen m) } }
   let s₂ : MSys Pid Ev R' := { s₁ with procs := upd s₁.procs i { s₁.procs i with known := s₁.stream } }
   have hk : (s₂.procs i).known = s.stream := by simp [s₂, s₁, upd]
   have hsn : (s₂.procs i).snap m = s.rm m := by simp [s₂, s₁, upd, dupd_same]
+  have hse : (s₂.procs i).seen m = s.gen m := by simp [s₂, s₁, upd]
   have hguard : ((s₂.procs i).snap m).2 = (s₂.rm m).2 := by rw [hsn]
-  have hc : Consistent D (P m) s.stream (advanced (P m) ⟨s.stream, s.rm m⟩) :=
-    advanced_consistent (l := ⟨s.stream, s.rm m⟩) (List.prefix_refl _) hinv.valid hrm
-  have hlen : (advanced (P m) (⟨s.stream, s.rm m⟩ : Local Ev (R' m))).2 = s.stream.length := by
+  have hc : Consistent D (P m) s.stream (advanced (P m) ⟨s.stream, s.rm m, s.gen m⟩) :=
+    advanced_consistent (l := ⟨s.stream, s.rm m, s.gen m⟩) (List.prefix_refl _) hinv.valid hrm
+  have hlen : (advanced (P m) (⟨s.stream, s.rm m, s.gen m⟩ : Local Ev (R' m))).2 = s.stream.length := by
     have hle := hrm.1
     simp only [advanced, List.length_drop]
     omega
-  refine ⟨s₁, s₂, _, .readSnap s i m, .readStream s₁ i, .save s₂ i m hguard, rfl, ?_, ?_, ?_⟩
-  · simp only [dupd_same, hk, hsn]; exact hlen
+  refine ⟨s₁, s₂, _, .readSnap s i m, .readStream s₁ i, .save s₂ i m hguard hse, rfl, ?_, ?_, ?_⟩
+  · simp only [dupd_same, hk, hsn, hse]; exact hlen
   · have := hc.2.1
     rw [hlen, List.take_length] at this
-    simp only [dupd_same, hk, hsn]; exact this
+    simp only [dupd_same, hk, hsn, hse]; exact this
   · intro m' hne
     exact dupd_ne _ _ hne
 
@@ -933,11 +959,12 @@ def exec (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) : A
         ({ s with stream := s.stream ++ evs,
                   procs := upd s.procs i { s.procs i with known := s.stream ++ evs } }, .accepted)
       else (s, .conflict)
-  | .readSnap i => ({ s with procs := upd s.procs i { s.procs i with snap := s.rm } }, .read)
+  | .readSnap i => ({ s with procs := upd s.procs i { s.procs i with snap := s.rm, seen := s.gen } }, .read)
   | .save i =>
-    if (s.procs i).snap.2 = s.rm.2 then ({ s with rm := advanced P (s.procs i) }, .saved) else (s, .refused)
+    if (s.procs i).snap.2 = s.rm.2 ∧ (s.procs i).seen = s.gen then ({ s with rm := advanced P (s.procs i) }, .saved)
+    else (s, .refused)
   | .crash i => ({ s with procs := upd s.procs i (fresh P) }, .crashed)
-  | .loseReadModel => ({ s with rm := (P.initial, 0) }, .lost)
+  | .loseReadModel => ({ s with rm := (P.initial, 0), gen := s.gen + 1 }, .lost)
 
 /-- Every action of `exec` is a step of the model (an action of the
 procedure or a fault), or changes nothing. -/
@@ -959,10 +986,11 @@ theorem exec_sound (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat
   | readSnap i => exact .inr (.inl (.readSnap s i))
   | save i =>
     simp only [exec]
-    by_cases hp : (s.procs i).snap.2 = s.rm.2
-    · simp only [hp, if_true]
-      exact .inr (.inl (.save s i hp))
-    · simp [hp]
+    by_cases hp : (s.procs i).snap.2 = s.rm.2 ∧ (s.procs i).seen = s.gen
+    · rw [if_pos hp]
+      exact .inr (.inl (.save s i hp.1 hp.2))
+    · rw [if_neg hp]
+      exact .inl rfl
 
 def execAll (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (as : List (Action C)) : Sys Nat Ev R :=
   as.foldl (fun s a => (exec D P s a).1) s
@@ -1208,7 +1236,9 @@ theorem exec_stream_eq (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys
   | command i c => exact absurd rfl (h i c)
   | save i =>
     simp only [exec]
-    by_cases hp : (s.procs i).snap.2 = s.rm.2 <;> simp [hp]
+    by_cases hp : (s.procs i).snap.2 = s.rm.2 ∧ (s.procs i).seen = s.gen
+    · rw [if_pos hp]
+    · rw [if_neg hp]
   | _ => rfl
 
 /-- Every action of `iexec` is a step of the model with command ids, or
@@ -1261,7 +1291,7 @@ theorem iexecAll_reachable {K : Type} [DecidableEq K] (D : DataDecider S C E Ev)
     · rw [h]; exact r
     · exact .step r h
 
-/-! ## Rebuilding a read model (ADR-0058)
+/-! ## Rebuilding a read model (ADR-0058), and generations (ADR-0059)
 
 Catching up trusts the stored position, so it does not repair a damaged read
 model (`corrupt_position_defeats_catch_up`). The operation that does: a
@@ -1269,25 +1299,39 @@ process discards the stored read model and catches up from nothing.
 `rebuild` is that operation, made of actions of the model (the loss of the
 read model, then read the snapshot, read the stream, save).
 
+Discarding a read model starts a new generation of it, and a save is accepted
+only from a snapshot of the stored generation. A process that read the read
+model while it was damaged holds a snapshot of an earlier generation: after
+the rebuild its save is refused, whatever its position
+(`stale_save_refused`). The position alone does not tell such a snapshot
+from a sound one (`same_generation_admits_damaged_snapshot`).
+
 * `rebuild_recovers`: whatever was stored, and whatever the processes hold,
   the read model is afterwards the projection of the whole stream, at the
   position of its end; the stream is untouched.
-* `rebuild_restores_inv`: if no other process still holds a snapshot taken
-  from the damaged read model, every invariant of the model holds again.
-* `damaged_snapshot_survives_rebuild`: that condition is needed. A process
-  that read the damaged read model before the rebuild can save it again. -/
+* `LiveInv`: the invariant of the model, asked only of the snapshots of the
+  stored generation. Every action and fault keeps it (`FStep.liveInv`), and
+  it holds as soon as a damaged read model is discarded
+  (`discard_then_any_steps`): from then on, whatever the processes do and in
+  whatever order (the rest of the rebuild among them), the read model is the
+  projection of a valid prefix of the stream.
+* `rebuild_restores_inv`: after a rebuild, with no assumption on what the
+  other processes hold, `Inv` holds of the system in which the snapshots of
+  earlier generations (which no save accepts) are forgotten. -/
 
 /-- Process `i` discards the stored read model and catches up from nothing. -/
 def rebuild (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (i : Nat) : Sys Nat Ev R :=
   execAll D P s [.loseReadModel, .readSnap i, .readStream i, .save i]
 
 /-- What a rebuild leaves: the stream as it was, the read model the projection
-of all of it, and the rebuilding process with the stream and no snapshot. -/
+of all of it in a new generation, and the rebuilding process with the stream
+and the empty snapshot of that generation. -/
 theorem rebuild_eq (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (i : Nat) :
-    rebuild D P s i = { stream := s.stream, rm := (P.run s.stream, s.stream.length),
-                        procs := upd s.procs i { known := s.stream, snap := (P.initial, 0) } } := by
-  have hp : upd (upd s.procs i { s.procs i with snap := (P.initial, 0) }) i { known := s.stream, snap := (P.initial, 0) }
-      = upd s.procs i { known := s.stream, snap := (P.initial, 0) } := by
+    rebuild D P s i = { stream := s.stream, rm := (P.run s.stream, s.stream.length), gen := s.gen + 1,
+                        procs := upd s.procs i { known := s.stream, snap := (P.initial, 0), seen := s.gen + 1 } } := by
+  have hp : upd (upd s.procs i { s.procs i with snap := (P.initial, 0), seen := s.gen + 1 }) i
+        { known := s.stream, snap := (P.initial, 0), seen := s.gen + 1 }
+      = upd s.procs i { known := s.stream, snap := (P.initial, 0), seen := s.gen + 1 } := by
     funext j
     by_cases hj : j = i <;> simp [upd, hj]
   simp [rebuild, execAll, exec, upd, advanced, Projection.run]
@@ -1320,25 +1364,210 @@ theorem rebuild_creachable (D : DataDecider S C E Ev) (P : Projection Ev R) {s :
     (r : CReachable D P s) (i : Nat) : CReachable D P (rebuild D P s i) :=
   execAll_creachable D P r _
 
-/-- After a rebuild, if the other processes hold no snapshot of a damaged
-read model (they were restarted, or took their snapshots from a sound one),
-the whole invariant holds again: from here on the read model is, and stays,
-the projection of a valid prefix of the stream. -/
+/-- No process has read a generation that is still to come. -/
+def SeenInv (s : Sys Pid Ev R) : Prop := ∀ i, (s.procs i).seen ≤ s.gen
+
+/-- The invariant of the model, asked only of the snapshots a save can still
+come from: those of the stored generation. A snapshot of an earlier
+generation may be anything (it was read from a read model that has been
+discarded since, damaged or not). -/
+structure LiveInv (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Pid Ev R) : Prop where
+  valid : D.Valid s.stream
+  known : ∀ i, (s.procs i).known <+: s.stream
+  knownValid : ∀ i, D.Valid (s.procs i).known
+  rm : Consistent D P s.stream s.rm
+  snap : ∀ i, (s.procs i).seen = s.gen → Consistent D P s.stream (s.procs i).snap
+  seen : SeenInv s
+
+/-- The system with the snapshots of earlier generations forgotten. No save
+is accepted from such a snapshot, so no action of the model tells the two
+systems apart until the process reads again. -/
+def live (P : Projection Ev R) (s : Sys Pid Ev R) : Sys Pid Ev R :=
+  { s with procs := fun i => if (s.procs i).seen = s.gen then s.procs i else { s.procs i with snap := (P.initial, 0) } }
+
+/-- Several steps in a row, faults among them. -/
+inductive FSteps [DecidableEq Pid] (D : DataDecider S C E Ev) (P : Projection Ev R) : Sys Pid Ev R → Sys Pid Ev R → Prop
+  | refl (s : Sys Pid Ev R) : FSteps D P s s
+  | tail {s t u : Sys Pid Ev R} : FSteps D P s t → FStep D P t u → FSteps D P s u
+
+section
+variable [DecidableEq Pid] {D : DataDecider S C E Ev} {P : Projection Ev R}
+
+theorem CStep.seenInv {s t : Sys Pid Ev R} (h : SeenInv s) (st : CStep D P s t) : SeenInv t := by
+  intro j
+  have hj := h j
+  rcases st with (st | f) | c
+  · cases st with
+    | readStream i => by_cases e : j = i <;> simp_all [upd]
+    | append i c evs _ _ => by_cases e : j = i <;> simp_all [upd]
+    | conflict i _ => exact hj
+    | readSnap i => by_cases e : j = i <;> simp_all [upd]
+    | save i _ _ => exact hj
+    | saveRefused i _ => exact hj
+    | recall i n _ => by_cases e : j = i <;> simp_all [upd]
+  · cases f with
+    | crash i => by_cases e : j = i <;> simp_all [upd, fresh]
+    | loseReadModel => exact Nat.le_succ_of_le hj
+  · cases c with
+    | readModel x => exact hj
+
+/-- Also when the read model store can be damaged. -/
+theorem creachable_seenInv {s : Sys Pid Ev R} (r : CReachable D P s) : SeenInv s := by
+  induction r with
+  | init => exact fun _ => Nat.le_refl _
+  | step _ st ih => exact CStep.seenInv ih st
+
+omit [DecidableEq Pid] in
+/-- Where nothing was damaged, the invariant gives the one of the live snapshots. -/
+theorem Inv.live {s : Sys Pid Ev R} (h : Inv D P s) (hs : SeenInv s) : LiveInv D P s :=
+  { valid := h.valid, known := h.known, knownValid := h.knownValid, rm := h.rm, snap := fun i _ => h.snap i, seen := hs }
+
+omit [DecidableEq Pid] in
+/-- With the snapshots of earlier generations forgotten, the invariant of the
+model holds whole. -/
+theorem LiveInv.inv {s : Sys Pid Ev R} (h : LiveInv D P s) : Inv D P (live P s) := by
+  refine { valid := h.valid, known := fun i => ?_, knownValid := fun i => ?_, rm := h.rm, snap := fun i => ?_ }
+  · simp only [live]; split <;> exact h.known i
+  · simp only [live]; split <;> exact h.knownValid i
+  · simp only [live]
+    split
+    · exact h.snap i ‹_›
+    · exact consistent_initial s.stream
+
+/-- Every action and every fault keeps the invariant of the live snapshots:
+a save is accepted only from a snapshot of the stored generation, and those
+are projections of valid prefixes of the stream. -/
+theorem FStep.liveInv {s t : Sys Pid Ev R} (h : LiveInv D P s) (st : FStep D P s t) : LiveInv D P t := by
+  have hs : StreamInv D t := CStep.streamInv ⟨h.valid, h.known, h.knownValid⟩ (.inl st)
+  have hseen : SeenInv t := CStep.seenInv h.seen (.inl st)
+  suffices hrs : Consistent D P t.stream t.rm ∧ ∀ i, (t.procs i).seen = t.gen → Consistent D P t.stream (t.procs i).snap from
+    { valid := hs.valid, known := hs.known, knownValid := hs.knownValid, rm := hrs.1, snap := hrs.2, seen := hseen }
+  rcases st with st | f
+  · cases st with
+    | readStream i =>
+      refine ⟨h.rm, fun j hg => ?_⟩
+      by_cases e : j = i
+      · subst e; simpa [upd] using h.snap j (by simpa [upd] using hg)
+      · simpa [upd, e] using h.snap j (by simpa [upd, e] using hg)
+    | append i c evs hdec hl =>
+      refine ⟨h.rm.append evs, fun j hg => ?_⟩
+      by_cases e : j = i
+      · subst e; simpa [upd] using (h.snap j (by simpa [upd] using hg)).append evs
+      · simpa [upd, e] using (h.snap j (by simpa [upd, e] using hg)).append evs
+    | conflict i _ => exact ⟨h.rm, h.snap⟩
+    | readSnap i =>
+      refine ⟨h.rm, fun j hg => ?_⟩
+      by_cases e : j = i
+      · subst e; simpa [upd] using h.rm
+      · simpa [upd, e] using h.snap j (by simpa [upd, e] using hg)
+    | save i hp hg => exact ⟨advanced_consistent (h.known i) (h.knownValid i) (h.snap i hg), h.snap⟩
+    | saveRefused i _ => exact ⟨h.rm, h.snap⟩
+    | recall i n hv =>
+      refine ⟨h.rm, fun j hg => ?_⟩
+      by_cases e : j = i
+      · subst e; simpa [upd] using h.snap j (by simpa [upd] using hg)
+      · simpa [upd, e] using h.snap j (by simpa [upd, e] using hg)
+  · cases f with
+    | crash i =>
+      refine ⟨h.rm, fun j hg => ?_⟩
+      by_cases e : j = i
+      · subst e; simpa [upd, fresh] using consistent_initial (D := D) (P := P) s.stream
+      · simpa [upd, e] using h.snap j (by simpa [upd, e] using hg)
+    | loseReadModel =>
+      refine ⟨consistent_initial s.stream, fun j hg => ?_⟩
+      have hj : (s.procs j).seen ≤ s.gen := h.seen j
+      have hg' : (s.procs j).seen = s.gen + 1 := hg
+      exact absurd (hg' ▸ hj) (Nat.not_succ_le_self _)
+
+theorem FSteps.liveInv {s t : Sys Pid Ev R} (h : LiveInv D P s) (st : FSteps D P s t) : LiveInv D P t := by
+  induction st with
+  | refl => exact h
+  | tail _ st ih => exact FStep.liveInv ih st
+
+omit [DecidableEq Pid] in
+/-- Discarding the read model, whatever it was and whatever the processes
+hold, gives the invariant of the live snapshots: every snapshot taken before
+is now of an earlier generation. -/
+theorem discard_liveInv {s : Sys Pid Ev R} (h : StreamInv D s) (hs : SeenInv s) :
+    LiveInv D P { s with rm := (P.initial, 0), gen := s.gen + 1 } :=
+  { valid := h.valid, known := h.known, knownValid := h.knownValid, rm := consistent_initial s.stream,
+    snap := fun j hg => by
+      have hj : (s.procs j).seen ≤ s.gen := hs j
+      have hg' : (s.procs j).seen = s.gen + 1 := hg
+      exact absurd (hg' ▸ hj) (Nat.not_succ_le_self _)
+    seen := fun j => Nat.le_succ_of_le (hs j) }
+
+/-- After a damaged read model is discarded, whatever happens next and in
+whatever order (the rebuilding process reading and saving, other processes
+reading, appending, saving what they hold from before the discard, crashing,
+discarding again), the invariant of the live snapshots holds. In particular
+a rebuild whose steps are interleaved with those of other processes never
+leaves, at any moment, a read model that is not the projection of a valid
+prefix of the stream. -/
+theorem discard_then_any_steps {s t : Sys Pid Ev R} (r : CReachable D P s)
+    (st : FSteps D P { s with rm := (P.initial, 0), gen := s.gen + 1 } t) : LiveInv D P t :=
+  FSteps.liveInv (discard_liveInv (creachable_streamInv r) (creachable_seenInv r)) st
+
+omit [DecidableEq Pid] in
+/-- What a query reads under the invariant of the live snapshots. -/
+theorem LiveInv.read_model {s : Sys Pid Ev R} (h : LiveInv D P s) :
+    s.rm.1 = P.run (s.stream.take s.rm.2) ∧ D.Valid (s.stream.take s.rm.2) :=
+  h.rm.2
+
+/-- Under the invariant of the live snapshots, one undisturbed catch-up by
+any process (also one that holds a snapshot of an earlier generation: it
+reads again) makes the read model the projection of the whole stream. -/
+theorem LiveInv.catch_up {s : Sys Pid Ev R} (h : LiveInv D P s) (i : Pid) :
+    ∃ s₁ s₂ s₃, Step D P s s₁ ∧ Step D P s₁ s₂ ∧ Step D P s₂ s₃ ∧
+      s₃.stream = s.stream ∧ s₃.rm.2 = s.stream.length ∧ s₃.rm.1 = P.run s.stream :=
+  catch_up_of h.valid h.rm i
+
+end
+
+/-- The actions of `exec`, as steps in a row. -/
+theorem execAll_fsteps (D : DataDecider S C E Ev) (P : Projection Ev R) (s : Sys Nat Ev R) (as : List (Action C)) :
+    FSteps D P s (execAll D P s as) := by
+  suffices h : ∀ (as : List (Action C)) (s₀ s : Sys Nat Ev R), FSteps D P s₀ s → FSteps D P s₀ (execAll D P s as) from
+    h as s s (.refl s)
+  intro as
+  induction as with
+  | nil => exact fun _ _ h => h
+  | cons a as ih =>
+    intro s₀ s h
+    simp only [execAll, List.foldl_cons]
+    apply ih
+    rcases exec_sound D P s a with e | f
+    · rw [e]; exact h
+    · exact .tail h f
+
+/-- After a rebuild, with no assumption on what the other processes hold,
+the invariant of the live snapshots holds: the read model is, and under every
+further action and fault stays, the projection of a valid prefix of the
+stream. -/
+theorem rebuild_liveInv {D : DataDecider S C E Ev} {P : Projection Ev R} {s : Sys Nat Ev R}
+    (r : CReachable D P s) (i : Nat) : LiveInv D P (rebuild D P s i) :=
+  discard_then_any_steps r (execAll_fsteps D P _ [.readSnap i, .readStream i, .save i])
+
+/-- After a rebuild, with no assumption on what the other processes hold,
+the invariant of the model holds of the system in which the snapshots of
+earlier generations are forgotten. (Of the system as it is, `Inv` cannot
+hold: a process may still hold the damaged snapshot it read. What changed is
+that it can no longer save it.) -/
 theorem rebuild_restores_inv {D : DataDecider S C E Ev} {P : Projection Ev R} {s : Sys Nat Ev R}
-    (h : StreamInv D s) (i : Nat) (hs : ∀ j, j ≠ i → Consistent D P s.stream (s.procs j).snap) :
-    Inv D P (rebuild D P s i) := by
+    (r : CReachable D P s) (i : Nat) : Inv D P (live P (rebuild D P s i)) :=
+  (rebuild_liveInv r i).inv
+
+/-- After a rebuild, the save of any other process is refused until that
+process reads the read model again: what it holds was read before the
+rebuild, whatever it is and whatever its position. -/
+theorem stale_save_refused (D : DataDecider S C E Ev) (P : Projection Ev R) {s : Sys Nat Ev R}
+    (hs : SeenInv s) (i j : Nat) (hj : j ≠ i) :
+    exec D P (rebuild D P s i) (.save j) = (rebuild D P s i, .refused) := by
   rw [rebuild_eq]
-  refine { valid := h.valid, known := fun j => ?_, knownValid := fun j => ?_, rm := ?_, snap := fun j => ?_ }
-  · by_cases hj : j = i
-    · simp [upd, hj]
-    · simpa [upd, hj] using h.known j
-  · by_cases hj : j = i
-    · simpa [upd, hj] using h.valid
-    · simpa [upd, hj] using h.knownValid j
-  · exact ⟨Nat.le_refl _, by simp, by simpa using h.valid⟩
-  · by_cases hj : j = i
-    · simpa [upd, hj] using consistent_initial (D := D) (P := P) s.stream
-    · simpa [upd, hj] using hs j hj
+  have hne : (s.procs j).seen ≠ s.gen + 1 := by
+    have := hs j
+    omega
+  simp [exec, upd, hj, hne]
 
 /-! ### The problem and its fix, on a counter -/
 
@@ -1372,19 +1601,38 @@ theorem corrupt_position_defeats_catch_up :
   intro count s
   exact ⟨rfl, by decide⟩
 
-/-- The condition of `rebuild_restores_inv` is needed: a process that read
-the damaged read model before the rebuild still holds it, and saves on top of
-it when its position fits. (Stored: model 5 at position 1. Process 1 reads it;
-process 0 rebuilds, giving the projection 1, and appends a second event;
-process 1 reads the stream and saves: model 6 at position 2, where the
-projection is 2.) -/
-theorem damaged_snapshot_survives_rebuild :
+/-- The scenario generations are for. Stored: model 5 at position 1 (the
+projection of the one event is 1). Process 1 reads it; process 0 rebuilds,
+giving the projection 1, and appends a second event; process 1 reads the
+stream and saves. The position fits, the generation does not: the save is
+refused and the read model stays the projection. Once process 1 has read the
+read model again, its save is accepted and gives the projection of both
+events. -/
+theorem damaged_snapshot_refused_after_rebuild :
     let count : Projection Unit Nat := { initial := 0, apply := fun n _ => n + 1 }
     let s : Sys Nat Unit Nat := { stream := [()], rm := (5, 1), procs := fun _ => fresh count }
     let rebuilt := rebuild counter count (execAll counter count s [.readSnap 1]) 0
-    rebuilt.rm = (1, 1) ∧
-      (execAll counter count rebuilt [.command 0 (), .readStream 1, .save 1]).rm = (6, 2) ∧ count.run [(), ()] = 2 := by
-  intro count s rebuilt
+    let t := execAll counter count rebuilt [.command 0 (), .readStream 1]
+    rebuilt.rm = (1, 1) ∧ ((t.procs 1).snap = (5, 1) ∧ t.rm.2 = 1) ∧
+      (exec counter count t (.save 1)).2 = .refused ∧ (exec counter count t (.save 1)).1.rm = (1, 1) ∧
+      (execAll counter count t [.save 1, .readSnap 1, .save 1]).rm = (2, 2) ∧ count.run [(), ()] = 2 := by
+  intro count s rebuilt t
+  exact ⟨rfl, ⟨rfl, rfl⟩, rfl, rfl, rfl, rfl⟩
+
+/-- Why the generation must advance. The same scenario, with the projection
+put back in place without a new generation (as a rebuild that only overwrote
+the read model would do): the damaged snapshot of process 1 is at the stored
+position, its save is accepted, and the read model is 6 at position 2, where
+the projection is 2. The position alone does not tell a snapshot read before
+the rebuild from one read after it. -/
+theorem same_generation_admits_damaged_snapshot :
+    let count : Projection Unit Nat := { initial := 0, apply := fun n _ => n + 1 }
+    let s : Sys Nat Unit Nat := { stream := [()], rm := (5, 1), procs := fun _ => fresh count }
+    let put : Sys Nat Unit Nat := { execAll counter count s [.readSnap 1] with rm := (count.run [()], 1) }
+    put.rm = (1, 1) ∧
+      (execAll counter count put [.readStream 0, .command 0 (), .readStream 1, .save 1]).rm = (6, 2) ∧
+      count.run [(), ()] = 2 := by
+  intro count s put
   exact ⟨rfl, rfl, rfl⟩
 
 end DomainC.Runtime

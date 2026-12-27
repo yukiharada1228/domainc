@@ -13,8 +13,16 @@
 //                             (a wrong position; data that cannot be read),
 //                             then rebuilt (ADR-0058)
 //
+//   stale <dist> <fixtures>   a process reads a damaged read model and stops
+//                             before saving; another process rebuilds the
+//                             read model and appends; the first carries on:
+//                             its save is refused (ADR-0059)
+//
+//   legacy <dist> <fixtures>  a database file as the layers left it before
+//                             generations (ADR-0059) is opened and used
+//
 // All print one JSON line: { ok, problems: [...], ... }.
-// (worker-race / worker-crash are the child processes.)
+// (worker-race / worker-crash / worker-stale are the child processes.)
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,7 +62,7 @@ const plainEvents = (events) => events.map((e) => toPlain(schema.event, e));
 async function readModelsOf(stores, id) {
   const out = {};
   for (const name of names) {
-    const s = await stores.readModels[name].load(id);
+    const s = (await stores.readModels[name].load(id)).snapshot;
     out[name] = s === undefined ? { position: 0 } : { position: s.position, model: toPlain(schema.readModels[name], s.model) };
   }
   return out;
@@ -88,7 +96,7 @@ if (mode === "worker-race") {
     out.push({ status: vm.status, version: vm.version, events: vm.events });
     // read models never go back (also as seen from another process)
     for (const name of names) {
-      const p = (await stores.readModels[name].load("race"))?.position ?? 0;
+      const p = (await stores.readModels[name].load("race")).snapshot?.position ?? 0;
       if (p < (last[name] ?? 0)) out.push({ status: "READ MODEL WENT BACK", name, from: last[name], to: p });
       last[name] = Math.max(last[name] ?? 0, p);
     }
@@ -204,6 +212,8 @@ if (mode === "worker-crash") {
     // a line per finished command: what the client of this process knows
     console.log(JSON.stringify({ done: i, status: vm.status }));
   }
+  // ... and, after the commands, a rebuild (ADR-0059: a discard is two writes)
+  if (names.length > 0) await new (await load("application", "read_models.js")).Projector(stores.events, stores.readModels).rebuild(id);
   console.log(JSON.stringify({ statements: counter.n }));
   process.exit(0);
 }
@@ -220,6 +230,8 @@ if (mode === "crash") {
     const stores = main.sqliteStores(db);
     const stream = await stores.events.load(id);
     const out = { version: stream.version, events: plainEvents(stream.events), readModels: names.length > 0 ? await readModelsOf(stores, id) : {}, projected: await projected(stores, id) };
+    out.generations = {};
+    for (const name of names) out.generations[name] = (await stores.readModels[name].load(id)).generation;
     // the rows themselves: every append has all its events, and nothing else is stored
     const appends = db.prepare("SELECT from_version, event_count, command_id FROM domainc_appends WHERE aggregate_id = ? ORDER BY sequence").all(id);
     let at = 0;
@@ -257,6 +269,7 @@ if (mode === "crash") {
   if (accepted < 3) problems.push(`the script accepts only ${accepted} commands`);
   let killedRuns = 0;
   let midCommand = 0;
+  let inRebuild = 0;
   for (let k = 1; k <= ref.statements; k++) {
     const path = tmp();
     const first = run(path, k, 0);
@@ -281,6 +294,13 @@ if (mode === "crash") {
       const b = boundaries.find((x) => x.readModels !== undefined && x.readModels[name].position === got.position);
       if (got.position > mid.version) problems.push(`${where}: read model ${name} is ahead of the stream`);
       else if (got.position !== 0 && (b === undefined || !same(b.readModels[name], got))) problems.push(`${where}: read model ${name} at position ${got.position} is not the projection of that prefix`);
+      // stopped in the rebuild (every command was answered): a read model that is
+      // no longer at the end of the stream was discarded, and is in a new generation
+      if (next === boundaries.length - 1) {
+        if (got.position !== mid.version) inRebuild++;
+        if (got.position !== mid.version && mid.generations[name] === 0) problems.push(`${where}: read model ${name} was removed without a new generation`);
+        if (mid.generations[name] > 1) problems.push(`${where}: read model ${name} is in generation ${mid.generations[name]} after one discard`);
+      } else if (mid.generations[name] !== 0) problems.push(`${where}: read model ${name} is in generation ${mid.generations[name]} before any discard`);
     }
     // a new process carries on: it sends the command in flight again, with its id
     const second = run(path, 0, next);
@@ -300,6 +320,7 @@ if (mode === "crash") {
   }
   // (without read models a command executes nothing after its commit: there is no such point)
   if (midCommand === 0 && names.length > 0) problems.push("no kill point fell after a commit (the test did not stop a process between a commit and its reply)");
+  if (inRebuild === 0 && names.length > 0) problems.push("no kill point fell between the discard and the save of the rebuild");
   console.log(JSON.stringify({ ok: problems.length === 0, problems: problems.slice(0, 10), commands: ref.done.length, accepted, statements: ref.statements, killedRuns, appliedButNotReplied: midCommand }));
   process.exit(0);
 }
@@ -353,4 +374,179 @@ if (mode === "rebuild") {
   process.exit(0);
 }
 
-throw new Error("usage: sqlite_processes.mjs race|crash|rebuild <dist> <fixtures>");
+// ---------------------------------------------------------------- stale (ADR-0059)
+if (mode === "worker-stale") {
+  const [path, ready, go] = rest;
+  const stores = main.sqliteStores(open(path));
+  const { Projector } = await load("application", "read_models.js");
+  // a call in flight: it has read the read models and has not saved yet
+  const held = {};
+  for (const name of names) held[name] = await stores.readModels[name].load("x");
+  writeFileSync(ready, "");
+  while (!existsSync(go)) pause(1);
+  // it carries on: it reads the events as they now are, and saves on top of what it read then
+  const proxy = Object.fromEntries(names.map((name) => [name, { load: async () => held[name], save: (a, g, p, sn) => stores.readModels[name].save(a, g, p, sn) }]));
+  const current = await new Projector(stores.events, proxy).catchUp("x");
+  console.log(JSON.stringify({ current, held: Object.fromEntries(names.map((n) => [n, { generation: held[n].generation, position: held[n].snapshot?.position ?? 0 }])) }));
+  process.exit(0);
+}
+
+if (mode === "stale") {
+  const problems = [];
+  if (names.length === 0) {
+    console.log(JSON.stringify({ ok: true, problems: [], damaged: 0 }));
+    process.exit(0);
+  }
+  const script = scriptOf();
+  // which command of the script is the last one accepted (it is kept for after the rebuild)
+  const dry = main.createController();
+  let lastOk = -1;
+  for (let i = 0; i < script.length; i++) if ((await dry.dispatch(script[i].useCase, { ...script[i].request, [fx.idField]: "x", [fx.commandIdField]: `c${i}` })).status === "accepted") lastOk = i;
+  const path = tmp();
+  const db = open(path);
+  const stores = main.sqliteStores(db);
+  const { Projector } = await load("application", "read_models.js");
+  const controller = controllerOf(stores);
+  const projector = new Projector(stores.events, stores.readModels);
+  const rows = () => Object.fromEntries(db.prepare("SELECT name, data FROM domainc_read_models WHERE aggregate_id = ?").all("x").map((r) => [r.name, r.data]));
+  let early;
+  for (let i = 0; i < lastOk; i++) {
+    await controller.dispatch(script[i].useCase, { ...script[i].request, [fx.idField]: "x", [fx.commandIdField]: `c${i}` });
+    if (early === undefined && Object.keys(rows()).length === names.length) early = rows();
+  }
+  const sound = await readModelsOf(stores, "x");
+  const version = (await stores.events.load("x")).version;
+  if (lastOk < 1 || version === 0 || early === undefined) problems.push("the script accepts too few commands for this test");
+  // damage: an earlier model at the position of the end of the stream (the position a rebuild leaves)
+  const damaged = names.filter((name) => early !== undefined && early[name] !== rows()[name]);
+  for (const name of damaged) db.prepare("UPDATE domainc_read_models SET data = ? WHERE aggregate_id = ? AND name = ?").run(early[name], "x", name);
+  if (damaged.length === 0 || same(await readModelsOf(stores, "x"), sound)) problems.push("no read model could be damaged (every earlier model equals the last)");
+  // another process reads the damaged read models, and waits
+  const ready = path + ".ready";
+  const go = path + ".go";
+  const child = new Promise((resolve) => {
+    const c = spawn(process.execPath, [self, "worker-stale", dist, fixturesPath, path, ready, go], { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    c.stdout.on("data", (d) => (stdout += d));
+    c.stderr.on("data", (d) => (stderr += d));
+    c.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+  for (let waited = 0; !existsSync(ready) && waited < 60000; waited += 5) pause(5);
+  if (!existsSync(ready)) problems.push("the other process did not start");
+  // the rebuild: the projection again, at the position the damaged read models claimed
+  if (!(await projector.rebuild("x")) || !same(await readModelsOf(stores, "x"), sound)) problems.push("after the rebuild the read models are not the projection of the stream");
+  // an append the read models do not see yet (they are left to a dispatcher): the other process has events pending
+  const last = script[lastOk];
+  const vm = await main.createController(stores.events, stores.readModels, "deferred").dispatch(last.useCase, { ...last.request, [fx.idField]: "x", [fx.commandIdField]: `c${lastOk}` });
+  const after = (await stores.events.load("x")).version;
+  if (vm.status !== "accepted" || after <= version || !same(await readModelsOf(stores, "x"), sound)) problems.push(`the append after the rebuild: ${JSON.stringify(vm)}`);
+  const generations = {};
+  for (const name of names) generations[name] = (await stores.readModels[name].load("x")).generation;
+  writeFileSync(go, "");
+  const r = await child;
+  let report;
+  try {
+    report = JSON.parse(r.stdout.trim().split("\n").pop());
+  } catch {
+    problems.push(`the other process failed: ${r.stderr.split("\n").filter((l) => l !== "" && !l.includes("ExperimentalWarning") && !l.includes("--trace-warnings")).slice(0, 3).join(" | ")}`);
+  }
+  if (report !== undefined) {
+    // what it held was at the stored position (the position alone would let it save), in the generation before the rebuild
+    for (const name of damaged) {
+      if (report.held[name].position !== version) problems.push(`the other process held ${name} at ${report.held[name].position}, the read model is at ${version}: the position does not fit, the test shows nothing`);
+      if (report.held[name].generation === generations[name]) problems.push(`the rebuild did not start a generation of ${name}`);
+    }
+    if (report.current !== false) problems.push("the other process saved what it read before the rebuild (its catch-up reports the read models as current)");
+  }
+  // nothing of the damaged snapshot is stored: the read models are what the rebuild left
+  if (!same(await readModelsOf(stores, "x"), sound)) problems.push(`after the other process's save the read models are ${JSON.stringify(await readModelsOf(stores, "x"))}, the rebuild left ${JSON.stringify(sound)}`);
+  // and a catch-up that reads again brings them to the end of the stream
+  if (!(await projector.catchUp("x")) || !same(await readModelsOf(stores, "x"), await projected(stores, "x"))) problems.push("after catching up the read models are not the projection of the stream");
+  for (const name of names) if ((await readModelsOf(stores, "x"))[name].position !== after) problems.push(`read model ${name} is not at the end of the stream`);
+  console.log(JSON.stringify({ ok: problems.length === 0, problems: problems.slice(0, 10), damaged: damaged.length, version, after, generations }));
+  process.exit(0);
+}
+
+// ---------------------------------------------------------------- legacy (ADR-0059)
+// The tables as the layers created them before generations (ADR-0057).
+const OLD_SCHEMA = `
+CREATE TABLE IF NOT EXISTS domainc_appends (
+  sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+  aggregate_id TEXT NOT NULL,
+  from_version INTEGER NOT NULL,
+  event_count INTEGER NOT NULL,
+  command_id TEXT,
+  UNIQUE (aggregate_id, command_id)
+);
+CREATE TABLE IF NOT EXISTS domainc_events (
+  aggregate_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (aggregate_id, version)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS domainc_read_models (
+  name TEXT NOT NULL,
+  aggregate_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (name, aggregate_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS domainc_checkpoints (
+  name TEXT PRIMARY KEY,
+  sequence INTEGER NOT NULL
+) WITHOUT ROWID;
+`;
+
+if (mode === "legacy") {
+  const problems = [];
+  const path = tmp();
+  let db = open(path);
+  const tables = () => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'domainc!_%' ESCAPE '!' ORDER BY name").all().map((r) => r.name);
+  // a file of before: the old tables, filled by commands; no table of generations
+  db.exec(OLD_SCHEMA);
+  let stores = main.sqliteStores(db);
+  const script = scriptOf();
+  const half = Math.floor(script.length / 2);
+  for (const a of ["x", "y"]) for (let i = 0; i < half; i++) await controllerOf(stores).dispatch(script[i].useCase, { ...script[i].request, [fx.idField]: a, [fx.commandIdField]: `c${i}` });
+  const before = { x: names.length > 0 ? await readModelsOf(stores, "x") : {}, y: names.length > 0 ? await readModelsOf(stores, "y") : {} };
+  const version = (await stores.events.load("x")).version;
+  db.exec("DROP TABLE domainc_read_model_generations");
+  if (!same(tables(), ["domainc_appends", "domainc_checkpoints", "domainc_events", "domainc_read_models"])) problems.push(`the file of before has the tables ${JSON.stringify(tables())}`);
+  db.close();
+  // opened by this version: the table of generations is added, nothing else changes
+  db = open(path);
+  stores = main.sqliteStores(db);
+  if (!tables().includes("domainc_read_model_generations")) problems.push("opening the file did not add the table of generations");
+  if ((await stores.events.load("x")).version !== version || version === 0) problems.push("the events of the file are not read");
+  if (names.length > 0) {
+    const { Projector } = await load("application", "read_models.js");
+    const projector = new Projector(stores.events, stores.readModels);
+    for (const a of ["x", "y"]) {
+      if (!same(await readModelsOf(stores, a), before[a])) problems.push(`the read models of ${a} are not read as they were stored`);
+      for (const name of names) if ((await stores.readModels[name].load(a)).generation !== 0) problems.push(`read model ${name} of ${a} is not in generation 0`);
+    }
+    // carrying on: commands save on top of the rows of before
+    for (let i = half; i < script.length; i++) await controllerOf(stores).dispatch(script[i].useCase, { ...script[i].request, [fx.idField]: "x", [fx.commandIdField]: `c${i}` });
+    if ((await stores.events.load("x")).version <= version) problems.push("no command was accepted after opening the file");
+    if (!same(await readModelsOf(stores, "x"), await projected(stores, "x"))) problems.push("after more commands the read models of x are not the projection of its stream");
+    // a rebuild starts generation 1; what was read in generation 0 is no longer saved
+    const held = {};
+    for (const name of names) held[name] = await stores.readModels[name].load("y");
+    if (!(await projector.rebuild("y")) || !same(await readModelsOf(stores, "y"), before.y)) problems.push("after rebuilding y its read models are not the projection of its stream");
+    for (const name of names) {
+      if ((await stores.readModels[name].load("y")).generation !== 1) problems.push(`after a rebuild read model ${name} of y is not in generation 1`);
+      const h = held[name];
+      if (h.snapshot !== undefined && (await stores.readModels[name].save("y", h.generation, h.snapshot.position, h.snapshot))) problems.push(`a save of ${name} from before the rebuild was accepted`);
+    }
+    const all = await projector.rebuildAll();
+    if (all.aggregates !== 2 || !all.current || !same(await readModelsOf(stores, "x"), await projected(stores, "x"))) problems.push(`rebuildAll on the file: ${JSON.stringify(all)}`);
+  } else {
+    for (let i = half; i < script.length; i++) await controllerOf(stores).dispatch(script[i].useCase, { ...script[i].request, [fx.idField]: "x", [fx.commandIdField]: `c${i}` });
+    if ((await stores.events.load("x")).version <= version) problems.push("no command was accepted after opening the file");
+  }
+  console.log(JSON.stringify({ ok: problems.length === 0, problems: problems.slice(0, 10), version }));
+  process.exit(0);
+}
+
+throw new Error("usage: sqlite_processes.mjs race|crash|rebuild|stale|legacy <dist> <fixtures>");

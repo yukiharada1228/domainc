@@ -60,3 +60,4 @@
 | [0056](0056-adapter-conformance-kit.md) | 自分で書いたアダプタを、実行規則のモデルに照らして検査する道具 | Proposed |
 | [0057](0057-sqlite-adapters.md) | SQLite のアダプタを生成する（最初の永続アダプタ） | Proposed |
 | [0058](0058-read-model-rebuild.md) | Read Model を作り直す操作 | Proposed |
+| [0059](0059-read-model-generations.md) | Read Model の世代番号（作り直しの前に読んだ処理の保存を拒否する） | Proposed |

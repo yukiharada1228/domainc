@@ -10,9 +10,6 @@ class StoreSet:
     read_models: the layout's `ReadModelStores`; required when the domain has
       read models.
     checkpoints: checked when given; the dispatcher of the traces uses it.
-    clear_read_models: empties every read model store, in place (the events
-      stay). Required when the domain has read models: the traces lose the
-      read models.
     reopen: the same storage opened again, as a restarted process or a second
       connection would open it. Without it the durability checks are skipped,
       and the concurrent writers of the checks share one set of stores.
@@ -21,7 +18,6 @@ class StoreSet:
     events: Any
     read_models: Any = None
     checkpoints: Any = None
-    clear_read_models: Optional[Callable[[], None]] = None
     reopen: Optional[Callable[[], "StoreSet"]] = None
     close: Optional[Callable[[], None]] = None
 
@@ -73,39 +69,18 @@ def _events_plain(es: Sequence[Any]) -> List[Any]:
 
 def _open(subject: Subject) -> StoreSet:
     s = subject()
-    if READ_MODELS and (s.read_models is None or s.clear_read_models is None):
-        raise ValueError("the domain has read models: the stores under test need `read_models` and `clear_read_models`")
+    if READ_MODELS and s.read_models is None:
+        raise ValueError("the domain has read models: the stores under test need `read_models`")
     return s
-
-
-class _Current:
-    """The read model store of the moment (clearing replaces the stores)."""
-
-    def __init__(self, holder: List[Any], name: str) -> None:
-        self._holder, self._name = holder, name
-
-    def load(self, aggregate_id: str) -> Any:
-        return _store_of(self._holder[0], self._name).load(aggregate_id)
-
-    def save(self, aggregate_id: str, expected_position: int, snapshot: Any) -> bool:
-        return bool(_store_of(self._holder[0], self._name).save(aggregate_id, expected_position, snapshot))
-
-    def discard(self, aggregate_id: str) -> None:
-        _store_of(self._holder[0], self._name).discard(aggregate_id)
 
 
 def in_memory() -> StoreSet:
     """The in-memory stores of the layout, as a subject."""
     events: Any = InMemoryEventStore()
-    holder = [_in_memory_models()]
-    if holder[0] is None:
+    stores = _in_memory_models()
+    if stores is None:
         return StoreSet(events=events)
-
-    def clear() -> None:
-        holder[0] = _in_memory_models()
-
-    stores = _stores({attribute: _Current(holder, name) for name, attribute in READ_MODELS})
-    return StoreSet(events=events, read_models=stores, checkpoints=_in_memory_checkpoints(), clear_read_models=clear)
+    return StoreSet(events=events, read_models=stores, checkpoints=_in_memory_checkpoints())
 
 
 class _Tally:
@@ -126,6 +101,11 @@ class _Tally:
     def saw(self, outcome: Optional[str]) -> None:
         if outcome is not None:
             self.outcomes[outcome] = self.outcomes.get(outcome, 0) + 1
+
+
+def _position(stored: Any) -> int:
+    """The position of what a store answered (or of nothing read yet)."""
+    return 0 if stored is None or stored.snapshot is None else int(stored.snapshot.position)
 
 
 class _Proc:
@@ -163,15 +143,17 @@ class _ModelProxy:
             self.discard = self._discard
 
     def _discard(self, aggregate_id: str) -> None:
-        # a process that discards the read model knows it holds none
-        self._proc.snaps.pop(self._name, None)
+        # a process that discards the read model then reads what is left: nothing, in the new generation
         self._store.discard(aggregate_id)
+        self._proc.snaps[self._name] = self._store.load(aggregate_id)
 
     def load(self, aggregate_id: str) -> Any:
-        return self._proc.snaps.get(self._name)
+        # a process that has read nothing holds no snapshot, of generation 0
+        held = self._proc.snaps.get(self._name)
+        return read_model_ports.StoredReadModel(0, None) if held is None else held
 
-    def save(self, aggregate_id: str, expected_position: int, snapshot: Any) -> bool:
-        return bool(self._store.save(aggregate_id, expected_position, snapshot))
+    def save(self, aggregate_id: str, expected_generation: int, expected_position: int, snapshot: Any) -> bool:
+        return bool(self._store.save(aggregate_id, expected_generation, expected_position, snapshot))
 
 
 def _replay(fx: Any, subject: Subject, tally: _Tally) -> None:
@@ -226,7 +208,7 @@ def _replay(fx: Any, subject: Subject, tally: _Tally) -> None:
                     # process then knows the stream up to its end; otherwise the
                     # Projector catches up from what the process knows.
                     n_from, n_events = notifications[step["message"]]
-                    fits = all((0 if q.snaps.get(name) is None else q.snaps[name].position) == n_from for name in names)
+                    fits = all(_position(q.snaps.get(name)) == n_from for name in names)
                     if fits:
                         q.known = tuple(events.load(ident).events)[: n_from + len(n_events)]
                     if (outcome == "delivered") != fits:
@@ -238,14 +220,15 @@ def _replay(fx: Any, subject: Subject, tally: _Tally) -> None:
                     q.known = ()
                     q.snaps = {}
                 elif op == "damageReadModel" and models is not None:
-                    # ADR-0058: the stored read models are replaced by what the model says they now are (damage of some kind)
+                    # ADR-0058: the stored read models are replaced by what the model says
+                    # they now are (damage of some kind), in the generation they are in
                     for name in names:
                         w = want["readModels"][name]
                         store = _store_of(models, name)
-                        store.discard(ident)
+                        now = store.load(ident)
                         damaged = read_model_ports.ReadModelSnapshot(from_plain(MODEL_DESCS[name], w["model"]), w["position"])
-                        if not store.save(ident, 0, damaged):
-                            raise RuntimeError("after discard, a save at position 0 was refused")
+                        if not store.save(ident, now.generation, _position(now), damaged):
+                            raise RuntimeError("a save at the generation and position just read was refused")
                     tally.saw(outcome)
                 elif op == "rebuild" and q is not None and q.projector is not None:
                     # ADR-0058: the process discards the read models and catches up from nothing, reading the stream now
@@ -253,9 +236,9 @@ def _replay(fx: Any, subject: Subject, tally: _Tally) -> None:
                     q.projector.rebuild(ident)
                     tally.saw(outcome)
                 elif op == "loseReadModel":
-                    # the stored read models are gone; the events are not
-                    if s.clear_read_models is not None:
-                        s.clear_read_models()
+                    # the stored read models are gone (discarded); the events are not
+                    for name in names:
+                        _store_of(models, name).discard(ident)
                 elif op == "command" and q is not None:
                     request = dict(step["request"])
                     request[fx["idField"]] = ident
@@ -280,7 +263,7 @@ def _replay(fx: Any, subject: Subject, tally: _Tally) -> None:
                 version = stream.version
                 for name in names:
                     w = want["readModels"][name]
-                    snapshot = _store_of(models, name).load(ident)
+                    snapshot = _store_of(models, name).load(ident).snapshot
                     if snapshot is None:
                         if w["position"] != 0:
                             tally.fail(t, k, "read model " + name, {"position": 0}, w)
@@ -519,35 +502,39 @@ def _direct_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
         def store(s: StoreSet, name: str = name) -> Any:
             return _store_of(s.read_models, name)
 
+        def none(stored: Any, generation: int) -> bool:
+            return bool(stored.generation == generation and stored.snapshot is None)
+
         def conditional_save(s: StoreSet, ms: List[Any] = ms, plain: Any = plain, snap: Any = snap, store: Any = store) -> None:
             _expect(len(ms) > 0, "the traces hold no read model to store")
             st = store(s)
-            _expect(st.load("a") is None, "an unknown aggregate loads as a snapshot")
-            _expect(not st.save("a", 1, snap(0, 2)), "a save expecting position 1 on an empty store was accepted")
-            _expect(st.load("a") is None, "a refused save stored something")
-            _expect(bool(st.save("a", 0, snap(0, 1))), "a save expecting position 0 on an empty store was refused")
-            _expect(plain(st.load("a")) == plain(snap(0, 1)), "the stored snapshot is not the one saved")
+            _expect(none(st.load("a"), 0), "an unknown aggregate loads as %r (generation 0 and no snapshot are expected)" % (st.load("a"),))
+            _expect(not st.save("a", 0, 1, snap(0, 2)), "a save expecting position 1 on an empty store was accepted")
+            _expect(none(st.load("a"), 0), "a refused save stored something")
+            _expect(bool(st.save("a", 0, 0, snap(0, 1))), "a save expecting position 0 on an empty store was refused")
+            _expect(plain(st.load("a").snapshot) == plain(snap(0, 1)), "the stored snapshot is not the one saved")
             for stale in (0, 2):
-                _expect(not st.save("a", stale, snap(1, 5)), "a save expecting position %d on a read model at 1 was accepted" % stale)
-            _expect(plain(st.load("a")) == plain(snap(0, 1)), "a refused save changed the stored snapshot")
-            _expect(bool(st.save("a", 1, snap(1, 3))), "a save at the stored position was refused")
-            _expect(plain(st.load("a")) == plain(snap(1, 3)), "the stored snapshot is not the one saved last")
-            _expect(st.load("b") is None, "saving for one aggregate changed another")
+                _expect(not st.save("a", 0, stale, snap(1, 5)), "a save expecting position %d on a read model at 1 was accepted" % stale)
+            _expect(plain(st.load("a").snapshot) == plain(snap(0, 1)), "a refused save changed the stored snapshot")
+            _expect(bool(st.save("a", 0, 1, snap(1, 3))), "a save at the stored position was refused")
+            _expect(plain(st.load("a").snapshot) == plain(snap(1, 3)), "the stored snapshot is not the one saved last")
+            _expect(st.load("a").generation == 0, "saving changed the generation")
+            _expect(none(st.load("b"), 0), "saving for one aggregate changed another")
             ws = writers(s, _N)
-            results = _together([lambda w=w, i=i: store(w).save("c", 0, snap(i, i + 1)) for i, w in enumerate(ws)])  # type: ignore[misc]
+            results = _together([lambda w=w, i=i: store(w).save("c", 0, 0, snap(i, i + 1)) for i, w in enumerate(ws)])  # type: ignore[misc]
             winners = [i for i, ok in enumerate(results) if ok]
             _expect(len(winners) == 1, "%d writers saved at position 0 at the same time: %d were accepted (exactly one must be)" % (_N, len(winners)))
             w = winners[0]
-            _expect(plain(st.load("c")) == plain(snap(w, w + 1)), "the stored snapshot is not the accepted writer's model with its position")
+            _expect(plain(st.load("c").snapshot) == plain(snap(w, w + 1)), "the stored snapshot is not the accepted writer's model with its position")
 
         def rm_durable(s: StoreSet, ms: List[Any] = ms, plain: Any = plain, snap: Any = snap, store: Any = store) -> None:
             if s.reopen is None:
                 raise _Skip("the subject has no `reopen` (nothing to restart)")
             _expect(len(ms) > 0, "the traces hold no read model to store")
-            store(s).save("a", 0, snap(0, 4))
+            store(s).save("a", 0, 0, snap(0, 4))
             again = store(s.reopen())
-            _expect(plain(again.load("a")) == plain(snap(0, 4)), "after reopening, the snapshot is not the one saved")
-            _expect(bool(again.save("a", 4, snap(1, 5))), "after reopening, a save at the stored position was refused")
+            _expect(plain(again.load("a").snapshot) == plain(snap(0, 4)), "after reopening, the snapshot is not the one saved")
+            _expect(bool(again.save("a", 0, 4, snap(1, 5))), "after reopening, a save at the stored position was refused")
 
         def rm_discard(s: StoreSet, ms: List[Any] = ms, plain: Any = plain, snap: Any = snap, store: Any = store) -> None:
             st = store(s)
@@ -555,27 +542,60 @@ def _direct_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
                 raise _Skip("the store has no `discard` (its read models cannot be rebuilt)")
             _expect(len(ms) > 0, "the traces hold no read model to store")
             st.discard("a")
-            _expect(st.load("a") is None, "discarding nothing stored something")
-            st.save("a", 0, snap(0, 7))
-            st.save("b", 0, snap(1, 2))
+            _expect(st.load("a").snapshot is None, "discarding nothing stored something")
+            g = st.load("a").generation
+            st.save("a", g, 0, snap(0, 7))
+            st.save("b", 0, 0, snap(1, 2))
             st.discard("a")
-            _expect(st.load("a") is None, "after discard a snapshot is still stored")
-            _expect(plain(st.load("b")) == plain(snap(1, 2)), "discarding one aggregate changed another")
-            _expect(not st.save("a", 7, snap(1, 8)), "after discard a save at the old position was accepted")
-            _expect(bool(st.save("a", 0, snap(1, 1))), "after discard a save at position 0 was refused")
+            after = st.load("a")
+            _expect(after.snapshot is None, "after discard a snapshot is still stored")
+            _expect(plain(st.load("b").snapshot) == plain(snap(1, 2)), "discarding one aggregate changed another")
+            _expect(not st.save("a", after.generation, 7, snap(1, 8)), "after discard a save at the old position was accepted")
+            _expect(bool(st.save("a", after.generation, 0, snap(1, 1))), "after discard a save at position 0 (in the generation read after it) was refused")
 
-        def rm_clear(s: StoreSet, ms: List[Any] = ms, snap: Any = snap, store: Any = store) -> None:
+        def rm_generation(s: StoreSet, ms: List[Any] = ms, plain: Any = plain, snap: Any = snap, store: Any = store, none: Any = none) -> None:
             _expect(len(ms) > 0, "the traces hold no read model to store")
-            store(s).save("a", 0, snap(0, 2))
-            if s.clear_read_models is not None:
-                s.clear_read_models()
-            _expect(store(s).load("a") is None, "after clear_read_models a snapshot is still stored")
-            _expect(bool(store(s).save("a", 0, snap(1, 1))), "after clear_read_models a save at position 0 was refused")
+            st = store(s)
+            _expect(none(st.load("a"), 0), "an unknown aggregate loads as %r (generation 0 and no snapshot are expected)" % (st.load("a"),))
+            _expect(not st.save("a", 1, 0, snap(0, 3)), "a save expecting generation 1 on a read model in generation 0 was accepted")
+            _expect(bool(st.save("a", 0, 0, snap(0, 3))), "a save in generation 0 at position 0 on an empty store was refused")
+            if getattr(st, "discard", None) is None:
+                raise _Skip("the store has no `discard` (it is always in generation 0)")
+            # what a process read before a rebuild
+            held = st.load("a")
+            st.discard("a")
+            _expect(none(st.load("a"), 1), "after one discard the store answers %r (generation 1 and no snapshot are expected)" % (st.load("a"),))
+            # the rebuild leaves the read model at the position it had
+            _expect(bool(st.save("a", 1, 0, snap(1, 3))), "a save in the generation read after the discard was refused")
+            _expect(
+                not st.save("a", held.generation, _position(held), snap(0, 4)),
+                "a save from a snapshot read before the discard was accepted (its position fits; the generation must be compared too)",
+            )
+            _expect(plain(st.load("a").snapshot) == plain(snap(1, 3)), "a save refused for its generation changed the stored snapshot")
+            _expect(bool(st.save("a", 1, 3, snap(0, 4))), "a save at the stored generation and position was refused")
+            _expect(st.load("a").generation == 1, "saving changed the generation")
+            st.discard("a")
+            st.discard("a")
+            _expect(none(st.load("a"), 3), "after three discards the store answers %r (generation 3 and no snapshot are expected)" % (st.load("a"),))
+            st.discard("d")
+            _expect(none(st.load("d"), 1), "discarding an aggregate nothing was stored for did not start a generation")
+            _expect(st.load("b").generation == 0, "discarding one aggregate changed the generation of another")
+            for old in (0, 1, 2):
+                _expect(not st.save("a", old, 0, snap(0, 1)), "in generation 3 a save expecting generation %d was accepted" % old)
+            if s.reopen is not None:
+                again = store(s.reopen())
+                _expect(none(again.load("a"), 3), "after reopening, the generation is not the one stored")
+                _expect(not again.save("a", 2, 0, snap(0, 1)), "after reopening, a save from an earlier generation was accepted")
+                _expect(bool(again.save("a", 3, 0, snap(0, 1))), "after reopening, a save in the stored generation was refused")
 
         run("readModelStore.%s.conditionalSave" % name, "read model store: a save happens only at the expected position; the model and its position are stored together", conditional_save)
         run("readModelStore.%s.durable" % name, "read model store: a saved snapshot is found again", rm_durable)
         run("readModelStore.%s.discard" % name, "read model store: discard removes the read model of one aggregate, whatever it is (to rebuild it)", rm_discard)
-        run("readModelStore.%s.clear" % name, "read model store: clearing empties it (a damaged read model is rebuilt from an empty store)", rm_clear)
+        run(
+            "readModelStore.%s.generation" % name,
+            "read model store: a save is accepted only in the generation read; discard starts a new generation, and the generation never goes back",
+            rm_generation,
+        )
     if READ_MODELS:
         checks.append(
             Check(
@@ -622,10 +642,10 @@ class _Guarded:
     def load(self, aggregate_id: str) -> Any:
         return self._inner.load(aggregate_id)
 
-    def save(self, aggregate_id: str, expected_position: int, snapshot: Any) -> bool:
+    def save(self, aggregate_id: str, expected_generation: int, expected_position: int, snapshot: Any) -> bool:
         if self._blocked[0] and aggregate_id == "b":
             raise RuntimeError("read model store is down for b")
-        return bool(self._inner.save(aggregate_id, expected_position, snapshot))
+        return bool(self._inner.save(aggregate_id, expected_generation, expected_position, snapshot))
 
 
 def _layer_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
@@ -683,8 +703,7 @@ def _layer_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
         d = _dispatcher(real, guarded, checkpoints)
 
         def position(a: str) -> int:
-            snaps = [getattr(stores, attribute).load(a) for _, attribute in READ_MODELS]
-            return min(0 if x is None else x.position for x in snaps)
+            return min(_position(getattr(stores, attribute).load(a)) for _, attribute in READ_MODELS)
 
         problems = []
         for a in ("a", "b"):
@@ -736,29 +755,32 @@ def _layer_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
         def plain_of(a: str) -> List[Any]:
             out = []
             for name, _ in READ_MODELS:
-                snapshot = _store_of(stores, name).load(a)
+                snapshot = _store_of(stores, name).load(a).snapshot
                 out.append(None if snapshot is None else {"position": snapshot.position, "model": to_plain(MODEL_DESCS[name], snapshot.model)})
             return out
 
         for a in ("a", "b"):
             controller.dispatch(first["useCase"], request(a))
         sound = {"a": plain_of("a"), "b": plain_of("b")}
-        # damage: another model, at the position of the end of the stream (catching up finds nothing to do)
+        # damage: another model, at the position of the end of the stream (catching
+        # up finds nothing to do), in the generation the read model is in
         others = _samples(fx)[1]
         for a in ("a", "b"):
             version = real.load(a).version
             for name, _ in READ_MODELS:
                 store = _store_of(stores, name)
-                stored = store.load(a)
+                current = store.load(a)
+                stored = current.snapshot
                 if stored is None:
                     raise _Mismatch("no read model %s after a command" % name)
                 now = to_plain(MODEL_DESCS[name], stored.model)
                 wrong = next((m for m in others[name] if to_plain(MODEL_DESCS[name], m) != now), None)
-                store.discard(a)
                 if wrong is None:
-                    store.save(a, 0, read_model_ports.ReadModelSnapshot(stored.model, version + 2))
+                    store.save(a, current.generation, stored.position, read_model_ports.ReadModelSnapshot(stored.model, version + 2))
                 else:
-                    store.save(a, 0, read_model_ports.ReadModelSnapshot(wrong, version))
+                    store.save(a, current.generation, stored.position, read_model_ports.ReadModelSnapshot(wrong, version))
+        # what a process holds that read the damaged read models of a
+        held = [_store_of(stores, name).load("a") for name, _ in READ_MODELS]
         if not projector.project("a", -1, ()):
             problems.append("catching up reported a damaged read model as not current")
         if plain_of("a") == sound["a"]:
@@ -766,6 +788,15 @@ def _layer_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
         one = projector.rebuild("a")
         if not one or plain_of("a") != sound["a"]:
             problems.append("after rebuilding a: %s, the projection is %s" % (_show(plain_of("a")), _show(sound["a"])))
+        # ADR-0059: that process saves what it holds; nothing of it may be stored
+        for (name, _), h in zip(READ_MODELS, held):
+            if h.snapshot is None:
+                continue
+            again = read_model_ports.ReadModelSnapshot(h.snapshot.model, h.snapshot.position + 1)
+            if _store_of(stores, name).save("a", h.generation, h.snapshot.position, again):
+                problems.append("after rebuilding a, a save from a snapshot of %s read before the rebuild was accepted" % name)
+        if plain_of("a") != sound["a"]:
+            problems.append("after rebuilding a, a save from before the rebuild changed the read models")
         if plain_of("b") == sound["b"]:
             problems.append("rebuilding a changed b")
         everything = projector.rebuild_all()
@@ -783,7 +814,11 @@ def _layer_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
     attempt("layers.commandIdNeedsSupport", "a use case given a command id refuses a store that cannot record command ids", needs_support)
     if READ_MODELS:
         attempt("layers.dispatcher", "a dispatcher brings the read models up to date and does not move its checkpoint past an aggregate it could not catch up", dispatcher)
-        attempt("layers.rebuild", "rebuilding gives back the projection of the stream, whatever was stored", rebuild)
+        attempt(
+            "layers.rebuild",
+            "rebuilding gives back the projection of the stream, whatever was stored, and what was read before it is not saved after it",
+            rebuild,
+        )
 
 
 def check_adapters(fixtures: Any, subject: Subject = in_memory) -> Report:

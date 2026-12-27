@@ -10,16 +10,19 @@ class MapStore {
   constructor(kind) {
     this.kind = kind;
     this.snapshots = new Map();
+    this.generations = new Map();
   }
   async load(a) {
-    return this.snapshots.get(a);
+    return { generation: this.generations.get(a) ?? 0, snapshot: this.snapshots.get(a) };
   }
-  async save(a, expected, snapshot) {
+  async save(a, generation, expected, snapshot) {
     const position = () => this.snapshots.get(a)?.position ?? 0;
     if (this.kind === "unconditionalSave") {
       this.snapshots.set(a, snapshot);
       return true;
     }
+    // the generation read is not compared: what was read before a rebuild is saved after it
+    if (this.kind !== "ignoresGeneration" && (this.generations.get(a) ?? 0) !== generation) return false;
     if (position() !== expected) return false;
     // the check and the write are apart: another writer gets in between
     if (this.kind === "racySave") await tick();
@@ -28,8 +31,14 @@ class MapStore {
     return true;
   }
   async discard(a) {
+    const had = this.snapshots.has(a);
     // a discard that leaves the snapshot: a rebuild then starts from the damage
     if (this.kind !== "discardKeepsSnapshot") this.snapshots.delete(a);
+    // a discard that starts no generation
+    if (this.kind === "discardKeepsGeneration") return;
+    // the generation is kept with the snapshot: none without one
+    if (this.kind === "noGenerationWithoutSnapshot" && !had) return;
+    this.generations.set(a, (this.generations.get(a) ?? 0) + 1);
   }
 }
 
@@ -41,15 +50,7 @@ export function subjects(kit) {
   };
   const withModels = (kind) => async () => {
     const set = await kit.inMemory();
-    let stores = Object.fromEntries(names(set).map((n) => [n, new MapStore(kind)]));
-    const readModels = Object.fromEntries(names(set).map((n) => [n, { load: (a) => stores[n].load(a), save: (a, e, s) => stores[n].save(a, e, s), discard: (a) => stores[n].discard(a) }]));
-    return {
-      ...set,
-      readModels,
-      clearReadModels: async () => {
-        stores = Object.fromEntries(names(set).map((n) => [n, new MapStore(kind)]));
-      },
-    };
+    return { ...set, readModels: Object.fromEntries(names(set).map((n) => [n, new MapStore(kind)])) };
   };
   const full = (inner, over) => ({
     load: (a) => inner.load(a),
@@ -155,9 +156,12 @@ export function subjects(kit) {
     // a store that cannot discard cannot run the traces (they rebuild): said, not skipped
     withoutDiscard: async () => {
       const set = await withModels("sound")();
-      return { ...set, readModels: Object.fromEntries(Object.entries(set.readModels ?? {}).map(([n, st]) => [n, { load: (a) => st.load(a), save: (a, e, sn) => st.save(a, e, sn) }])) };
+      return { ...set, readModels: Object.fromEntries(Object.entries(set.readModels ?? {}).map(([n, st]) => [n, { load: (a) => st.load(a), save: (a, g, e, sn) => st.save(a, g, e, sn) }])) };
     },
-    clearKeepsSnapshots: async () => ({ ...(await withModels("sound")()), clearReadModels: async () => {} }),
+    // --- read model store: generations (ADR-0059)
+    ignoresGeneration: withModels("ignoresGeneration"),
+    discardKeepsGeneration: withModels("discardKeepsGeneration"),
+    noGenerationWithoutSnapshot: withModels("noGenerationWithoutSnapshot"),
     // --- checkpoint store
     oneCheckpointForAll: async () => {
       const set = await kit.inMemory();
