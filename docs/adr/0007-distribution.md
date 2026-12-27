@@ -24,3 +24,7 @@ GoReleaser による CLI 配布、Lean worker のプラットフォーム別配�
   - check.sh は、ほかの Lean のビルドより先にパッケージを作る。clean な実行では、install smoke と user smoke が、package.sh だけでビルドしたパッケージを使う。あわせて、`.olean` を 1 つ消したパッケージを package-check.sh が拒否することを確かめる
 - パッケージの中身は、意図していたもの（利用者が import するライブラリ全体）に戻る。形式は変えない
 
+
+## 追記: checksum の negative test（#264）
+- 問題: install-smoke は `.sha256` を照合していたが、変えたアーカイブを拒否することを確かめるテストがなかった。package.sh の冒頭コメントは、作っていない `SHA256SUMS` と書いていた
+- 決定: check.sh は、1 バイト足したアーカイブ（gzip としては読める）を install-smoke が checksum の不一致で拒否することを確かめる。コメントは実物（アーカイブの横の `.tar.gz.sha256`）に合わせる。checksum の形式は変えない

@@ -27,7 +27,7 @@ clean な実行（CI、または `compiler/.lake/build` を消した後）では
 | 11 | README quickstart | **再現** | 一時ディレクトリ（作業ツリーの tracked なファイルだけのコピー） | コピーの中で README の手順どおりにビルドする。リポジトリからは段 10 の tsc（道具）だけ | `compiler/.lake` と `node_modules` がないことを最初に確かめる。#245 から、DecideOk を import するプロジェクト側のドメイン（approval）の check と verified 生成も、README のビルドだけで確かめる |
 | 12 | CI job classification | 開発者 | なし | 記録した入力（`scripts/testdata/ci-outcome`） | 前の段なし |
 | 13 | licenses | 開発者 | なし | 段 10 の `tests/ts/node_modules/typescript`、段 2・3 の worker | #247 から、worker がなければ失敗する（以前は、静的リンクと SBOM の照合を黙って飛ばしていた） |
-| 14 | install smoke | **再現** | 一時ディレクトリ | 段 2 のパッケージ。リポジトリからは tsc・fixture runner・tsconfig（道具）だけ | 組み込みのドメインと、パッケージの中の例（booking）を使う |
+| 14 | install smoke | **再現** | 一時ディレクトリ | 段 2 のパッケージ。リポジトリからは tsc・fixture runner・tsconfig（道具）だけ | 組み込みのドメインと、パッケージの中の例（booking）を使う。#264 から、1 バイト足したアーカイブを checksum の照合で拒否する（展開する前に止まる）ことも確かめる |
 | 15 | user smoke | **再現** | 一時ディレクトリ | 段 2 のパッケージ。リポジトリからは tsc（道具）だけ | #246 から、例のプロジェクト（approval、reservation）をパッケージの中からコピーする（以前はリポジトリからコピーしていた） |
 
 ## 残している依存と、その理由
