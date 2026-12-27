@@ -22,6 +22,7 @@ scripts/install-smoke.sh dist/domainc-*.tar.gz      # 別の場所に展開し�
 `scripts/check.sh` は、ほかの Lean のビルドより先にパッケージを作ります。clean な実行（CI、`compiler/.lake/build` を消した後）では、パッケージは package.sh が自分でビルドしたものだけでできています。後の install smoke と user smoke は、このパッケージを使います。
 
 ## 未実施（所有者の判断待ち）
+選択肢と推奨は [docs/security/d15-inventory.md](security/d15-inventory.md) にあります。
 - 配布物の**署名**（鍵の管理と方式）
 - **配布チャネル**（GitHub Releases、GoReleaser、パッケージマネージャ）と、リリース用 workflow の追加
 - 公開のライセンス承認（ADR-0001）
