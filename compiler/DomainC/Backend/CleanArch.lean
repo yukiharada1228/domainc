@@ -843,10 +843,50 @@ export class InMemoryEventStore<E> implements EventStore<E> {
 }
 "
 
-def main (m : Model) : String :=
+/-! ### SQLite gateways (ADR-0057): the same for every domain -/
+
+def sqliteCommon (m : Model) : String :=
+  header m "Gateways over SQLite: the handle they need, the tables, transactions (ADR-0057)." ++ (include_str "cleanarch/sqlite.ts")
+
+def sqliteEventStore (m : Model) : String :=
+  header m "Gateway: an event store over SQLite (ADR-0057)." ++ (include_str "cleanarch/sqlite_event_store.ts")
+
+def sqliteReadModelStore (m : Model) : String :=
+  header m "Gateway: a read model store over SQLite (ADR-0057)." ++ (include_str "cleanarch/sqlite_read_model_store.ts")
+
+def sqliteCheckpointStore (m : Model) : String :=
+  header m "Gateway: a checkpoint store over SQLite (ADR-0057)." ++ (include_str "cleanarch/sqlite_checkpoint_store.ts")
+
+/-- The part of `main` that wires the SQLite gateways. Events are stored in
+the value format of the fixtures (the façade's codec of the event type,
+`eventCodec`; the plain JSON of `adapters/schema` when the event type has
+none); read models, which can be rebuilt, as plain JSON. -/
+def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :=
+  let hasQ := !m.readModels.isEmpty
+  (match eventCodec with
+   | some (enc, dec) =>
+     "\n/** Events are stored in the value format of the fixtures (the domain module's codec). */\n" ++
+     s!"const eventCodec: Codec<handler.Event> = \{\n  encode: (event) => domain.{enc}(event),\n  decode: (json) => \{\n    const decoded = domain.{dec}(json);\n" ++
+     "    if (decoded._tag !== \"Ok\") throw new Error(`a stored event does not have the expected shape: ${decoded.error}`);\n    return decoded.value;\n  },\n};\n"
+   | none => "\n/** Events are stored as the plain JSON of `adapters/schema` (the event type has no codec of its own). */\nconst eventCodec: Codec<handler.Event> = plainCodec(schema.event);\n") ++
+  (if eventCodec.isNone || hasQ then
+    "\nfunction plainCodec<T>(desc: PlainDesc): Codec<T> {\n  return {\n    encode: (value) => toPlain(desc, value),\n" ++
+    "    decode: (json) => {\n      const parsed = fromPlain(desc, json);\n      if (!parsed.ok) throw new Error(`a stored value does not have the expected shape: ${parsed.message}`);\n      return parsed.value as T;\n    },\n  };\n}\n"
+   else "") ++ "\n" ++
+  "export interface SqliteStores {\n  readonly events: SqliteEventStore<handler.Event>;\n" ++
+  (if hasQ then "  readonly readModels: ReadModelStores;\n  readonly checkpoints: SqliteCheckpointStore;\n" else "") ++ "}\n\n" ++
+  "/** The stores over a SQLite database (ADR-0057): pass them to `createController`" ++ (if hasQ then "\nand `createDispatcher`" else "") ++ ". Creates the tables that do not exist yet. `db` is a\n`DatabaseSync` of `node:sqlite` or anything of that shape; open it with a busy\ntimeout." ++ (if hasQ then " Read models are stored as the plain JSON of `adapters/schema`." else "") ++ " */\n" ++
+  "export function sqliteStores(db: SqliteDatabase): SqliteStores {\n  createSchema(db);\n  return {\n    events: new SqliteEventStore<handler.Event>(db, eventCodec),\n" ++
+  (if hasQ then "    readModels: {\n" ++
+    String.join (m.readModels.map fun r => s!"      {r.name}: new SqliteReadModelStore(db, {q r.name}, plainCodec(schema.readModels[{q r.name}] as PlainDesc)),\n") ++
+    "    },\n    checkpoints: new SqliteCheckpointStore(db),\n" else "") ++
+  "  };\n}\n"
+
+def main (m : Model) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
   header m "Composition root: the only module that knows every layer." ++
+  (if eventCodec.isSome then s!"import * as domain from \"./domain/{m.stem}.js\";\n" else "") ++
   "import type * as handler from \"./application/command_handler.js\";\nimport type { EventStore } from \"./application/ports/event_store.js\";\n" ++
   (if hasQ then "import { Dispatcher } from \"./application/dispatcher.js\";\nimport type { CheckpointStore } from \"./application/ports/checkpoint_store.js\";\n" ++
     "import { Projector, deferred, type ReadModelStores } from \"./application/read_models.js\";\n" else "") ++
@@ -854,6 +894,10 @@ def main (m : Model) : String :=
   String.join (m.queries.map fun (_, x) => s!"import \{ {capFirst x.name}Interactor } from \"./application/queries/{snake x.name}.js\";\n") ++
   s!"import \{ {S}Controller } from \"./adapters/controllers/{m.stem}_controller.js\";\n" ++
   "import { InMemoryEventStore } from \"./adapters/gateways/in_memory_event_store.js\";\n" ++
+  (if eventCodec.isNone || hasQ then "import { fromPlain, toPlain, type PlainDesc } from \"./adapters/plain_json.js\";\nimport * as schema from \"./adapters/schema.js\";\n" else "") ++
+  "import { createSchema, type Codec, type SqliteDatabase } from \"./adapters/gateways/sqlite.js\";\n" ++
+  "import { SqliteEventStore } from \"./adapters/gateways/sqlite_event_store.js\";\n" ++
+  (if hasQ then "import { SqliteCheckpointStore } from \"./adapters/gateways/sqlite_checkpoint_store.js\";\nimport { SqliteReadModelStore } from \"./adapters/gateways/sqlite_read_model_store.js\";\n" else "") ++
   (if hasQ then "import { InMemoryCheckpointStore } from \"./adapters/gateways/in_memory_checkpoint_store.js\";\nimport { InMemoryReadModelStore } from \"./adapters/gateways/in_memory_read_model_store.js\";\n\n" ++
     "/** A fresh in-memory store for every read model. */\nexport function inMemoryReadModels(): ReadModelStores {\n  return {\n" ++
     String.join (m.readModels.map fun r => s!"    {r.name}: new InMemoryReadModelStore(),\n") ++ "  };\n}\n\n" ++
@@ -868,7 +912,7 @@ def main (m : Model) : String :=
   s!"  return new {S}Controller(\{\n" ++
   String.join (m.useCases.map fun u => s!"    {u.name}: (output) => new {capFirst u.name}Interactor(store, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"    {x.name}: (output) => new {capFirst x.name}Interactor(readModels.{r.name}, output),\n") ++
-  "  });\n}\n"
+  "  });\n}\n" ++ sqliteWiring m eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++ (include_str "cleanarch/plain_json.ts")
@@ -917,6 +961,9 @@ def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (
   for id in m.readModels.flatMap (fun r => [r.initialId, r.applyId] ++ r.queries.map (·.defId)) do
     let _ ← fn id
   let nm (id : String) : String := ((info.fns.find? (·.1 == id)).map (·.2)).getD ""
+  -- ADR-0057: the façade's JSON codec of the event type, when it has one
+  let eventCodec : Option (String × String) :=
+    ((info.aliases.find? (·.1 == m.event)).bind fun (_, a) => info.codecs.find? (·.1 == a)).map (·.2)
   let querySide : List File := if m.readModels.isEmpty then [] else [
     ⟨"application/ports/read_model_store.ts", readModelStore m⟩,
     ⟨"application/read_models.ts", readModels m info nm⟩] ++
@@ -924,7 +971,9 @@ def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (
     ⟨"adapters/gateways/in_memory_read_model_store.ts", inMemoryReadModelStore m⟩,
     ⟨"application/ports/checkpoint_store.ts", checkpointStore m⟩,
     ⟨"application/dispatcher.ts", dispatcher m⟩,
-    ⟨"adapters/gateways/in_memory_checkpoint_store.ts", inMemoryCheckpointStore m⟩]
+    ⟨"adapters/gateways/in_memory_checkpoint_store.ts", inMemoryCheckpointStore m⟩,
+    ⟨"adapters/gateways/sqlite_read_model_store.ts", sqliteReadModelStore m⟩,
+    ⟨"adapters/gateways/sqlite_checkpoint_store.ts", sqliteCheckpointStore m⟩]
   return [
     ⟨s!"domain/{m.stem}.ts", domainSrc⟩,
     ⟨"application/ports/event_store.ts", eventStore m⟩,
@@ -935,7 +984,9 @@ def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (
     ⟨s!"adapters/presenters/{m.stem}_presenter.ts", presenter m⟩,
     ⟨s!"adapters/controllers/{m.stem}_controller.ts", controller m⟩,
     ⟨"adapters/gateways/in_memory_event_store.ts", inMemoryEventStore m⟩,
-    ⟨"main.ts", main m⟩,
+    ⟨"adapters/gateways/sqlite.ts", sqliteCommon m⟩,
+    ⟨"adapters/gateways/sqlite_event_store.ts", sqliteEventStore m⟩,
+    ⟨"main.ts", main m eventCodec⟩,
     ⟨"conformance/adapter_conformance.ts", conformance m⟩]
 
 end TS
@@ -1633,18 +1684,57 @@ class InMemoryEventStore(Generic[E]):
         return [Change(start + i + 1, aggregate_id) for i, aggregate_id in enumerate(self._log[start:])]
 "
 
-def main (m : Model) : String :=
+/-! ### SQLite gateways (ADR-0057): the same for every domain -/
+
+def sqliteCommon (m : Model) : String :=
+  header m "Gateways over SQLite: the connection they need, the tables, transactions (ADR-0057)." ++ future ++ (include_str "cleanarch/sqlite.py")
+
+def sqliteEventStore (m : Model) : String :=
+  header m "Gateway: an event store over SQLite (ADR-0057)." ++ future ++ (include_str "cleanarch/sqlite_event_store.py")
+
+def sqliteReadModelStore (m : Model) : String :=
+  header m "Gateway: a read model store over SQLite (ADR-0057)." ++ future ++ (include_str "cleanarch/sqlite_read_model_store.py")
+
+def sqliteCheckpointStore (m : Model) : String :=
+  header m "Gateway: a checkpoint store over SQLite (ADR-0057)." ++ future ++ (include_str "cleanarch/sqlite_checkpoint_store.py")
+
+/-- The part of `main` that wires the SQLite gateways; see `TS.sqliteWiring`
+for what is stored in which format. -/
+def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :=
+  let hasQ := !m.readModels.isEmpty
+  let (enc, dec) := match eventCodec with
+    | some (enc, dec) => (s!"domain.{enc}", s!"domain.{dec}")
+    | none => ("lambda event: to_plain(schema.EVENT, event)", "lambda stored: from_plain(schema.EVENT, stored)")
+  "\n\n@dataclass(frozen=True)\nclass SqliteStores:\n    events: SqliteEventStore[handler.Event]\n" ++
+  (if hasQ then "    read_models: ReadModelStores\n    checkpoints: SqliteCheckpointStore\n" else "") ++
+  "\n\ndef sqlite_stores(connection: Connection) -> SqliteStores:\n" ++
+  "    \"\"\"The stores over a SQLite database (ADR-0057): pass them to `create_controller`" ++ (if hasQ then "\n    and `create_dispatcher`" else "") ++ ". Creates the tables that do not exist yet. Open\n    `connection` with `adapters.gateways.sqlite.connect`. Events are stored in\n    " ++ (if eventCodec.isSome then "the value format of the fixtures (the domain module's codec)" else "the plain JSON of `adapters/schema`") ++ (if hasQ then ";\n    read models as the plain JSON of `adapters/schema`" else "") ++ ".\"\"\"\n" ++
+  "    create_schema(connection)\n    return SqliteStores(\n" ++
+  "        events=SqliteEventStore(connection, " ++ enc ++ ", " ++ dec ++ "),\n" ++
+  (if hasQ then "        read_models=ReadModelStores(\n" ++
+    String.join (m.readModels.map fun r => s!"            {snake r.name}=SqliteReadModelStore(\n                connection,\n                {q r.name},\n                lambda model: to_plain(schema.READ_MODELS[{q r.name}], model),\n                lambda stored: from_plain(schema.READ_MODELS[{q r.name}], stored),\n            ),\n") ++
+    "        ),\n        checkpoints=SqliteCheckpointStore(connection),\n" else "") ++
+  "    )\n"
+
+def main (m : Model) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
-  header m "Composition root: the only module that knows every layer." ++ future ++ "from typing import Optional\n\n" ++
+  header m "Composition root: the only module that knows every layer." ++ future ++ "from dataclasses import dataclass\nfrom typing import Optional\n\n" ++
+  (if eventCodec.isNone || hasQ then "from .adapters import schema\n" else "") ++
   s!"from .adapters.controllers.{m.stem}_controller import {S}Controller, UseCases\nfrom .adapters.gateways.in_memory_event_store import InMemoryEventStore\n" ++
   (if hasQ then "from .adapters.gateways.in_memory_checkpoint_store import InMemoryCheckpointStore\nfrom .adapters.gateways.in_memory_read_model_store import InMemoryReadModelStore\n" else "") ++
+  "from .adapters.gateways.sqlite import Connection, create_schema\n" ++
+  (if hasQ then "from .adapters.gateways.sqlite_checkpoint_store import SqliteCheckpointStore\n" else "") ++
+  "from .adapters.gateways.sqlite_event_store import SqliteEventStore\n" ++
+  (if hasQ then "from .adapters.gateways.sqlite_read_model_store import SqliteReadModelStore\n" else "") ++
+  (if eventCodec.isNone || hasQ then "from .adapters.plain_json import from_plain, to_plain\n" else "") ++
   "from .application import command_handler as handler\n" ++
   (if hasQ then "from .application.dispatcher import Dispatcher\nfrom .application.ports.checkpoint_store import CheckpointStore\n" else "") ++
   "from .application.ports.event_store import EventStore\n" ++
   String.join (m.queries.map fun (_, x) => s!"from .application.queries.{ident x.name} import {capFirst x.name}Interactor\n") ++
   (if hasQ then "from .application.read_models import Deferred, Projector, ReadModelStores, ReadModelUpdater\n" else "") ++
-  String.join (m.useCases.map fun u => s!"from .application.usecases.{ident u.name} import {capFirst u.name}Interactor\n") ++ "\n\n" ++
+  String.join (m.useCases.map fun u => s!"from .application.usecases.{ident u.name} import {capFirst u.name}Interactor\n") ++
+  (if eventCodec.isSome then s!"from .domain import {m.stem} as domain\n" else "") ++ "\n\n" ++
   (if hasQ then "def in_memory_read_models() -> ReadModelStores:\n    \"\"\"A fresh in-memory store for every read model.\"\"\"\n    return ReadModelStores(\n" ++
     String.join (m.readModels.map fun r => s!"        {snake r.name}=InMemoryReadModelStore(),\n") ++ "    )\n\n\n" ++
     "def create_dispatcher(\n    store: EventStore[handler.Event], read_models: ReadModelStores, checkpoints: Optional[CheckpointStore] = None\n) -> Dispatcher:\n" ++
@@ -1662,7 +1752,7 @@ def main (m : Model) : String :=
   s!"    return {S}Controller(\n        UseCases(\n" ++
   String.join (m.useCases.map fun u => s!"            {ident u.name}=lambda output: {capFirst u.name}Interactor(events, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"            {ident x.name}=lambda output: {capFirst x.name}Interactor(models.{snake r.name}, output),\n") ++
-  "        )\n    )\n"
+  "        )\n    )\n" ++ sqliteWiring m eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++
@@ -1726,8 +1816,13 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
       [⟨"adapters/gateways/in_memory_read_model_store.py", inMemoryReadModelStore m⟩,
        ⟨"application/ports/checkpoint_store.py", checkpointStore m⟩,
        ⟨"application/dispatcher.py", dispatcher m⟩,
-       ⟨"adapters/gateways/in_memory_checkpoint_store.py", inMemoryCheckpointStore m⟩])
+       ⟨"adapters/gateways/in_memory_checkpoint_store.py", inMemoryCheckpointStore m⟩,
+       ⟨"adapters/gateways/sqlite_read_model_store.py", sqliteReadModelStore m⟩,
+       ⟨"adapters/gateways/sqlite_checkpoint_store.py", sqliteCheckpointStore m⟩])
   let ucs ← m.useCases.mapM fun u => do return (⟨s!"application/usecases/{ident u.name}.py", ← useCase m f u⟩ : File)
+  -- ADR-0057: the façade's JSON codec of the event type, when it has one
+  let eventCodec : Option (String × String) :=
+    ((f.aliases.find? (·.1 == m.event)).bind fun (_, a) => f.codecs.find? (·.1 == a)).map (·.2)
   return [
     ⟨"__init__.py", pkgInit m "Package root: domain (pure logic), application (use cases), adapters, main (composition root)."⟩,
     ⟨"domain/__init__.py", pkgInit m "Domain layer: the generated pure logic. Depends on nothing."⟩,
@@ -1746,7 +1841,9 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
     ⟨s!"adapters/controllers/{m.stem}_controller.py", controller m⟩,
     ⟨"adapters/gateways/__init__.py", pkgInit m "Gateways (implementations of the ports)."⟩,
     ⟨"adapters/gateways/in_memory_event_store.py", inMemoryEventStore m⟩,
-    ⟨"main.py", main m⟩,
+    ⟨"adapters/gateways/sqlite.py", sqliteCommon m⟩,
+    ⟨"adapters/gateways/sqlite_event_store.py", sqliteEventStore m⟩,
+    ⟨"main.py", main m eventCodec⟩,
     ⟨"conformance/__init__.py", pkgInit m "Conformance kit: checks adapters against the runtime model. Knows every layer; nothing depends on it."⟩,
     ⟨"conformance/adapter_conformance.py", conformance m⟩]
 
