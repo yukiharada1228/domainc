@@ -1,6 +1,6 @@
 # ADR-0058: Read Model を作り直す操作
 
-- 状態: Proposed
+- 状態: Accepted
 - 関連: ADR-0054（壊れた Read Model は追いつきでは直らない。「作り直しを生成する層の操作にするか」を未決にしていた）、ADR-0049 / ADR-0051（モデル、復旧）、ADR-0050 / ADR-0056（トレースと検査の道具）、ADR-0057（SQLite のアダプタ）、ADR-0048（Read Model のストアのポート）
 
 ## 背景

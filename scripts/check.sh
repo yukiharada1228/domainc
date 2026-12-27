@@ -75,10 +75,31 @@ echo "== CI job classification (runner not acquired vs test failure)"
 scripts/ci-outcome-test.sh | tail -1
 
 echo "== licenses"
-scripts/license-check.sh
+# #263: the SBOM checked is the one in the package (extracted from the
+# archive), against the worker in the same package
+lc_tmp="$(mktemp -d)"
+tar -xzf "$archive" -C "$lc_tmp"
+lc_inst="$(echo "$lc_tmp"/domainc-*)"
+scripts/license-check.sh "$lc_inst"
+# ... and it refuses an SBOM that leaves out a statically linked library
+cp "$lc_inst/sbom.cdx.json" "$lc_tmp/sbom.orig.json"
+node -e 'const s=require(process.argv[1]); s.components=s.components.filter(c=>!c.name.startsWith("GNU MP")); process.stdout.write(JSON.stringify(s))' "$lc_tmp/sbom.orig.json" > "$lc_inst/sbom.cdx.json"
+if scripts/license-check.sh "$lc_inst" >/dev/null 2>&1; then echo "license-check accepted an SBOM without GMP"; exit 1; fi
+echo "license-check rejects an SBOM without GMP"
+rm -rf "$lc_tmp"
 
 echo "== install smoke (relocated install, no repo paths; the package built first)"
 scripts/install-smoke.sh "$archive" | tail -1
+# #264: the checksum is what refuses a changed archive. One byte appended
+# leaves the gzip stream readable (tar only warns), so the install must stop
+# at the checksum, before extracting anything.
+ck_tmp="$(mktemp -d)"
+cp "$archive" "$archive.sha256" "$ck_tmp/"
+printf 'x' >> "$ck_tmp/$(basename "$archive")"
+if scripts/install-smoke.sh "$ck_tmp/$(basename "$archive")" > "$ck_tmp/out" 2>&1; then echo "install smoke accepted a changed archive"; exit 1; fi
+grep -q 'did NOT match' "$ck_tmp/out" || { cat "$ck_tmp/out"; echo "install smoke failed on a changed archive, but not at the checksum"; exit 1; }
+echo "install smoke refuses a changed archive (checksum mismatch)"
+rm -rf "$ck_tmp"
 
 echo "== user projects from the package (examples/approval, examples/reservation)"
 # METRICS: timings, testgen cases and generated lines of both domains (#176)

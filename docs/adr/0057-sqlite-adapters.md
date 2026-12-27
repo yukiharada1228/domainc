@@ -1,6 +1,6 @@
 # ADR-0057: SQLite のアダプタを生成する（最初の永続アダプタ）
 
-- 状態: Proposed
+- 状態: Accepted
 - 関連: ADR-0056（アダプタを検査する道具）、ADR-0054（書き込みは「全部か無か」という前提）、ADR-0052（コマンド ID）、ADR-0055（Dispatcher、`changesSince`）、ADR-0047 / ADR-0048（ポート）、ADR-0040（façade の JSON の変換）
 
 ## 背景

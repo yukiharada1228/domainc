@@ -1,12 +1,40 @@
 # Security
 
+> この文書は下書きです。報告の窓口と、対応する版の方針は、公開する前に所有者が決めます（#25）。
+
 ## 報告
-脆弱性は公開の Issue に書かず、リポジトリ所有者に非公開で連絡してください（連絡窓口は公開前に所有者が設定します）。
+脆弱性は、公開の Issue・Pull Request・Discussion に書かないでください。リポジトリの所有者に非公開で連絡してください。
+
+- 窓口: **未設定**（所有者が公開前に設定します。候補は GitHub の Private vulnerability reporting か、専用のメールアドレス）
+- 報告に書いてほしいこと:
+  - 影響を受ける版（`domainc --version`）と、プラットフォーム（OS・アーキテクチャ）
+  - 再現の手順（仕様のファイル、`domainc.toml`、実行したコマンド）。最小の例があると助かります
+  - 期待した結果と、実際の結果
+  - 影響の見立て（たとえば「証明が通っていない仕様が `verified` と記録される」「出力ディレクトリの外に書き込める」）
+- 受け取ってから返信するまでの期間と、修正・公表の進め方は、窓口と一緒に所有者が決めます。
+
+## 対応する版
+公開リリースはまだありません。修正は `develop` に入れます。公開後の方針（どの版まで修正を出すか）は、所有者が決めます。
+
+## 脆弱性として扱うもの
+domainc が主張していることが破れる場合です。主張の範囲は [docs/security/trust-boundary.md](docs/security/trust-boundary.md) にあります。たとえば次のものです。
+- **検証の健全性**: カーネルの検査や公理監査を通っていない仕様・lowering・バックエンドが、manifest で `verified` と記録される。`sorry`・`admit`・`native_decide`・許可していない公理が監査をすり抜ける。翻訳検証のキャッシュを書き換えると、通らない証明が `verified` になる。
+- **出力の安全性**: 出力ディレクトリの外（`..`・絶対パス・symlink）に書き込める。手書きのファイルを上書きする。失敗したときに既存の成果物を壊す。
+- **プロジェクトの Lean コードの実行**: `[trust] run_project_lean = true` がないのに、プロジェクトの Lean コードが実行される。外部から持ち込まれた `.olean` が読み込まれる。
+- **配布物**: パッケージの中身が SBOM やチェックサムと食い違う。
+- **CI**: workflow が、与えた権限（docs/security/trust-boundary.md の「CI」）を超えて動く。PR のコードが書き込み権限のあるトークンで実行される。
+
+## 脆弱性として扱わないもの
+domainc が主張していないことです。不具合として、通常の Issue で報告してください。
+- **未信頼の Lean プロジェクトの実行**: Lean のマクロ・エラボレータ・ビルドは任意のコードを実行できます。`[trust] run_project_lean = true` を書いたプロジェクトや、`verify` でエラボレートするソースが任意のコードを実行することは、想定どおりです。信頼できるリポジトリでだけ使ってください。
+- **`not_verified` の出力の誤り**: 印字（emission）、既定のバックエンド、Go・Rust・Python の出力、façade、`--arch clean` で生成する層は、テストで確かめていますが証明していません。これらが仕様と違う動きをするのは不具合です。ただし、manifest がそれらを `verified` と記録していれば、上の「検証の健全性」に当たります。
+- 信頼しているもの（Lean のカーネルとツールチェーン、Node.js・Go・Rust・Python の処理系、SQLite、ファイルシステム）そのものの欠陥。それぞれの開発元に報告してください。
+- **配布物の真正性**: 配布物にはまだ署名がありません（所有者の判断待ち。ADR-0007）。チェックサムは途中の破損を見つけるもので、チェックサムも差し替えられる改ざんは防げません。
 
 ## 信頼境界（要約）
 詳細は [docs/security/trust-boundary.md](docs/security/trust-boundary.md)。
-- 証明を検査するのは Lean 4 のカーネル（固定: `compiler/lean-toolchain`）。許可する公理は `propext`・`Quot.sound`・`Classical.choice` だけ（ADR-0005）。
-- **未信頼の Lean プロジェクトを安全に扱えるとは主張しません。** Lean のマクロ・エラボレータ・ビルドは任意のコードを実行できます。`verify` はソースをエラボレートします。
-- 生成コードの意味保存は証明していません（`ir`/`backend`/`emission` は `not_verified`）。差分テストは補助的な確認です。
-- 出力の扱い: 相対パスのみ、symlink を経由した逸脱の拒否、手書きファイルを上書きしない、失敗時はロールバック。
-- 配布物の署名は未実装です（所有者の判断待ち。ADR-0007）。SHA256 のチェックサムと SBOM（CycloneDX）を同梱します。
+- 証明を検査するのは Lean 4 のカーネル（`compiler/lean-toolchain` で固定）。許可する公理は `propext`・`Quot.sound`・`Classical.choice` だけ（ADR-0005）。
+- manifest の `verification` は 4 項目（`model`・`ir`・`backend`・`emission`）。`emission` はいつも `not_verified`。Go・Rust・Python の出力と façade は `not_verified`。
+- 出力: 相対パスだけを受け付け、symlink を経由した逸脱を拒否し、手書きのファイルを上書きせず、失敗したらロールバックする。
+- 配布物: SHA-256 のチェックサムと、CycloneDX 1.5 の SBOM を付ける。署名はしていない。
+- 依存とライセンス: [docs/security/licenses.md](docs/security/licenses.md)。

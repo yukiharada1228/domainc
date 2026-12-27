@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a relocatable archive for the current platform:
-#   dist/domainc-<version>-<os>-<arch>.tar.gz  (+ SHA256SUMS, SBOM inside)
+#   dist/domainc-<version>-<os>-<arch>.tar.gz  (+ .tar.gz.sha256 beside it, SBOM inside)
 # Nothing is published or signed (signing/channels: owner decision, ADR-0007).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
