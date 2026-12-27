@@ -14,6 +14,9 @@ scripts/install-smoke.sh dist/domainc-*.tar.gz      # 別の場所に展開し�
 ```
 アーカイブの中身: `bin/domainc`、`compiler/`（worker、DomainC のライブラリのすべてのモジュールの `.olean`、検証用のソース）、`examples/`、`sbom.cdx.json`（CycloneDX 1.5）、`LICENSE`、`SECURITY.md`、`docs/`。実行には、`compiler/lean-toolchain` が指定する Lean toolchain（elan で取得）が必要です。Go のバイナリだけでは動作しません。
 
+### checksum（#264）
+`scripts/package.sh` は、アーカイブの横に `<アーカイブ名>.sha256`（`shasum -a 256` の形式）を作ります。`scripts/install-smoke.sh` は、展開する前に `shasum -a 256 -c` で照合し、合わなければ止まります。check.sh は、1 バイト足したアーカイブを照合が拒否することを確かめます。1 バイト足しても gzip は読めるので（tar は警告するだけ）、止めているのは照合です。checksum は配布の途中の破損を見つけるもので、改ざんした人がチェックサムも差し替える場合は防げません（署名は所有者の判断待ち）。
+
 ### ライブラリの .olean（#239）
 利用者の仕様は、パッケージの中の DomainC のライブラリ（`DomainC.Model.DataDecider`、`DomainC.Model.DecideOk` など）を import します。`scripts/package.sh` は、worker と、lakefile のライブラリ `DomainC` の両方をビルドします。worker だけでは、ライブラリのすべてのモジュールはビルドされません（`DomainC`、`DomainC.Model.DecideOk`、`DomainC.IR.Show` は、ライブラリのルートからしか import されていません）。
 

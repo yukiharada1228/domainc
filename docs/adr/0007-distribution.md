@@ -31,3 +31,7 @@ GoReleaser による CLI 配布、Lean worker のプラットフォーム別配�
   - `scripts/license-check.sh` は引数にパッケージのディレクトリを取り、パッケージに入った `sbom.cdx.json` を JSON として検査する（CycloneDX 1.5、domainc・lean4・Go 標準ライブラリの版、静的リンクされたライブラリがライセンス付きで載っていること）。静的リンクの検出は、パッケージの中の worker の `nm` の出力を変数に取ってから行う
   - check.sh はアーカイブを展開したものに対して実行し、GMP を消した SBOM を拒否することも確かめる
 - パッケージの中身と SBOM の形式は変えない。検査だけを、実際に配る物に向ける
+
+## 追記: checksum の negative test（#264）
+- 問題: install-smoke は `.sha256` を照合していたが、変えたアーカイブを拒否することを確かめるテストがなかった。package.sh の冒頭コメントは、作っていない `SHA256SUMS` と書いていた
+- 決定: check.sh は、1 バイト足したアーカイブ（gzip としては読める）を install-smoke が checksum の不一致で拒否することを確かめる。コメントは実物（アーカイブの横の `.tar.gz.sha256`）に合わせる。checksum の形式は変えない
