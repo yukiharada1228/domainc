@@ -298,7 +298,9 @@ func TestCleanArchitecture(t *testing.T) {
 				"runtime.model.freachable_read_model", "runtime.model.recover",
 				"runtime.model.mreachable_view", "runtime.model.mreachable_read_model", "runtime.model.read_models_consistent",
 				"runtime.model.receive_is_apply", "runtime.model.mcatch_up", "runtime.model.dispatch_all", "runtime.model.blind_delivery_counts_twice",
-				"runtime.model.creachable_safe", "runtime.model.corrupt_position_defeats_catch_up", "runtime.model.scrub_recovers"} {
+				"runtime.model.creachable_safe", "runtime.model.corrupt_position_defeats_catch_up", "runtime.model.scrub_recovers",
+				"runtime.model.rebuild_recovers", "runtime.model.rebuild_restores_inv", "runtime.model.rebuild_creachable",
+				"runtime.model.damaged_snapshot_survives_rebuild"} {
 				if proved[id] != (d.query != "") {
 					t.Errorf("%s %s: obligation %s recorded=%v, read models registered=%v", d.name, backend, id, proved[id], d.query != "")
 				}
@@ -539,6 +541,41 @@ func TestRuntimeConformance(t *testing.T) {
 		if d.models > 0 && (fx.Outcomes["dispatched"] == 0 || fx.Outcomes["idle"] == 0) {
 			t.Errorf("%s: the traces lack dispatcher rounds: %v", d.name, fx.Outcomes)
 		}
+		// ... and, with read models, damage to them and rebuilds (ADR-0058): in
+		// some trace catching up leaves the damage, and the rebuild removes it
+		if d.models > 0 {
+			if fx.Outcomes["damaged"] == 0 || fx.Outcomes["rebuilt"] == 0 {
+				t.Errorf("%s: the traces lack damage or rebuilds: %v", d.name, fx.Outcomes)
+			}
+			var steps struct {
+				Traces []struct {
+					Steps []struct {
+						Op     string
+						Expect struct {
+							ReadModels map[string]json.RawMessage `json:"readModels"`
+						}
+					}
+				}
+			}
+			json.Unmarshal(fb, &steps)
+			defeated := 0
+			for _, tr := range steps.Traces {
+				for k, st := range tr.Steps {
+					// the first rebuild of the tail: the step before it is the catch-up attempt
+					if st.Op == "rebuild" && k > 0 && tr.Steps[k-1].Op == "save" {
+						for name, after := range st.Expect.ReadModels {
+							if !bytes.Equal(tr.Steps[k-1].Expect.ReadModels[name], after) {
+								defeated++
+							}
+						}
+						break
+					}
+				}
+			}
+			if defeated == 0 {
+				t.Errorf("%s: in no trace does a rebuild change what catching up left", d.name)
+			}
+		}
 		if len(fx.ReadModels) != d.models || len(fx.Traces) == 0 {
 			t.Errorf("%s: %d read models, %d traces", d.name, len(fx.ReadModels), len(fx.Traces))
 		}
@@ -573,11 +610,13 @@ func TestRuntimeConformance(t *testing.T) {
 			"checkpointStore.roundTrip": "passed", "layers.commandIdNeedsSupport": "passed"}
 		if d.models > 0 {
 			wantChecks["layers.dispatcher"] = "passed"
+			wantChecks["layers.rebuild"] = "passed"
 			wantChecks["readModelStore.damageDetected"] = "skipped"
 			for _, name := range fx.ReadModels {
 				wantChecks["readModelStore."+name+".conditionalSave"] = "passed"
 				wantChecks["readModelStore."+name+".durable"] = "skipped"
 				wantChecks["readModelStore."+name+".clear"] = "passed"
+				wantChecks["readModelStore."+name+".discard"] = "passed"
 			}
 		} else {
 			wantChecks["checkpointStore.roundTrip"] = "skipped"
@@ -624,6 +663,9 @@ func TestRuntimeConformance(t *testing.T) {
 			// a lost read model must be rebuilt from the initial model, not from a remembered one
 			{"ts/dist/adapters/gateways/in_memory_read_model_store.js", "?.position ?? 0) !== expectedPosition", "?.position ?? 1) !== expectedPosition", "typescript"},
 			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "(0 if current is None else current.position)", "(1 if current is None else current.position)", "python"},
+			// ADR-0058: a rebuild that does not discard what is stored is a catch-up: the damage stays
+			{"ts/dist/application/read_models.js", "await store.discard?.(aggregateId);", ";", "typescript"},
+			{pkg + "/application/read_models.py", "                discard(aggregate_id)", "                pass", "python"},
 		}
 		for _, mu := range mutations {
 			p := filepath.Join(ws, filepath.FromSlash(mu.file))
@@ -680,6 +722,9 @@ func TestRuntimeConformance(t *testing.T) {
 				{"positionApart", "readModelStore.billing.conditionalSave"},
 				{"forgetsOnReopen", "readModelStore.billing.durable"},
 				{"clearKeepsSnapshots", "readModelStore.billing.clear"},
+				// read model store: discard (to rebuild a damaged read model, ADR-0058)
+				{"discardKeepsSnapshot", "readModelStore.billing.discard"},
+				{"withoutDiscard", "traces"},
 				{"oneCheckpointForAll", "checkpointStore.roundTrip"},
 				// a store without command ids cannot run the traces: said, not skipped
 				{"withoutCommandIds", "traces"},

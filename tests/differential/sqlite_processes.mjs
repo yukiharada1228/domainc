@@ -9,7 +9,11 @@
 //                             SQL statement, for every k; the database is
 //                             inspected, then a new process carries on
 //
-// Both print one JSON line: { ok, problems: [...], ... }.
+//   rebuild <dist> <fixtures> the rows of the read models are damaged with SQL
+//                             (a wrong position; data that cannot be read),
+//                             then rebuilt (ADR-0058)
+//
+// All print one JSON line: { ok, problems: [...], ... }.
 // (worker-race / worker-crash are the child processes.)
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -300,4 +304,53 @@ if (mode === "crash") {
   process.exit(0);
 }
 
-throw new Error("usage: sqlite_processes.mjs race|crash <dist> <fixtures>");
+// ---------------------------------------------------------------- rebuild
+if (mode === "rebuild") {
+  const problems = [];
+  const path = tmp();
+  const db = open(path);
+  const stores = main.sqliteStores(db);
+  if (names.length === 0) {
+    console.log(JSON.stringify({ ok: true, problems: [], aggregates: 0 }));
+    process.exit(0);
+  }
+  const { Projector } = await load("application", "read_models.js");
+  const controller = controllerOf(stores);
+  const projector = new Projector(stores.events, stores.readModels);
+  const script = scriptOf();
+  for (const a of ["x", "y"]) for (let i = 0; i < script.length; i++) await controller.dispatch(script[i].useCase, { ...script[i].request, [fx.idField]: a, [fx.commandIdField]: `c${i}` });
+  const sound = { x: await readModelsOf(stores, "x"), y: await readModelsOf(stores, "y") };
+  const version = (await stores.events.load("x")).version;
+  if (version === 0 || !same(sound.x, await projected(stores, "x"))) problems.push("before the damage the read models are not the projection of the stream");
+  // damage, behind the back of the gateways: x claims a position it never reached, y cannot be read at all
+  db.prepare("UPDATE domainc_read_models SET position = position + 5 WHERE aggregate_id = ?").run("x");
+  db.prepare("UPDATE domainc_read_models SET data = ? WHERE aggregate_id = ?").run("{ not json", "y");
+  if (same(await readModelsOf(stores, "x"), sound.x)) problems.push("the damage to x was not stored");
+  // catching up trusts the position: it reports x as current and leaves it damaged
+  if (!(await projector.catchUp("x")) || same(await readModelsOf(stores, "x"), sound.x)) problems.push("catching up repaired x (it is expected not to)");
+  let unreadable = false;
+  try {
+    await readModelsOf(stores, "y");
+  } catch {
+    unreadable = true;
+  }
+  if (!unreadable) problems.push("the damaged row of y could be read");
+  // rebuild x: the projection again; y is untouched
+  if (!(await projector.rebuild("x")) || !same(await readModelsOf(stores, "x"), sound.x)) problems.push("after rebuilding x its read models are not the projection of its stream");
+  // rebuild everything: also the row that cannot be read (it is deleted without being read)
+  const all = await projector.rebuildAll();
+  if (all.aggregates !== 2 || !all.current) problems.push(`rebuildAll returned ${JSON.stringify(all)}`);
+  for (const a of ["x", "y"]) {
+    const got = await readModelsOf(stores, a);
+    if (!same(got, sound[a]) || !same(got, await projected(stores, a))) problems.push(`after rebuildAll the read models of ${a} are not the projection of its stream`);
+  }
+  // the stream was never touched, and another connection sees the rebuilt read models
+  if ((await stores.events.load("x")).version !== version) problems.push("the stream changed");
+  db.close();
+  const again = main.sqliteStores(open(path));
+  for (const a of ["x", "y"]) if (!same(await readModelsOf(again, a), sound[a])) problems.push(`another connection does not see the rebuilt read models of ${a}`);
+  console.log(JSON.stringify({ ok: problems.length === 0, problems: problems.slice(0, 10), aggregates: all.aggregates, version }));
+  process.exit(0);
+}
+
+throw new Error("usage: sqlite_processes.mjs race|crash|rebuild <dist> <fixtures>");

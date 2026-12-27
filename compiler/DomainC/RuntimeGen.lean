@@ -41,6 +41,41 @@ structure Step where
   commandId : Option String := none
   /-- For a delivery: which recorded append's notification arrives (ADR-0053). -/
   message : Option Nat := none
+  /-- For damage to the stored read model: which kind (ADR-0058). -/
+  damage : Nat := 0
+
+/-- What the generated Projector does when it is asked to bring a read model
+up to date from what the process holds: the model's `save`, unless nothing is
+pending (the process's copy of the stream is no longer than its snapshot's
+position), in which case it saves nothing. In the states the model reaches
+without damage the two are the same: such a save writes back the snapshot the
+store already holds. They differ only when the process holds a snapshot of a
+damaged read model (ADR-0058); the generated code then leaves the store alone,
+which is a step fewer of the model. The outcome is the model's either way. -/
+def save (D : DataDecider Json Json Json Json) (P : DataDecider.Projection Json Json) (s : Runtime.ISys String Nat Json Json)
+    (i : Nat) : Runtime.ISys String Nat Json Json × Runtime.Outcome :=
+  let r := Runtime.iexec D P s (.other (.save i))
+  if (s.sys.procs i).known.length > (s.sys.procs i).snap.2 then r else (s, r.2)
+
+/-- ADR-0058: a damaged read model, in four ways. The position claims the end
+of the stream (catching up finds nothing to do); the model is wrong at the
+stored position; the position is back at 0 with the model kept (catching up
+would apply every event again); the position is beyond the stream. -/
+def damaged (P : DataDecider.Projection Json Json) (s : Runtime.Sys Nat Json Json) (kind : Nat) : Json × Nat :=
+  match kind % 4 with
+  | 0 => (P.initial, s.stream.length)
+  | 1 => (P.initial, s.rm.2)
+  | 2 => (s.rm.1, 0)
+  | _ => (s.rm.1, s.stream.length + 3)
+
+/-- ADR-0058: what every trace ends with when there are read models. The
+stored read models are damaged; process 1 reads them and tries to catch up
+(which does not repair them); process 0 rebuilds; process 1, still holding
+what it read, saves again (nothing is pending for it: nothing happens);
+process 1 rebuilds. -/
+def rebuildTail (seed : Nat) : List Step :=
+  [{ op := "damageReadModel", proc := 0, damage := seed }, { op := "readSnap", proc := 1 }, { op := "readStream", proc := 1 },
+   { op := "save", proc := 1 }, { op := "rebuild", proc := 0 }, { op := "save", proc := 1 }, { op := "rebuild", proc := 1 }]
 
 /-- Pseudo-random actions of `nProc` processes; commands are drawn from
 `pool`, preferring one the process's copy of the stream accepts. -/
@@ -96,7 +131,7 @@ def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed 
       let (s', o) := Runtime.iexec D P s (.command i k c)
       -- the generated use case updates the read models right after an accepted
       -- append, and catches them up when it answers a duplicate
-      s := if o == .accepted || o == .duplicate then (Runtime.iexec D P s' (.other (.save i))).1 else s'
+      s := if o == .accepted || o == .duplicate then (save D P s' i).1 else s'
     else if pick < 82 then
       out := out ++ [{ op := "readSnap", proc := i }]
       s := (Runtime.iexec D P s (.other (.readSnap i))).1
@@ -107,7 +142,7 @@ def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed 
       if s.log.length > cp then
         s := (Runtime.iexec D P s (.other (.readSnap nProc))).1
         s := (Runtime.iexec D P s (.other (.readStream nProc))).1
-        s := (Runtime.iexec D P s (.other (.save nProc))).1
+        s := (save D P s nProc).1
         cp := s.log.length
     else if pick ≥ 86 && deliveries && s.log.length > 0 then
       -- ADR-0053: the notification of some earlier append arrives (again, late,
@@ -116,10 +151,10 @@ def chooseSteps (D : DataDecider Json Json Json Json) (pool : Array Json) (seed 
       let j := (r / 10000) % s.log.length
       out := out ++ [{ op := "deliver", proc := i, message := some j }]
       s := (Runtime.iexec D P s (.deliver i j)).1
-      s := (Runtime.iexec D P s (.other (.save i))).1
+      s := (save D P s i).1
     else
       out := out ++ [{ op := "save", proc := i }]
-      s := (Runtime.iexec D P s (.other (.save i))).1
+      s := (save D P s i).1
   return out
 
 /-- The runtime fixtures of an entry: traces with the expected contents of
@@ -151,7 +186,7 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
   let bump (cs : List (String × Nat)) (k : String) : List (String × Nat) :=
     if cs.any (·.1 == k) then cs.map fun (a, n) => if a == k then (a, n + 1) else (a, n) else cs ++ [(k, 1)]
   for t in [0:nTraces] do
-    let steps := chooseSteps D pool t nProc len (!models.isEmpty)
+    let steps := chooseSteps D pool t nProc len (!models.isEmpty) ++ (if models.isEmpty then [] else rebuildTail t)
     -- one run of the model per read model (the stream part is the same in each)
     let mut sys : List (Runtime.ISys String Nat Json Json) :=
       (if models.isEmpty then [trivial] else models.map (·.2)).map fun P => ⟨Runtime.init P, []⟩
@@ -169,21 +204,27 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
             if pending then
               let s₁ := (Runtime.iexec D P s (.other (.readSnap st.proc))).1
               let s₂ := (Runtime.iexec D P s₁ (.other (.readStream st.proc))).1
-              ((Runtime.iexec D P s₂ (.other (.save st.proc))).1, .dispatched)
+              ((save D P s₂ st.proc).1, .dispatched)
             else (s, .idle)
           | "deliver", _ =>
             let (s₁, o₁) := Runtime.iexec D P s (.deliver st.proc (st.message.getD 0))
-            ((Runtime.iexec D P s₁ (.other (.save st.proc))).1, o₁)
+            ((save D P s₁ st.proc).1, o₁)
           | "readStream", _ => Runtime.iexec D P s (.other (.readStream st.proc))
           | "readSnap", _ => Runtime.iexec D P s (.other (.readSnap st.proc))
-          | "save", _ => Runtime.iexec D P s (.other (.save st.proc))
+          | "save", _ => save D P s st.proc
           | "crash", _ => Runtime.iexec D P s (.other (.crash st.proc))
           | "loseReadModel", _ => Runtime.iexec D P s (.other .loseReadModel)
+          -- ADR-0058: damage is not an action of the procedure; a rebuild is `Runtime.rebuild`
+          | "damageReadModel", _ => (⟨{ s.sys with rm := damaged P s.sys st.damage }, s.log⟩, .damaged)
+          | "rebuild", _ => (⟨Runtime.rebuild D P s.sys st.proc, s.log⟩, .rebuilt)
           | _, some c =>
             let (s₁, o₁) := Runtime.iexec D P s (.command st.proc st.commandId c)
-            if o₁ == .accepted || o₁ == .duplicate then ((Runtime.iexec D P s₁ (.other (.save st.proc))).1, o₁) else (s₁, o₁)
+            if o₁ == .accepted || o₁ == .duplicate then ((save D P s₁ st.proc).1, o₁) else (s₁, o₁)
           | _, none => (s, .read)
         outcome := o.name
+        -- `Runtime.rebuild_recovers`, seen on the values
+        if st.op == "rebuild" && s'.sys.rm != (P.run s'.sys.stream, s'.sys.stream.length) then
+          throw "runtime fixtures: after a rebuild the read model is not the projection of the stream"
         next := next ++ [s']
       sys := next
       if st.op == "dispatch" && pending then cp := (sys.head?.map (·.log.length)).getD cp
@@ -201,10 +242,11 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
           pure ([("useCase", Json.str uc), ("request", req), ("outcome", Json.str outcome)] ++
             (st.commandId.map fun k => ("commandId", Json.str k)).toList)
         | none => do
-          if st.op == "save" || st.op == "crash" || st.op == "loseReadModel" || st.op == "deliver" || st.op == "dispatch" then
+          if st.op == "save" || st.op == "crash" || st.op == "loseReadModel" || st.op == "deliver" || st.op == "dispatch" ||
+              st.op == "damageReadModel" || st.op == "rebuild" then
             counts := bump counts outcome
           pure (((st.message.map fun j => [("message", ((j : Nat) : Json)), ("outcome", Json.str outcome)]).getD []) ++
-            (if st.op == "dispatch" then [("outcome", Json.str outcome)] else []))
+            (if st.op == "dispatch" || st.op == "damageReadModel" || st.op == "rebuild" then [("outcome", Json.str outcome)] else []))
       out := out.push (Json.mkObj (base ++ extra))
     -- the stored stream replays to the same state through `replay` as through the fold
     let some sEnd := sys.head? | throw "runtime fixtures: no system"

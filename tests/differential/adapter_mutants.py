@@ -174,6 +174,11 @@ def subjects(kit, mod):
                 self.snapshots[a] = snapshot
                 return True
 
+        def discard(self, a):
+            # a discard that leaves the snapshot: a rebuild then starts from the damage
+            if self.kind != "discardKeepsSnapshot":
+                self.snapshots.pop(a, None)
+
     class Now:
         def __init__(self, holder, attribute):
             self.holder, self.attribute = holder, attribute
@@ -184,6 +189,10 @@ def subjects(kit, mod):
         def save(self, a, expected, snapshot):
             return self.holder[0][self.attribute].save(a, expected, snapshot)
 
+    class NowDiscarding(Now):
+        def discard(self, a):
+            self.holder[0][self.attribute].discard(a)
+
     def with_events(make):
         def subject():
             s = kit.in_memory()
@@ -191,7 +200,7 @@ def subjects(kit, mod):
 
         return subject
 
-    def with_models(kind, clears=True):
+    def with_models(kind, clears=True, discards=True):
         def subject():
             s = kit.in_memory()
             if s.read_models is None:
@@ -203,7 +212,7 @@ def subjects(kit, mod):
                 if clears:
                     holder[0] = {a: MapStore(kind) for a in attributes}
 
-            return dataclasses.replace(s, read_models=type(s.read_models)(**{a: Now(holder, a) for a in attributes}), clear_read_models=clear)
+            return dataclasses.replace(s, read_models=type(s.read_models)(**{a: (NowDiscarding if discards else Now)(holder, a) for a in attributes}), clear_read_models=clear)
 
         return subject
 
@@ -246,6 +255,8 @@ def subjects(kit, mod):
         "unconditionalSave": with_models("unconditionalSave"),
         "racySave": with_models("racySave"),
         "positionApart": with_models("positionApart"),
+        "discardKeepsSnapshot": with_models("discardKeepsSnapshot"),
+        "withoutDiscard": with_models("sound", discards=False),
         "clearKeepsSnapshots": with_models("sound", clears=False),
         "oneCheckpointForAll": one_checkpoint_for_all,
         "withoutCommandIds": with_events(WithoutCommandIds),

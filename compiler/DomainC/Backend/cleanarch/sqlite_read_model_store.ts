@@ -34,4 +34,9 @@ export class SqliteReadModelStore<M> implements ReadModelStore<M> {
       return true;
     });
   }
+
+  /** Deletes the row without reading it (it may not be readable). */
+  async discard(aggregateId: string): Promise<void> {
+    this.db.prepare("DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?").run(this.name, aggregateId);
+  }
 }

@@ -90,6 +90,9 @@ class _Current:
     def save(self, aggregate_id: str, expected_position: int, snapshot: Any) -> bool:
         return bool(_store_of(self._holder[0], self._name).save(aggregate_id, expected_position, snapshot))
 
+    def discard(self, aggregate_id: str) -> None:
+        _store_of(self._holder[0], self._name).discard(aggregate_id)
+
 
 def in_memory() -> StoreSet:
     """The in-memory stores of the layout, as a subject."""
@@ -156,6 +159,13 @@ class _EventProxy:
 class _ModelProxy:
     def __init__(self, proc: _Proc, name: str, store: Any) -> None:
         self._proc, self._name, self._store = proc, name, store
+        if getattr(store, "discard", None) is not None:
+            self.discard = self._discard
+
+    def _discard(self, aggregate_id: str) -> None:
+        # a process that discards the read model knows it holds none
+        self._proc.snaps.pop(self._name, None)
+        self._store.discard(aggregate_id)
 
     def load(self, aggregate_id: str) -> Any:
         return self._proc.snaps.get(self._name)
@@ -227,6 +237,21 @@ def _replay(fx: Any, subject: Subject, tally: _Tally) -> None:
                     # the process restarts with nothing in hand; what it wrote stays stored
                     q.known = ()
                     q.snaps = {}
+                elif op == "damageReadModel" and models is not None:
+                    # ADR-0058: the stored read models are replaced by what the model says they now are (damage of some kind)
+                    for name in names:
+                        w = want["readModels"][name]
+                        store = _store_of(models, name)
+                        store.discard(ident)
+                        damaged = read_model_ports.ReadModelSnapshot(from_plain(MODEL_DESCS[name], w["model"]), w["position"])
+                        if not store.save(ident, 0, damaged):
+                            raise RuntimeError("after discard, a save at position 0 was refused")
+                    tally.saw(outcome)
+                elif op == "rebuild" and q is not None and q.projector is not None:
+                    # ADR-0058: the process discards the read models and catches up from nothing, reading the stream now
+                    q.known = tuple(events.load(ident).events)
+                    q.projector.rebuild(ident)
+                    tally.saw(outcome)
                 elif op == "loseReadModel":
                     # the stored read models are gone; the events are not
                     if s.clear_read_models is not None:
@@ -244,7 +269,7 @@ def _replay(fx: Any, subject: Subject, tally: _Tally) -> None:
                         after = tuple(events.load(ident).events)
                         notifications.append((version, after[version:]))
                 else:
-                    tally.fail(t, k, "a step this version does not know", op, "readStream | readSnap | save | command | deliver | dispatch | crash | loseReadModel")
+                    tally.fail(t, k, "a step this version does not know", op, "readStream | readSnap | save | command | deliver | dispatch | crash | loseReadModel | damageReadModel | rebuild")
                 # what the stores contain now
                 stream = events.load(ident)
                 if stream.version != want["version"]:
@@ -524,6 +549,21 @@ def _direct_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
             _expect(plain(again.load("a")) == plain(snap(0, 4)), "after reopening, the snapshot is not the one saved")
             _expect(bool(again.save("a", 4, snap(1, 5))), "after reopening, a save at the stored position was refused")
 
+        def rm_discard(s: StoreSet, ms: List[Any] = ms, plain: Any = plain, snap: Any = snap, store: Any = store) -> None:
+            st = store(s)
+            if getattr(st, "discard", None) is None:
+                raise _Skip("the store has no `discard` (its read models cannot be rebuilt)")
+            _expect(len(ms) > 0, "the traces hold no read model to store")
+            st.discard("a")
+            _expect(st.load("a") is None, "discarding nothing stored something")
+            st.save("a", 0, snap(0, 7))
+            st.save("b", 0, snap(1, 2))
+            st.discard("a")
+            _expect(st.load("a") is None, "after discard a snapshot is still stored")
+            _expect(plain(st.load("b")) == plain(snap(1, 2)), "discarding one aggregate changed another")
+            _expect(not st.save("a", 7, snap(1, 8)), "after discard a save at the old position was accepted")
+            _expect(bool(st.save("a", 0, snap(1, 1))), "after discard a save at position 0 was refused")
+
         def rm_clear(s: StoreSet, ms: List[Any] = ms, snap: Any = snap, store: Any = store) -> None:
             _expect(len(ms) > 0, "the traces hold no read model to store")
             store(s).save("a", 0, snap(0, 2))
@@ -534,6 +574,7 @@ def _direct_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
 
         run("readModelStore.%s.conditionalSave" % name, "read model store: a save happens only at the expected position; the model and its position are stored together", conditional_save)
         run("readModelStore.%s.durable" % name, "read model store: a saved snapshot is found again", rm_durable)
+        run("readModelStore.%s.discard" % name, "read model store: discard removes the read model of one aggregate, whatever it is (to rebuild it)", rm_discard)
         run("readModelStore.%s.clear" % name, "read model store: clearing empties it (a damaged read model is rebuilt from an empty store)", rm_clear)
     if READ_MODELS:
         checks.append(
@@ -681,9 +722,68 @@ def _layer_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
             pass
         return problems
 
+    def rebuild(s: StoreSet) -> List[str]:
+        assert first is not None
+        real, stores = s.events, s.read_models
+        if getattr(real, "changes_since", None) is None:
+            raise _Skip("the store has no `changes_since`")
+        if any(getattr(_store_of(stores, name), "discard", None) is None for name, _ in READ_MODELS):
+            raise _Skip("a read model store has no `discard`")
+        controller = _controller(real, stores, "sync")
+        projector = _projector(real, stores)
+        problems = []
+
+        def plain_of(a: str) -> List[Any]:
+            out = []
+            for name, _ in READ_MODELS:
+                snapshot = _store_of(stores, name).load(a)
+                out.append(None if snapshot is None else {"position": snapshot.position, "model": to_plain(MODEL_DESCS[name], snapshot.model)})
+            return out
+
+        for a in ("a", "b"):
+            controller.dispatch(first["useCase"], request(a))
+        sound = {"a": plain_of("a"), "b": plain_of("b")}
+        # damage: another model, at the position of the end of the stream (catching up finds nothing to do)
+        others = _samples(fx)[1]
+        for a in ("a", "b"):
+            version = real.load(a).version
+            for name, _ in READ_MODELS:
+                store = _store_of(stores, name)
+                stored = store.load(a)
+                if stored is None:
+                    raise _Mismatch("no read model %s after a command" % name)
+                now = to_plain(MODEL_DESCS[name], stored.model)
+                wrong = next((m for m in others[name] if to_plain(MODEL_DESCS[name], m) != now), None)
+                store.discard(a)
+                if wrong is None:
+                    store.save(a, 0, read_model_ports.ReadModelSnapshot(stored.model, version + 2))
+                else:
+                    store.save(a, 0, read_model_ports.ReadModelSnapshot(wrong, version))
+        if not projector.project("a", -1, ()):
+            problems.append("catching up reported a damaged read model as not current")
+        if plain_of("a") == sound["a"]:
+            problems.append("the damage was not stored (nothing to rebuild)")
+        one = projector.rebuild("a")
+        if not one or plain_of("a") != sound["a"]:
+            problems.append("after rebuilding a: %s, the projection is %s" % (_show(plain_of("a")), _show(sound["a"])))
+        if plain_of("b") == sound["b"]:
+            problems.append("rebuilding a changed b")
+        everything = projector.rebuild_all()
+        if tuple(everything) != (2, True):
+            problems.append("rebuild_all returned %r" % (everything,))
+        if plain_of("a") != sound["a"] or plain_of("b") != sound["b"]:
+            problems.append("after rebuild_all the read models are not the projections")
+        try:
+            _projector(real, _stores({attribute: _Guarded(getattr(stores, attribute), [False]) for _, attribute in READ_MODELS})).rebuild("a")
+            problems.append("a read model store without discard was accepted")
+        except Exception:  # noqa: BLE001 - the refusal
+            pass
+        return problems
+
     attempt("layers.commandIdNeedsSupport", "a use case given a command id refuses a store that cannot record command ids", needs_support)
     if READ_MODELS:
         attempt("layers.dispatcher", "a dispatcher brings the read models up to date and does not move its checkpoint past an aggregate it could not catch up", dispatcher)
+        attempt("layers.rebuild", "rebuilding gives back the projection of the stream, whatever was stored", rebuild)
 
 
 def check_adapters(fixtures: Any, subject: Subject = in_memory) -> Report:
@@ -708,11 +808,13 @@ def check_adapters(fixtures: Any, subject: Subject = in_memory) -> Report:
         missing.append("find_command")
     if READ_MODELS and getattr(probe.events, "changes_since", None) is None:
         missing.append("changes_since")
+    no_discard = probe.read_models is not None and any(getattr(_store_of(probe.read_models, name), "discard", None) is None for name, _ in READ_MODELS)
     if probe.close is not None:
         probe.close()
     requirement = "the generated layers over these stores do what the runtime model does, step by step"
-    if missing:
-        checks.append(Check("traces", requirement, "failed", "not run: the traces need %s of the event store" % " and ".join(missing)))
+    if missing or no_discard:
+        what = (["%s of the event store" % " and ".join(missing)] if missing else []) + (["discard of the read model stores"] if no_discard else [])
+        checks.append(Check("traces", requirement, "failed", "not run: the traces need %s" % " and ".join(what)))
     else:
         _replay(fx, subject, tally)
         checks.append(Check("traces", requirement, "passed" if tally.failures == 0 else "failed", "" if tally.failures == 0 else "%d differences" % tally.failures))
