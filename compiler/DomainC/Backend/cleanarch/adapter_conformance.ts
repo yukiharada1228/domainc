@@ -3,8 +3,8 @@
 
 /** A read model store, whatever its model (what the checks need of it). */
 export interface AnyReadModelStore {
-  load(aggregateId: string): Promise<{ readonly model: unknown; readonly position: number } | undefined>;
-  save(aggregateId: string, expectedPosition: number, snapshot: { readonly model: unknown; readonly position: number }): Promise<boolean>;
+  load(aggregateId: string): Promise<{ readonly generation: number; readonly snapshot: { readonly model: unknown; readonly position: number } | undefined }>;
+  save(aggregateId: string, expectedGeneration: number, expectedPosition: number, snapshot: { readonly model: unknown; readonly position: number }): Promise<boolean>;
   discard?(aggregateId: string): Promise<void>;
 }
 
@@ -20,9 +20,6 @@ export interface StoreSet {
   readonly readModels?: Stores;
   /** Checked when given; the dispatcher of the traces uses it. */
   readonly checkpoints?: AnyCheckpointStore;
-  /** Empties every read model store, in place (the events stay). Required
-  when the domain has read models: the traces lose the read models. */
-  clearReadModels?(): Promise<void>;
   /** The same storage opened again, as a restarted process or a second
   connection would open it. Without it the durability checks are skipped,
   and the concurrent writers of the checks share one set of stores. */
@@ -78,6 +75,11 @@ interface Snapshot {
   readonly model: unknown;
   readonly position: number;
 }
+/** What a read model store answers: the generation, and the snapshot stored in it. */
+interface Stored {
+  readonly generation: number;
+  readonly snapshot: Snapshot | undefined;
+}
 interface Step {
   readonly op: string;
   readonly proc: number;
@@ -126,35 +128,19 @@ const eventsPlain = (es: ReadonlyArray<Event>): unknown => es.map(eventPlain);
 
 async function open(subject: Subject): Promise<StoreSet> {
   const set = await subject();
-  if (READ_MODELS.length > 0 && (set.readModels === undefined || set.clearReadModels === undefined)) {
-    throw new Error("the domain has read models: the stores under test need `readModels` and `clearReadModels`");
+  if (READ_MODELS.length > 0 && set.readModels === undefined) {
+    throw new Error("the domain has read models: the stores under test need `readModels`");
   }
   return set;
 }
 
 /** The in-memory stores of the layout, as a subject. */
 export const inMemory: Subject = () => {
-  let current = wiring.inMemoryModels();
+  const readModels = wiring.inMemoryModels();
   const events = new InMemoryEventStore<Event>();
   const checkpoints = wiring.inMemoryCheckpoints();
-  if (current === undefined) return { events };
-  const now = (name: string): AnyReadModelStore => storeOf(current as Stores, name);
-  const readModels = asStores(
-    Object.fromEntries(
-      READ_MODELS.map((name): [string, AnyReadModelStore] => [
-        name,
-        {
-          load: (a) => now(name).load(a),
-          save: (a, expected, snapshot) => now(name).save(a, expected, snapshot),
-          discard: async (a) => now(name).discard?.(a),
-        },
-      ]),
-    ),
-  );
-  const clearReadModels = async (): Promise<void> => {
-    current = wiring.inMemoryModels();
-  };
-  return checkpoints === undefined ? { events, readModels, clearReadModels } : { events, readModels, checkpoints, clearReadModels };
+  if (readModels === undefined) return { events };
+  return checkpoints === undefined ? { events, readModels } : { events, readModels, checkpoints };
 };
 
 class Tally {
@@ -177,7 +163,9 @@ class Tally {
 /** The traces of the runtime model on the generated layers over the stores
 under test. Every process sees the stores through proxies that answer reads
 from the process's own copy (so it can act on stale data, as in the model)
-and pass the conditional writes through to the stores. After every step the
+and pass the conditional writes through to the stores. A read model is lost
+by discarding it (the generation advances, as in the model); it is damaged
+by saving something else in its place (the generation stays). After every step the
 stores must contain what the model says. */
 async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<void> {
   const id = "aggregate-1";
@@ -185,7 +173,7 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
     const set = await open(subject);
     const events = set.events;
     const models = set.readModels;
-    type State = { known: ReadonlyArray<Event>; snaps: { [name: string]: Snapshot | undefined } };
+    type State = { known: ReadonlyArray<Event>; snaps: { [name: string]: Stored | undefined } };
     const procs: { readonly state: State; readonly controller: Controller; readonly projector: Updater | undefined }[] = [];
     for (let i = 0; i < fx.processes; i++) {
       const state: State = { known: [], snaps: {} };
@@ -208,12 +196,13 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
                 READ_MODELS.map((name): [string, AnyReadModelStore] => [
                   name,
                   {
-                    load: async () => state.snaps[name],
-                    save: (a, expected, snapshot) => storeOf(models, name).save(a, expected, snapshot),
-                    // a process that discards the read model knows it holds none
+                    // a process that has read nothing holds no snapshot, of generation 0
+                    load: async () => state.snaps[name] ?? { generation: 0, snapshot: undefined },
+                    save: (a, generation, expected, snapshot) => storeOf(models, name).save(a, generation, expected, snapshot),
+                    // a process that discards the read model then reads what is left: nothing, in the new generation
                     discard: async (a) => {
-                      state.snaps[name] = undefined;
                       await storeOf(models, name).discard?.(a);
+                      state.snaps[name] = await storeOf(models, name).load(a);
                     },
                   },
                 ]),
@@ -254,7 +243,7 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
           // catches up from what the process knows.
           const n = notifications[step.message ?? -1];
           if (n === undefined) throw new Error(`no notification ${step.message}`);
-          const fits = READ_MODELS.every((name) => (p.snaps[name]?.position ?? 0) === n.from);
+          const fits = READ_MODELS.every((name) => (p.snaps[name]?.snapshot?.position ?? 0) === n.from);
           if (fits) p.known = (await events.load(id)).events.slice(0, n.from + n.events.length);
           if ((step.outcome === "delivered") !== fits) tally.fail(t, k, "whether the notification fits", fits, step.outcome);
           tally.saw(step.outcome);
@@ -264,14 +253,15 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
           p.known = [];
           p.snaps = {};
         } else if (step.op === "damageReadModel" && models !== undefined) {
-          // ADR-0058: the stored read models are replaced by what the model says they now are (damage of some kind)
+          // ADR-0058: the stored read models are replaced by what the model says
+          // they now are (damage of some kind), in the generation they are in
           for (const name of READ_MODELS) {
             const want = step.expect.readModels[name];
             const desc = MODEL_DESCS[name];
             const parsed = want === undefined || desc === undefined ? undefined : fromPlain(desc, want.model);
             if (want === undefined || parsed === undefined || !parsed.ok) throw new Error(`no damaged read model "${name}" in the trace`);
-            await storeOf(models, name).discard?.(id);
-            if (!(await storeOf(models, name).save(id, 0, { model: parsed.value, position: want.position }))) throw new Error("after discard, a save at position 0 was refused");
+            const now = await storeOf(models, name).load(id);
+            if (!(await storeOf(models, name).save(id, now.generation, now.snapshot?.position ?? 0, { model: parsed.value, position: want.position }))) throw new Error("a save at the generation and position just read was refused");
           }
           tally.saw(step.outcome);
         } else if (step.op === "rebuild" && p !== undefined && proc?.projector !== undefined) {
@@ -280,8 +270,8 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
           await proc.projector.rebuild(id);
           tally.saw(step.outcome);
         } else if (step.op === "loseReadModel") {
-          // the stored read models are gone; the events are not
-          if (set.clearReadModels !== undefined) await set.clearReadModels();
+          // the stored read models are gone (discarded); the events are not
+          if (models !== undefined) for (const name of READ_MODELS) await storeOf(models, name).discard?.(id);
         } else if (step.op === "command" && proc !== undefined && step.useCase !== undefined) {
           const request: { [field: string]: unknown } = { ...step.request, [fx.idField]: id };
           if (step.commandId !== undefined) request[fx.commandIdField] = step.commandId;
@@ -304,7 +294,7 @@ async function replay(fx: Fixtures, subject: Subject, tally: Tally): Promise<voi
         if (models !== undefined) {
           for (const name of READ_MODELS) {
             const want = step.expect.readModels[name];
-            const snapshot = await storeOf(models, name).load(id);
+            const snapshot = (await storeOf(models, name).load(id)).snapshot;
             const desc = MODEL_DESCS[name];
             if (want === undefined || desc === undefined) throw new Error(`the traces do not know the read model "${name}"`);
             const got = snapshot === undefined ? { position: 0 } : { position: snapshot.position, model: toPlain(desc, snapshot.model) };
@@ -500,36 +490,39 @@ async function directChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pr
     const plain = (s: Snapshot | undefined): unknown => (s === undefined || desc === undefined ? undefined : { position: s.position, model: toPlain(desc, s.model) });
     const store = (set: StoreSet): AnyReadModelStore => storeOf(set.readModels as Stores, name);
 
+    const none = (st: Stored, g: number): boolean => st.generation === g && st.snapshot === undefined;
+
     await run(`readModelStore.${name}.conditionalSave`, "read model store: a save happens only at the expected position; the model and its position are stored together", async (set) => {
       if (ms.length === 0) throw new Mismatch("the traces hold no read model to store");
       const s = store(set);
-      expect((await s.load("a")) === undefined, "an unknown aggregate loads as a snapshot");
-      expect(!(await s.save("a", 1, { model: model(0), position: 2 })), "a save expecting position 1 on an empty store was accepted");
-      expect((await s.load("a")) === undefined, "a refused save stored something");
-      expect(await s.save("a", 0, { model: model(0), position: 1 }), "a save expecting position 0 on an empty store was refused");
-      expect(same(plain(await s.load("a")), plain({ model: model(0), position: 1 })), "the stored snapshot is not the one saved");
+      expect(none(await s.load("a"), 0), `an unknown aggregate loads as ${show(await s.load("a"))} (generation 0 and no snapshot are expected)`);
+      expect(!(await s.save("a", 0, 1, { model: model(0), position: 2 })), "a save expecting position 1 on an empty store was accepted");
+      expect(none(await s.load("a"), 0), "a refused save stored something");
+      expect(await s.save("a", 0, 0, { model: model(0), position: 1 }), "a save expecting position 0 on an empty store was refused");
+      expect(same(plain((await s.load("a")).snapshot), plain({ model: model(0), position: 1 })), "the stored snapshot is not the one saved");
       for (const stale of [0, 2]) {
-        expect(!(await s.save("a", stale, { model: model(1), position: 5 })), `a save expecting position ${stale} on a read model at 1 was accepted`);
+        expect(!(await s.save("a", 0, stale, { model: model(1), position: 5 })), `a save expecting position ${stale} on a read model at 1 was accepted`);
       }
-      expect(same(plain(await s.load("a")), plain({ model: model(0), position: 1 })), "a refused save changed the stored snapshot");
-      expect(await s.save("a", 1, { model: model(1), position: 3 }), "a save at the stored position was refused");
-      expect(same(plain(await s.load("a")), plain({ model: model(1), position: 3 })), "the stored snapshot is not the one saved last");
-      expect((await s.load("b")) === undefined, "saving for one aggregate changed another");
+      expect(same(plain((await s.load("a")).snapshot), plain({ model: model(0), position: 1 })), "a refused save changed the stored snapshot");
+      expect(await s.save("a", 0, 1, { model: model(1), position: 3 }), "a save at the stored position was refused");
+      expect(same(plain((await s.load("a")).snapshot), plain({ model: model(1), position: 3 })), "the stored snapshot is not the one saved last");
+      expect((await s.load("a")).generation === 0, "saving changed the generation");
+      expect(none(await s.load("b"), 0), "saving for one aggregate changed another");
       const ws = await writers(set, N);
-      const results = await Promise.all(ws.map((w, i) => store(w).save("c", 0, { model: model(i), position: i + 1 })));
+      const results = await Promise.all(ws.map((w, i) => store(w).save("c", 0, 0, { model: model(i), position: i + 1 })));
       const winners = results.flatMap((ok, i) => (ok ? [i] : []));
       expect(winners.length === 1, `${N} writers saved at position 0 at the same time: ${winners.length} were accepted (exactly one must be)`);
       const w = winners[0] as number;
-      expect(same(plain(await s.load("c")), plain({ model: model(w), position: w + 1 })), "the stored snapshot is not the accepted writer's model with its position");
+      expect(same(plain((await s.load("c")).snapshot), plain({ model: model(w), position: w + 1 })), "the stored snapshot is not the accepted writer's model with its position");
     });
 
     await run(`readModelStore.${name}.durable`, "read model store: a saved snapshot is found again", async (set) => {
       if (set.reopen === undefined) return SKIP + "the subject has no `reopen` (nothing to restart)";
       if (ms.length === 0) throw new Mismatch("the traces hold no read model to store");
-      await store(set).save("a", 0, { model: model(0), position: 4 });
+      await store(set).save("a", 0, 0, { model: model(0), position: 4 });
       const again = store(await set.reopen());
-      expect(same(plain(await again.load("a")), plain({ model: model(0), position: 4 })), "after reopening, the snapshot is not the one saved");
-      expect(await again.save("a", 4, { model: model(1), position: 5 }), "after reopening, a save at the stored position was refused");
+      expect(same(plain((await again.load("a")).snapshot), plain({ model: model(0), position: 4 })), "after reopening, the snapshot is not the one saved");
+      expect(await again.save("a", 0, 4, { model: model(1), position: 5 }), "after reopening, a save at the stored position was refused");
       return undefined;
     });
 
@@ -538,23 +531,55 @@ async function directChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pr
       if (s.discard === undefined) return SKIP + "the store has no `discard` (its read models cannot be rebuilt)";
       if (ms.length === 0) throw new Mismatch("the traces hold no read model to store");
       await s.discard("a");
-      expect((await s.load("a")) === undefined, "discarding nothing stored something");
-      await s.save("a", 0, { model: model(0), position: 7 });
-      await s.save("b", 0, { model: model(1), position: 2 });
+      expect((await s.load("a")).snapshot === undefined, "discarding nothing stored something");
+      const g = (await s.load("a")).generation;
+      await s.save("a", g, 0, { model: model(0), position: 7 });
+      await s.save("b", 0, 0, { model: model(1), position: 2 });
       await s.discard("a");
-      expect((await s.load("a")) === undefined, "after discard a snapshot is still stored");
-      expect(same(plain(await s.load("b")), plain({ model: model(1), position: 2 })), "discarding one aggregate changed another");
-      expect(!(await s.save("a", 7, { model: model(1), position: 8 })), "after discard a save at the old position was accepted");
-      expect(await s.save("a", 0, { model: model(1), position: 1 }), "after discard a save at position 0 was refused");
+      const after = await s.load("a");
+      expect(after.snapshot === undefined, "after discard a snapshot is still stored");
+      expect(same(plain((await s.load("b")).snapshot), plain({ model: model(1), position: 2 })), "discarding one aggregate changed another");
+      expect(!(await s.save("a", after.generation, 7, { model: model(1), position: 8 })), "after discard a save at the old position was accepted");
+      expect(await s.save("a", after.generation, 0, { model: model(1), position: 1 }), "after discard a save at position 0 (in the generation read after it) was refused");
       return undefined;
     });
 
-    await run(`readModelStore.${name}.clear`, "read model store: clearing empties it (a damaged read model is rebuilt from an empty store)", async (set) => {
+    await run(`readModelStore.${name}.generation`, "read model store: a save is accepted only in the generation read; discard starts a new generation, and the generation never goes back", async (set) => {
       if (ms.length === 0) throw new Mismatch("the traces hold no read model to store");
-      await store(set).save("a", 0, { model: model(0), position: 2 });
-      if (set.clearReadModels !== undefined) await set.clearReadModels();
-      expect((await store(set).load("a")) === undefined, "after clearReadModels a snapshot is still stored");
-      expect(await store(set).save("a", 0, { model: model(1), position: 1 }), "after clearReadModels a save at position 0 was refused");
+      const s = store(set);
+      expect(none(await s.load("a"), 0), `an unknown aggregate loads as ${show(await s.load("a"))} (generation 0 and no snapshot are expected)`);
+      expect(!(await s.save("a", 1, 0, { model: model(0), position: 3 })), "a save expecting generation 1 on a read model in generation 0 was accepted");
+      expect(await s.save("a", 0, 0, { model: model(0), position: 3 }), "a save in generation 0 at position 0 on an empty store was refused");
+      if (s.discard === undefined) return SKIP + "the store has no `discard` (it is always in generation 0)";
+      // what a process read before a rebuild
+      const held = await s.load("a");
+      await s.discard("a");
+      expect(none(await s.load("a"), 1), `after one discard the store answers ${show(await s.load("a"))} (generation 1 and no snapshot are expected)`);
+      // the rebuild leaves the read model at the position it had
+      expect(await s.save("a", 1, 0, { model: model(1), position: 3 }), "a save in the generation read after the discard was refused");
+      expect(
+        !(await s.save("a", held.generation, held.snapshot?.position ?? 0, { model: model(0), position: 4 })),
+        "a save from a snapshot read before the discard was accepted (its position fits; the generation must be compared too)",
+      );
+      expect(same(plain((await s.load("a")).snapshot), plain({ model: model(1), position: 3 })), "a save refused for its generation changed the stored snapshot");
+      expect(await s.save("a", 1, 3, { model: model(0), position: 4 }), "a save at the stored generation and position was refused");
+      expect((await s.load("a")).generation === 1, "saving changed the generation");
+      await s.discard("a");
+      await s.discard("a");
+      expect(none(await s.load("a"), 3), `after three discards the store answers ${show(await s.load("a"))} (generation 3 and no snapshot are expected)`);
+      await s.discard("d");
+      expect(none(await s.load("d"), 1), "discarding an aggregate nothing was stored for did not start a generation");
+      expect((await s.load("b")).generation === 0, "discarding one aggregate changed the generation of another");
+      for (const old of [0, 1, 2]) {
+        expect(!(await s.save("a", old, 0, { model: model(0), position: 1 })), `in generation 3 a save expecting generation ${old} was accepted`);
+      }
+      if (set.reopen !== undefined) {
+        const again = store(await set.reopen());
+        expect(none(await again.load("a"), 3), "after reopening, the generation is not the one stored");
+        expect(!(await again.save("a", 2, 0, { model: model(0), position: 1 })), "after reopening, a save from an earlier generation was accepted");
+        expect(await again.save("a", 3, 0, { model: model(0), position: 1 }), "after reopening, a save in the stored generation was refused");
+      }
+      return undefined;
     });
   }
   if (READ_MODELS.length > 0) {
@@ -630,9 +655,9 @@ async function layerChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pro
           name,
           {
             load: (a) => storeOf(stores, name).load(a),
-            save: async (a, expected, snapshot) => {
+            save: async (a, generation, expected, snapshot) => {
               if (blocked && a === "b") throw new Error("read model store is down for b");
-              return storeOf(stores, name).save(a, expected, snapshot);
+              return storeOf(stores, name).save(a, generation, expected, snapshot);
             },
           },
         ]),
@@ -642,7 +667,7 @@ async function layerChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pro
     const controller = wiring.controller(real, stores, "deferred");
     const d = wiring.dispatcher(real, guarded, checkpoints);
     if (d === undefined || checkpoints === undefined) return "the layout has no dispatcher";
-    const position = async (a: string): Promise<number> => Math.min(...(await Promise.all(READ_MODELS.map(async (name) => (await storeOf(stores, name).load(a))?.position ?? 0))));
+    const position = async (a: string): Promise<number> => Math.min(...(await Promise.all(READ_MODELS.map(async (name) => (await storeOf(stores, name).load(a)).snapshot?.position ?? 0))));
     const problems: string[] = [];
     for (const a of ["a", "b"]) {
       const vm = await controller.dispatch(useCase, request(a));
@@ -675,7 +700,7 @@ async function layerChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pro
     return problems;
   });
 
-  await attempt("layers.rebuild", "rebuilding gives back the projection of the stream, whatever was stored", async (set) => {
+  await attempt("layers.rebuild", "rebuilding gives back the projection of the stream, whatever was stored, and what was read before it is not saved after it", async (set) => {
     const real = set.events;
     const stores = set.readModels as Stores;
     if (real.changesSince === undefined) return "the store has no `changesSince`";
@@ -685,36 +710,49 @@ async function layerChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pro
     if (projector === undefined) return "the layout has no projector";
     const problems: string[] = [];
     const plainOf = async (a: string): Promise<unknown> => Promise.all(READ_MODELS.map(async (name) => {
-      const snapshot = await storeOf(stores, name).load(a);
+      const snapshot = (await storeOf(stores, name).load(a)).snapshot;
       const desc = MODEL_DESCS[name];
       return snapshot === undefined || desc === undefined ? undefined : { position: snapshot.position, model: toPlain(desc, snapshot.model) };
     }));
     for (const a of ["a", "b"]) await controller.dispatch(useCase, request(a));
     const sound = { a: await plainOf("a"), b: await plainOf("b") };
-    // damage: another model, at the position of the end of the stream (catching up finds nothing to do)
+    // damage: another model, at the position of the end of the stream (catching
+    // up finds nothing to do), in the generation the read model is in
     const others = samples(fx).models;
     for (const a of ["a", "b"]) {
       const version = (await real.load(a)).version;
       for (const name of READ_MODELS) {
         const desc = MODEL_DESCS[name];
-        const stored = await storeOf(stores, name).load(a);
+        const now = await storeOf(stores, name).load(a);
+        const stored = now.snapshot;
         if (desc === undefined || stored === undefined) throw new Mismatch(`no read model ${name} after a command`);
         const wrong = (others[name] ?? []).find((m) => !same(toPlain(desc, m), toPlain(desc, stored.model)));
-        await storeOf(stores, name).discard?.(a);
-        await storeOf(stores, name).save(a, 0, { model: wrong ?? stored.model, position: wrong === undefined ? version + 2 : version });
+        await storeOf(stores, name).save(a, now.generation, stored.position, { model: wrong ?? stored.model, position: wrong === undefined ? version + 2 : version });
       }
     }
+    // what a process holds that read the damaged read models of a
+    const held = await Promise.all(READ_MODELS.map((name) => storeOf(stores, name).load("a")));
     if (!(await projector.project("a", -1, []))) problems.push("catching up reported a damaged read model as not current");
     if (same(await plainOf("a"), sound.a)) problems.push("the damage was not stored (nothing to rebuild)");
     const one = await projector.rebuild("a");
     if (!one || !same(await plainOf("a"), sound.a)) problems.push(`after rebuilding a: ${show(await plainOf("a"))}, the projection is ${show(sound.a)}`);
+    // ADR-0059: that process saves what it holds; nothing of it may be stored
+    for (let i = 0; i < READ_MODELS.length; i++) {
+      const h = held[i];
+      const name = READ_MODELS[i];
+      if (h === undefined || name === undefined || h.snapshot === undefined) continue;
+      if (await storeOf(stores, name).save("a", h.generation, h.snapshot.position, { model: h.snapshot.model, position: h.snapshot.position + 1 })) {
+        problems.push(`after rebuilding a, a save from a snapshot of ${name} read before the rebuild was accepted`);
+      }
+    }
+    if (!same(await plainOf("a"), sound.a)) problems.push("after rebuilding a, a save from before the rebuild changed the read models");
     if (same(await plainOf("b"), sound.b)) problems.push("rebuilding a changed b");
     const all = await projector.rebuildAll();
     if (all.aggregates !== 2 || !all.current) problems.push(`rebuildAll returned ${show(all)}`);
     if (!same(await plainOf("a"), sound.a) || !same(await plainOf("b"), sound.b)) problems.push("after rebuildAll the read models are not the projections");
     let refused = false;
     try {
-      const without = asStores(Object.fromEntries(READ_MODELS.map((name): [string, AnyReadModelStore] => [name, { load: (a) => storeOf(stores, name).load(a), save: (a, e, sn) => storeOf(stores, name).save(a, e, sn) }])));
+      const without = asStores(Object.fromEntries(READ_MODELS.map((name): [string, AnyReadModelStore] => [name, { load: (a) => storeOf(stores, name).load(a), save: (a, g, e, sn) => storeOf(stores, name).save(a, g, e, sn) }])));
       await wiring.projector(real, without)?.rebuild("a");
     } catch {
       refused = true;

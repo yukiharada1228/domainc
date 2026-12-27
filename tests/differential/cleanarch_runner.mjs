@@ -47,13 +47,13 @@ let contend = false;
 function faulty(inner) {
   return {
     load: (id) => inner.load(id),
-    save: async (id, expected, snapshot) => {
+    save: async (id, generation, expected, snapshot) => {
       if (failProjection) throw new Error("read model store is down");
       if (contend) {
         contend = false;
         return false;
       }
-      return inner.save(id, expected, snapshot);
+      return inner.save(id, generation, expected, snapshot);
     },
   };
 }
@@ -67,10 +67,11 @@ if (readModels) {
   // the in-memory read model store refuses a save from a stale position
   const { InMemoryReadModelStore } = await import(pathToFileURL(join(dir, "adapters", "gateways", "in_memory_read_model_store.js")).href);
   const rm = new InMemoryReadModelStore();
-  const first = await rm.save("a", 0, { model: "m1", position: 2 });
-  const stale = await rm.save("a", 0, { model: "old", position: 1 });
-  const next = await rm.save("a", 2, { model: "m2", position: 3 });
-  console.log(JSON.stringify({ check: "readModelStore", first, next, stale, stored: (await rm.load("a")).model }));
+  // (all in generation 0: nothing is discarded here; ADR-0059)
+  const first = await rm.save("a", 0, 0, { model: "m1", position: 2 });
+  const stale = await rm.save("a", 0, 0, { model: "old", position: 1 });
+  const next = await rm.save("a", 0, 2, { model: "m2", position: 3 });
+  console.log(JSON.stringify({ check: "readModelStore", first, next, stale, stored: (await rm.load("a")).snapshot.model }));
 }
 for (const step of JSON.parse(readFileSync(scenarioPath, "utf8"))) {
   store.stale = step.stale === true;

@@ -11,6 +11,9 @@ T = TypeVar("T")
 #   (`sequence`); which events it added, and its command id if it had one.
 # - domainc_read_models: one row per read model and aggregate; the model and
 #   its position together.
+# - domainc_read_model_generations: how many times the read model of an
+#   aggregate was discarded (no row: never). Kept when the read model's row is
+#   removed, so that the generation never goes back (ADR-0059).
 # - domainc_checkpoints: how far a dispatcher got.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS domainc_appends (
@@ -32,6 +35,12 @@ CREATE TABLE IF NOT EXISTS domainc_read_models (
   aggregate_id TEXT NOT NULL,
   position INTEGER NOT NULL,
   data TEXT NOT NULL,
+  PRIMARY KEY (name, aggregate_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS domainc_read_model_generations (
+  name TEXT NOT NULL,
+  aggregate_id TEXT NOT NULL,
+  generation INTEGER NOT NULL,
   PRIMARY KEY (name, aggregate_id)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS domainc_checkpoints (

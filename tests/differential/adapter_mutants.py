@@ -11,6 +11,10 @@ import time
 
 def subjects(kit, mod):
     ports = mod("application.ports.event_store")
+    try:
+        rm_ports = mod("application.ports.read_model_store")
+    except Exception:  # noqa: BLE001 - a layout without read models
+        rm_ports = None
 
     class Events:
         """Passes everything through; mutants override one method."""
@@ -147,19 +151,23 @@ def subjects(kit, mod):
         def __init__(self, kind):
             self.kind = kind
             self.snapshots = {}
+            self.generations = {}
             self.lock = threading.Lock()
 
         def load(self, a):
-            return self.snapshots.get(a)
+            return rm_ports.StoredReadModel(self.generations.get(a, 0), self.snapshots.get(a))
 
         def _position(self, a):
             s = self.snapshots.get(a)
             return 0 if s is None else s.position
 
-        def save(self, a, expected, snapshot):
+        def save(self, a, generation, expected, snapshot):
             if self.kind == "unconditionalSave":
                 self.snapshots[a] = snapshot
                 return True
+            # the generation read is not compared: what was read before a rebuild is saved after it
+            if self.kind != "ignoresGeneration" and self.generations.get(a, 0) != generation:
+                return False
             if self.kind == "racySave":
                 if self._position(a) != expected:
                     return False
@@ -176,22 +184,26 @@ def subjects(kit, mod):
 
         def discard(self, a):
             # a discard that leaves the snapshot: a rebuild then starts from the damage
+            had = self.snapshots.get(a) is not None
             if self.kind != "discardKeepsSnapshot":
                 self.snapshots.pop(a, None)
+            # a discard that starts no generation
+            if self.kind == "discardKeepsGeneration":
+                return
+            # the generation is kept with the snapshot: none without one
+            if self.kind == "noGenerationWithoutSnapshot" and not had:
+                return
+            self.generations[a] = self.generations.get(a, 0) + 1
 
-    class Now:
-        def __init__(self, holder, attribute):
-            self.holder, self.attribute = holder, attribute
+    class WithoutDiscard:
+        def __init__(self, inner):
+            self.inner = inner
 
         def load(self, a):
-            return self.holder[0][self.attribute].load(a)
+            return self.inner.load(a)
 
-        def save(self, a, expected, snapshot):
-            return self.holder[0][self.attribute].save(a, expected, snapshot)
-
-    class NowDiscarding(Now):
-        def discard(self, a):
-            self.holder[0][self.attribute].discard(a)
+        def save(self, a, generation, expected, snapshot):
+            return self.inner.save(a, generation, expected, snapshot)
 
     def with_events(make):
         def subject():
@@ -200,19 +212,14 @@ def subjects(kit, mod):
 
         return subject
 
-    def with_models(kind, clears=True, discards=True):
+    def with_models(kind, discards=True):
         def subject():
             s = kit.in_memory()
             if s.read_models is None:
                 return s
             attributes = [f.name for f in dataclasses.fields(s.read_models)]
-            holder = [{a: MapStore(kind) for a in attributes}]
-
-            def clear():
-                if clears:
-                    holder[0] = {a: MapStore(kind) for a in attributes}
-
-            return dataclasses.replace(s, read_models=type(s.read_models)(**{a: (NowDiscarding if discards else Now)(holder, a) for a in attributes}), clear_read_models=clear)
+            stores = {a: MapStore(kind) for a in attributes}
+            return dataclasses.replace(s, read_models=type(s.read_models)(**{a: (st if discards else WithoutDiscard(st)) for a, st in stores.items()}))
 
         return subject
 
@@ -257,7 +264,9 @@ def subjects(kit, mod):
         "positionApart": with_models("positionApart"),
         "discardKeepsSnapshot": with_models("discardKeepsSnapshot"),
         "withoutDiscard": with_models("sound", discards=False),
-        "clearKeepsSnapshots": with_models("sound", clears=False),
+        "ignoresGeneration": with_models("ignoresGeneration"),
+        "discardKeepsGeneration": with_models("discardKeepsGeneration"),
+        "noGenerationWithoutSnapshot": with_models("noGenerationWithoutSnapshot"),
         "oneCheckpointForAll": one_checkpoint_for_all,
         "withoutCommandIds": with_events(WithoutCommandIds),
     }

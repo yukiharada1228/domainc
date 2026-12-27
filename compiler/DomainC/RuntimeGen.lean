@@ -43,6 +43,9 @@ structure Step where
   message : Option Nat := none
   /-- For damage to the stored read model: which kind (ADR-0058). -/
   damage : Nat := 0
+  /-- For a command of the tail: its value is chosen when the step is reached
+  (one the process's copy of the stream accepts, if the pool has one). -/
+  pick : Bool := false
 
 /-- What the generated Projector does when it is asked to bring a read model
 up to date from what the process holds: the model's `save`, unless nothing is
@@ -76,6 +79,17 @@ process 1 rebuilds. -/
 def rebuildTail (seed : Nat) : List Step :=
   [{ op := "damageReadModel", proc := 0, damage := seed }, { op := "readSnap", proc := 1 }, { op := "readStream", proc := 1 },
    { op := "save", proc := 1 }, { op := "rebuild", proc := 0 }, { op := "save", proc := 1 }, { op := "rebuild", proc := 1 }]
+
+/-- ADR-0059: what follows `rebuildTail`. The stored read models are damaged
+so that their position is the end of the stream; process 1 reads them;
+process 0 rebuilds and then appends (a command its copy accepts); process 1
+reads the stream and saves. Its snapshot is at the stored position, but of
+the generation before the rebuild: the save is refused. Process 1 reads the
+read models again and saves: accepted. -/
+def staleTail : List Step :=
+  [{ op := "damageReadModel", proc := 0, damage := 0 }, { op := "readSnap", proc := 1 }, { op := "rebuild", proc := 0 },
+   { op := "command", proc := 0, pick := true }, { op := "readStream", proc := 1 }, { op := "save", proc := 1 },
+   { op := "readSnap", proc := 1 }, { op := "save", proc := 1 }]
 
 /-- Pseudo-random actions of `nProc` processes; commands are drawn from
 `pool`, preferring one the process's copy of the stream accepts. -/
@@ -183,17 +197,23 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
   let trivial : DataDecider.Projection Json Json := { initial := Json.null, apply := fun x _ => x }
   let mut traces : Array Json := #[]
   let mut counts : List (String × Nat) := []
+  let mut staleRefused : Nat := 0
   let bump (cs : List (String × Nat)) (k : String) : List (String × Nat) :=
     if cs.any (·.1 == k) then cs.map fun (a, n) => if a == k then (a, n + 1) else (a, n) else cs ++ [(k, 1)]
   for t in [0:nTraces] do
-    let steps := chooseSteps D pool t nProc len (!models.isEmpty) ++ (if models.isEmpty then [] else rebuildTail t)
+    let steps := chooseSteps D pool t nProc len (!models.isEmpty) ++ (if models.isEmpty then [] else rebuildTail t ++ staleTail)
     -- one run of the model per read model (the stream part is the same in each)
     let mut sys : List (Runtime.ISys String Nat Json Json) :=
       (if models.isEmpty then [trivial] else models.map (·.2)).map fun P => ⟨Runtime.init P, []⟩
     let projs := if models.isEmpty then [trivial] else models.map (·.2)
     let mut out : Array Json := #[]
     let mut cp : Nat := 0
-    for st in steps do
+    for st0 in steps do
+      -- a command of the tail: one the process's copy of the stream accepts, if any
+      let st : Step := if st0.pick then
+          let state := D.replay (((sys.head?.map (·.sys.procs st0.proc)).map (·.known)).getD [])
+          { st0 with command := some ((pool.find? fun c => (D.decide state c).toOption.isSome).getD pool[0]!) }
+        else st0
       let pending := ((sys.head?.map (·.log.length)).getD 0) > cp
       let before := (sys.head?.map (·.sys.stream.length)).getD 0
       let mut outcome := "read"
@@ -215,6 +235,7 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
           | "crash", _ => Runtime.iexec D P s (.other (.crash st.proc))
           | "loseReadModel", _ => Runtime.iexec D P s (.other .loseReadModel)
           -- ADR-0058: damage is not an action of the procedure; a rebuild is `Runtime.rebuild`
+          -- (the generation stays: damage is not a discard)
           | "damageReadModel", _ => (⟨{ s.sys with rm := damaged P s.sys st.damage }, s.log⟩, .damaged)
           | "rebuild", _ => (⟨Runtime.rebuild D P s.sys st.proc, s.log⟩, .rebuilt)
           | _, some c =>
@@ -222,6 +243,10 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
             if o₁ == .accepted || o₁ == .duplicate then ((save D P s₁ st.proc).1, o₁) else (s₁, o₁)
           | _, none => (s, .read)
         outcome := o.name
+        -- ADR-0059: a save that the position alone would have accepted, refused for its generation
+        let l := s.sys.procs st.proc
+        if !models.isEmpty && st.op == "save" && l.known.length > l.snap.2 && l.snap.2 == s.sys.rm.2 && l.seen != s.sys.gen then
+          staleRefused := staleRefused + 1
         -- `Runtime.rebuild_recovers`, seen on the values
         if st.op == "rebuild" && s'.sys.rm != (P.run s'.sys.stream, s'.sys.stream.length) then
           throw "runtime fixtures: after a rebuild the read model is not the projection of the stream"
@@ -256,6 +281,8 @@ def fixtures (m : CleanArch.Model) (defs : List Def) (nTraces : Nat := 24) (len 
     traces := traces.push (Json.mkObj [("steps", Json.arr out), ("state", ← CleanArch.plainOfWire m.state viaReplay)])
   return Json.mkObj [("kind", "runtime"), ("entry", m.entry), ("idField", m.idKey), ("commandIdField", m.cmdIdKey), ("processes", (nProc : Nat)),
     ("readModels", Json.arr (m.readModels.map fun r => Json.str r.name).toArray),
-    ("outcomes", Json.mkObj (counts.map fun (k, n) => (k, (n : Nat)))), ("traces", Json.arr traces)]
+    ("outcomes", Json.mkObj (counts.map fun (k, n) => (k, (n : Nat)))),
+    -- ADR-0059: saves of pending events at the stored position, refused for their generation (per read model)
+    ("staleSavesRefused", (staleRefused : Nat)), ("traces", Json.arr traces)]
 
 end DomainC.RuntimeGen

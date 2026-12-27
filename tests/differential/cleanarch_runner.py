@@ -50,13 +50,13 @@ def main() -> int:
         def load(self, aggregate_id):
             return self.inner.load(aggregate_id)
 
-        def save(self, aggregate_id, expected_position, snapshot):
+        def save(self, aggregate_id, expected_generation, expected_position, snapshot):
             if Faulty.fail:
                 raise RuntimeError("read model store is down")
             if Faulty.contend:
                 Faulty.contend = False
                 return False
-            return self.inner.save(aggregate_id, expected_position, snapshot)
+            return self.inner.save(aggregate_id, expected_generation, expected_position, snapshot)
 
     store = Store()
     if hasattr(app, "in_memory_read_models"):
@@ -70,10 +70,11 @@ def main() -> int:
         rms = importlib.import_module(package + ".adapters.gateways.in_memory_read_model_store")
         snap = importlib.import_module(package + ".application.ports.read_model_store").ReadModelSnapshot
         rm = rms.InMemoryReadModelStore()
-        first = rm.save("a", 0, snap("m1", 2))
-        stale = rm.save("a", 0, snap("old", 1))
-        nxt = rm.save("a", 2, snap("m2", 3))
-        check = {"check": "readModelStore", "first": first, "next": nxt, "stale": stale, "stored": rm.load("a").model}
+        # (all in generation 0: nothing is discarded here; ADR-0059)
+        first = rm.save("a", 0, 0, snap("m1", 2))
+        stale = rm.save("a", 0, 0, snap("old", 1))
+        nxt = rm.save("a", 0, 2, snap("m2", 3))
+        check = {"check": "readModelStore", "first": first, "next": nxt, "stale": stale, "stored": rm.load("a").snapshot.model}
         print(json.dumps(check, sort_keys=True, separators=(",", ":")))
     with open(scenario_path, encoding="utf-8") as f:
         steps = json.load(f)

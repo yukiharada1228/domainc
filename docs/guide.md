@@ -320,7 +320,7 @@ queries = ["billing", "S.billingNet", "billing", "S.billingCovers"]     # 2 つ�
 - **Read Model は集約ごと**です。複数の集約をまたぐ一覧や検索は対象外です。
 - **更新は同期**です。コマンドがイベントを追記すると、同じ流れで Read Model を更新します。クエリは Read Model のストアだけを読みます。
 - **更新に失敗したとき**: イベントの追記が成功していれば、コマンドの結果は `accepted` のままです。ViewModel の `readModelsCurrent` が `false` になります（イベントの追記と Read Model の更新は 1 つのトランザクションではありません）。
-- **並行した更新**: `ReadModelStore.save(aggregateId, expectedPosition, snapshot)` は、Read Model が `expectedPosition` のままのときだけ保存し、違えば `false` を返します。古い Projection が新しいものを上書きしません。自分でアダプタを書くときも、この条件つきの更新を実装してください（SQL なら `UPDATE … WHERE position = ?`）。
+- **並行した更新**: `ReadModelStore.save(aggregateId, expectedGeneration, expectedPosition, snapshot)` は、Read Model が読んだときの世代と position のままのときだけ保存し、違えば `false` を返します。古い Projection が新しいものを上書きしません。作り直しの前に読んだ値が、作り直しのあとに保存されることもありません（世代。ADR-0059）。自分でアダプタを書くときも、この条件つきの更新を実装してください（下の「自分の Read Model のストアを書き換える」）。
 - **追いつき**: Read Model の更新に失敗しても、次の更新のときにイベントストアから不足分を読んで追いつきます。`Projector` の `catchUp(aggregateId)` / `catch_up(aggregate_id)` で、明示的に追いつかせること（再構築）もできます。
 - **自分で書くもの**: データベースに置くなら、`ReadModelStore` のポートを実装して `createController(store, readModels)` / `create_controller(store, read_models)` に渡します。イベントを非同期に配信する場合は、配信の層から `Projector.project` を呼びます（配信そのものは生成しません）。
 - **証明できること**: Read Model と書き込みモデルの関係を定理として書き、`safety` に登録できます。Subscription では、「どの履歴でも、Read Model の課金・返金の合計は書き込みモデルと一致する」（`billing_matches_state`）を証明しています。これは同じ履歴を読んだときの一致で、Read Model の遅れ（どこまで追いついているか）は証明の対象外です。
@@ -361,6 +361,7 @@ theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid E
 | イベントストア | 版は、イベントの件数に等しい | Read Model の position と合わなくなる | `eventStore.versionCountsEvents` |
 | イベントストア | 保存したものは失われない | 復旧できない（真実の源） | `eventStore.durable`（`reopen` を渡したとき） |
 | Read Model のストア | 保存は、position が期待どおりのときだけ行う。モデルと position は一緒に保存する | 古い Projection が新しいものを上書きする | `readModelStore.<名前>.conditionalSave` |
+| Read Model のストア | 保存は、世代が読んだときのままのときだけ行う。`discard` は世代を 1 つ進める。世代は戻らない（取り除いても、保存先を開き直しても） | 作り直しの前に読んだ処理が、作り直しのあとに壊れた値を保存する | `readModelStore.<名前>.generation`（**`load` が世代とスナップショットを同じ時点で読むことは検査できない**） |
 | Read Model のストア | 壊れたら（保存が途中で止まった、など）、検出して作り直す | 追いつきでは直らない（position を信じるため）。**作り直せば直る**（下の「Read Model を作り直す」） | 検出は**検査できない**。作り直しに使う `discard` は `readModelStore.<名前>.discard` |
 
 Read Model のストアがどう壊れても、書き込み側（イベント列と、その不変条件）は影響を受けません。
@@ -412,11 +413,31 @@ projector.rebuild_all()                # (12, True)
 ```
 
 - 作り直したあとの Read Model は、イベント列全体の Projection です（モデルで証明しています。`Runtime.rebuild_recovers`。保存されていた値がどう壊れていても成り立ちます）。イベント列には触れません。
-- **壊れているあいだに Read Model を読んだ処理が、まだ動いていないことを確かめてください。** そういう処理は、作り直しのあとで、壊れた値の上に保存することがあります（`Runtime.damaged_snapshot_survives_rebuild`）。生成したコードは呼び出しをまたいで値を持たないので、実行中のコマンドや Dispatcher の巡回が終わるのを待てば足ります。
+- **壊れているあいだに Read Model を読んだ処理が残っていても、構いません。** 作り直しは Read Model の世代を進めます。作り直しの前に読んだ処理の保存は、position が合っていても拒否されます（`Runtime.stale_save_refused`）。その処理は読み直し、作り直したあとの値の上に保存します。作り直しの途中に、ほかの処理の読み書きがどう挟まっても、Read Model は「イベント列のある接頭辞の Projection」であり続けます（`Runtime.discard_then_any_steps`。ADR-0059）。
+- ただし、**Read Model の行を直接消す、保存先を空のものに取り替える、といった操作は世代を戻します。** そうするときは、Read Model を読み書きする処理を止めてから行ってください。`rebuild` を使う限り、世代は戻りません。
 - 作り直しのあいだ、クエリは「まだ何も適用されていない」状態か、途中の値を返すことがあります（結果の `position` で分かります）。
 - 壊れていることの検出は、生成しません。いつ作り直すかは、自分で決めます。
-- **自分で Read Model のストアのアダプタを書くとき**: `discard(aggregateId)` / `discard(aggregate_id)` を実装します。その集約の Read Model を、中身を読まずに取り除きます。`discard` のないストアでは、`rebuild` は例外を送出します（それ以外の動作は、これまでどおりです）。
+- **自分で Read Model のストアのアダプタを書くとき**: `discard(aggregateId)` / `discard(aggregate_id)` を実装します。その集約の Read Model を、中身を読まずに取り除き、世代を 1 つ進めます。`discard` のないストアでは、`rebuild` は例外を送出します（それ以外の動作は、これまでどおりです。世代はいつも 0 です）。
 - `rebuildAll` には、イベントストアの `changesSince` が要ります。
+
+#### 自分の Read Model のストアを書き換える（ADR-0059）
+`ReadModelStore` の `load` と `save` の形が変わりました。以前の版に合わせて書いたアダプタは、書き換えが必要です。
+
+| | 以前 | いま |
+|---|---|---|
+| `load(aggregateId)` | スナップショット、または「なし」 | `{ generation, snapshot }`。`snapshot` は、スナップショットまたは「なし」。「なし」のときも世代を返す |
+| `save` | `save(aggregateId, expectedPosition, snapshot)` | `save(aggregateId, expectedGeneration, expectedPosition, snapshot)` |
+| `discard(aggregateId)`（任意） | 取り除く | 取り除き、世代を 1 つ進める |
+
+Python では、`load` は `StoredReadModel(generation, snapshot)` を返し、`save` は `save(aggregate_id, expected_generation, expected_position, snapshot)` です。
+
+1. **世代を置く場所を作ります。** 集約ごと、Read Model ごとに整数を 1 つ持ちます。Read Model を取り除いても残る場所に置いてください（スナップショットの行と一緒に消えると、世代が 0 に戻ります）。生成する SQLite のストアは、別の表（`domainc_read_model_generations`）に置いています。記録がない集約の世代は 0 です。
+2. **`load` で、世代とスナップショットを同じ時点のものとして返します。** 1 つの文か、1 つのトランザクションで読みます。別々に読むなら、世代を先に読みます（スナップショットを先に読むと、そのあいだに作り直しが入ったとき、古いスナップショットに新しい世代が付きます）。
+3. **`save` で、世代と position の両方を比べます。** どちらかが違えば、何も書かずに `false` を返します。比較と書き込みは、これまでどおり不可分にします（SQL なら、1 つのトランザクションの中で読んで比べるか、`UPDATE … WHERE position = ? AND generation = ?`）。`save` は世代を変えません。
+4. **`discard` で、スナップショットを取り除き、世代を 1 つ進めます。** この 2 つは不可分にします（途中で止まって「取り除いたが世代はそのまま」になると、守りが効きません）。何も保存されていない集約でも、世代を進めます。
+5. **検査の道具を通します**（下の「自分のアダプタを検査する」）。`readModelStore.<名前>.generation` が、2〜4 を検査します。
+
+`load` を呼んでいる自分のコード（クエリを自分で書いた場合など）は、戻り値の `snapshot` を見るように直します。`Projector`・コントローラ・Dispatcher の呼び出し方は変わりません。
 
 ### SQLite に保存する（ADR-0057）
 `--arch clean` は、SQLite のストア（イベントストア、Read Model のストア、チェックポイントのストア）も生成します。依存は増えません（Python は標準ライブラリの `sqlite3`。TypeScript の生成物は SQLite のモジュールを import せず、接続を受け取ります）。
@@ -442,8 +463,9 @@ dispatcher = create_dispatcher(stores.events, stores.read_models, stores.checkpo
 
 - **上の表の要件の満たし方**: 追記と Read Model の保存は、それぞれ 1 つのトランザクション（`BEGIN IMMEDIATE`）です。版や position の確認と書き込みのあいだに、ほかの書き込みは入りません。イベント、追記の記録、コマンド ID は一緒に書かれ、途中で止まれば何も残りません。
 - **接続**: 複数のプロセスや接続から、同じファイルを使えます。Python では、スレッドごとに接続を 1 つ使ってください。busy timeout を設定しないと、ほかの接続が書き込み中のときに、待たずに例外になります。
-- **保存の形式**: イベントは、fixture と同じ値の形式（`encodeEvent` / `encode_event` の形式）で保存します。Read Model は、リクエストや ViewModel と同じプレーンな JSON で保存します（イベントから作り直せるので、消しても構いません）。表は、TypeScript と Python で同じ定義です（`domainc_events`、`domainc_appends`、`domainc_read_models`、`domainc_checkpoints`）。
-- **確かめてあること**（domainc の CI。検査で、証明ではありません）: 検査の道具のすべてのトレースと検査に合格すること。4 つのプロセスが同時に書いても、イベント列が受理されたコマンドの列にちょうど一致すること。プロセスを、すべての SQL 文の直前で強制終了しても、データベースがモデルの到達できる状態にあり、新しいプロセスが同じコマンド ID で送り直せば、止めなかった場合と同じ結果になること。
+- **保存の形式**: イベントは、fixture と同じ値の形式（`encodeEvent` / `encode_event` の形式）で保存します。Read Model は、リクエストや ViewModel と同じプレーンな JSON で保存します（イベントから作り直せるので、消しても構いません）。表は、TypeScript と Python で同じ定義です（`domainc_events`、`domainc_appends`、`domainc_read_models`、`domainc_read_model_generations`、`domainc_checkpoints`）。
+- **以前の版で作ったデータベースファイル**: そのまま使えます。開いたときに、世代の表（`domainc_read_model_generations`）が足されます（ADR-0059）。ほかの表と、保存済みのイベントや Read Model は変わりません。世代の記録がない集約は、世代 0 です。以前の版の層と、いまの版の層を、同じファイルに対して同時に動かさないでください（以前の版は世代を確かめずに保存します）。
+- **確かめてあること**（domainc の CI。検査で、証明ではありません）: 検査の道具のすべてのトレースと検査に合格すること。4 つのプロセスが同時に書いても、イベント列が受理されたコマンドの列にちょうど一致すること。プロセスを、すべての SQL 文の直前で強制終了しても、データベースがモデルの到達できる状態にあり、新しいプロセスが同じコマンド ID で送り直せば、止めなかった場合と同じ結果になること（作り直しの途中で止めた場合を含みます。Read Model が取り除かれていれば、世代は進んでいます）。別のプロセスが壊れた Read Model を読んだあとで作り直しても、そのプロセスの保存は拒否され、Read Model が正しいままであること。以前の版で作ったファイルを開いて、そのまま使えること。
 - **確かめていないこと**: 電源断や OS のクラッシュ。ネットワーク上のファイルシステム。仕様を変えたあとの、保存済みのイベントの読み方。
 
 ### コマンドの送り直し（コマンド ID。ADR-0052）
@@ -495,7 +517,6 @@ domainc testgen --entry Domain.Subscription --runtime          # fixtures/subscr
      return {
        events: new MyEventStore(db),
        readModels: { billing: new MyReadModelStore(db, "billing") },   // Read Model があるドメインでは必須
-       clearReadModels: () => db.deleteAllReadModels(),                 // 同上（トレースが Read Model を消す）
        checkpoints: new MyCheckpointStore(db),                          // 任意
        reopen: async () => open(await db.connectAgain()),               // 任意（同じ保存先を、別の接続で開く）
        close: () => db.close(),                                         // 任意
@@ -517,7 +538,6 @@ domainc testgen --entry Domain.Subscription --runtime          # fixtures/subscr
        return StoreSet(
            events=MyEventStore(db),
            read_models=ReadModelStores(billing=MyReadModelStore(db, "billing")),
-           clear_read_models=db.delete_all_read_models,
            checkpoints=MyCheckpointStore(db),
            reopen=lambda: open_stores(db.connect_again()),
            close=db.close,
@@ -531,8 +551,8 @@ domainc testgen --entry Domain.Subscription --runtime          # fixtures/subscr
 
 - **検査すること**: トレースの再生（`traces`。生成した層を自分のストアの上で動かし、各手のあとのストアの中身をモデルと照合する）と、上の表の要件ごとの検査（ストアを直接呼ぶ。同時の書き込みは、6 つの書き手で起こす）。コマンド ID（`eventStore.commandIds`）、追記の一覧（`eventStore.changes`）、チェックポイント（`checkpointStore.roundTrip`）も検査します。
 - **`reopen` を渡すと**: 耐久性の検査を行います。同時の書き込みの検査は、書き手ごとに開き直したストア（別の接続）で行います。データベースのアダプタでは、渡してください。渡さないと、1 つの接続の中の排他しか検査されません。
-- **トレースに必要なもの**: イベントストアの `findCommand`、Read Model があれば `changesSince` と、Read Model のストアの `discard`（トレースが Read Model を壊して作り直すため）。ないと、トレースは再生されず、`traces` が `failed` になります（要件ごとの検査は行います）。
-- **検査できないこと**: 書き込みの途中で処理が止まったときに何が残るか。壊れた Read Model を検出できるか。`changesSince` が、あとから小さい番号を見せないか（並行するトランザクションの確定の順）。電源断のあとに残るか。これらは、アダプタごとに確かめてください。
+- **トレースに必要なもの**: イベントストアの `findCommand`、Read Model があれば `changesSince` と、Read Model のストアの `discard`（トレースが Read Model を消し、壊して作り直すため）。以前の版で渡していた `clearReadModels` / `clear_read_models` は要らなくなりました（Read Model を消す手は、道具が `discard` を呼んで行います）。ないと、トレースは再生されず、`traces` が `failed` になります（要件ごとの検査は行います）。
+- **検査できないこと**: 書き込みの途中で処理が止まったときに何が残るか（`discard` が途中で止まった場合を含みます）。`load` が、世代とスナップショットを同じ時点で読んでいるか。壊れた Read Model を検出できるか。`changesSince` が、あとから小さい番号を見せないか（並行するトランザクションの確定の順）。電源断のあとに残るか。これらは、アダプタごとに確かめてください。
 - **これは検査で、証明ではありません。** 合格しても、要件を満たす保証にはなりません。Python の同時の書き込みの検査は、スレッドを使います。ストアは、複数のスレッドから呼べるか、`reopen` で別の接続を返せる必要があります。
 - 道具は実行時の依存を増やしません。本番のコードからは import しないでください（どの層も `conformance/` に依存しません）。
 

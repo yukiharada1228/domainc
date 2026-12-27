@@ -33,6 +33,7 @@ func TestSqliteAdapters(t *testing.T) {
 		AppliedButNotReplied, Commands int
 		OneId                          []string
 		Aggregates                     int
+		Damaged, Version               int
 	}
 	parse := func(out []byte) result {
 		var r result
@@ -136,7 +137,7 @@ func TestSqliteAdapters(t *testing.T) {
 				}
 			}
 			for _, m := range d.models {
-				for _, c := range []string{"conditionalSave", "durable", "clear", "discard"} {
+				for _, c := range []string{"conditionalSave", "durable", "discard", "generation"} {
 					if r.Checks["readModelStore."+m+"."+c] != "passed" {
 						t.Errorf("%s %s: check readModelStore.%s.%s did not run: %v", d.name, lang, m, c, r.Checks)
 					}
@@ -158,6 +159,16 @@ func TestSqliteAdapters(t *testing.T) {
 			if len(d.models) > 0 && r.Checks["layers.rebuild"] != "passed" {
 				t.Errorf("%s %s: check layers.rebuild did not run: %v", d.name, lang, r.Checks)
 			}
+			// ADR-0059: a process that read a damaged read model before a rebuild
+			// (another process) saves after it: refused, the read model stays the
+			// projection. What it held was at the stored position.
+			if stale := processes(lang, "stale"); !stale.Ok || (len(d.models) > 0 && stale.Damaged == 0) {
+				t.Errorf("%s %s: a save from before a rebuild: %+v", d.name, lang, stale)
+			}
+			// ADR-0059: a database file of before generations is opened and used as it is
+			if legacy := processes(lang, "legacy"); !legacy.Ok || legacy.Version == 0 {
+				t.Errorf("%s %s: a database file of before generations: %+v", d.name, lang, legacy)
+			}
 			// a process killed before each of its SQL statements
 			if d.crash {
 				crash := processes(lang, "crash")
@@ -174,7 +185,7 @@ func TestSqliteAdapters(t *testing.T) {
 		for _, mu := range []struct {
 			lang, file string
 			edits      [][2]string
-			by         string // "kit:<check>", "race" or "crash"
+			by         string // "kit:<check>", or a mode of sqlite_processes
 			on         bool   // whether it is tried on this domain
 		}{
 			// an append without the version check (the primary key then refuses the second writer: an error, not a conflict)
@@ -193,6 +204,20 @@ func TestSqliteAdapters(t *testing.T) {
 			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "kit:readModelStore.billing.discard", d.mutate},
 			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "rebuild", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "rebuild", d.mutate},
+			// ADR-0059: a save that does not compare the generation stores what was read before a rebuild
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{`!== expectedGeneration)`, `!== expectedGeneration && false)`}}, "kit:readModelStore.billing.generation", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{"!= expected_generation:", "!= expected_generation and False:"}}, "kit:readModelStore.billing.generation", d.mutate},
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{`!== expectedGeneration)`, `!== expectedGeneration && false)`}}, "stale", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{"!= expected_generation:", "!= expected_generation and False:"}}, "stale", d.mutate},
+			// ... and so does a discard that starts no generation
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{`DO UPDATE SET generation = generation + 1`, `DO UPDATE SET generation = generation`}, {`VALUES (?, ?, 1)`, `VALUES (?, ?, 0)`}}, "kit:readModelStore.billing.generation", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{`DO UPDATE SET generation = generation + 1`, `DO UPDATE SET generation = generation`}, {`VALUES (?, ?, 1)`, `VALUES (?, ?, 0)`}}, "kit:readModelStore.billing.generation", d.mutate},
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{`DO UPDATE SET generation = generation + 1`, `DO UPDATE SET generation = generation`}, {`VALUES (?, ?, 1)`, `VALUES (?, ?, 0)`}}, "stale", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{`DO UPDATE SET generation = generation + 1`, `DO UPDATE SET generation = generation`}, {`VALUES (?, ?, 1)`, `VALUES (?, ?, 0)`}}, "stale", d.mutate},
+			// ... and a discard whose two writes are not one transaction: a process that
+			// stops between them leaves the read model removed in its old generation
+			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{"\n        (0, sqlite_js_1.transaction)(this.db, () => {", "\n        ((_db, body) => body())(this.db, () => {"}}, "crash-rebuild", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{"\n        transaction(self._connection, body)", "\n        body()"}}, "crash-rebuild", d.mutate},
 			// writes that are not one transaction: a process that stops between them leaves a part
 			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{`db.exec("BEGIN IMMEDIATE")`, `db.exec("SELECT 1")`}, {`db.exec("COMMIT")`, `db.exec("SELECT 1")`}, {`db.exec("ROLLBACK")`, `db.exec("SELECT 1")`}}, "crash", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{`connection.execute("BEGIN IMMEDIATE")`, `connection.execute("SELECT 1")`}, {`connection.execute("COMMIT")`, `connection.execute("SELECT 1")`}, {`connection.execute("ROLLBACK")`, `connection.execute("SELECT 1")`}}, "crash", d.mutate},
