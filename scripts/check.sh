@@ -110,6 +110,36 @@ cp "$lc_tmp/sbom.orig.json" "$lc_inst/sbom.cdx.json"
 printf 'changed\n' >> "$lc_inst/LICENSE"
 if scripts/license-check.sh "$lc_inst" >/dev/null 2>&1; then echo "license-check accepted a package whose LICENSE differs"; exit 1; fi
 echo "license-check rejects a package whose LICENSE differs"
+cp "$root/LICENSE" "$lc_inst/LICENSE"
+# #293 (ADR-0061): each way a package can fail GMP's LGPL conditions is
+# refused, by the check meant for it (the message is matched, so a package
+# refused for another reason does not pass for this one)
+gmp_lib="$(if [ "$(uname -s)" = Darwin ]; then echo libgmp.10.dylib; else echo libgmp.so.10; fi)"
+gmp_sbom() { node -e 'const fs=require("fs"),f=process.argv[1],s=JSON.parse(fs.readFileSync(f));const c=s.components.find(c=>c.name.startsWith("GNU MP"));eval(process.argv[2]);fs.writeFileSync(f,JSON.stringify(s))' "$1/sbom.cdx.json" "$2"; }
+gmp_reject() { # <what> <expected message> <command run in a copy of the package, as $1>
+  local what="$1" msg="$2" n="$lc_tmp/neg"
+  rm -rf "$n"; cp -R "$lc_inst" "$n"
+  eval "$3"
+  if scripts/license-check.sh "$n" > "$lc_tmp/out" 2>&1; then echo "license-check accepted a package with $what"; exit 1; fi
+  grep -qF -- "$msg" "$lc_tmp/out" || { cat "$lc_tmp/out"; echo "license-check refused a package with $what, but not with: $msg"; exit 1; }
+  echo "license-check rejects a package with $what"
+}
+gmp_reject "GMP statically linked into the worker (audit-selftest links it so)" "the worker defines GMP's symbols" \
+  'cp compiler/.lake/build/bin/audit-selftest "$n/compiler/.lake/build/bin/domainc-worker"'
+gmp_reject "no bundled libgmp" "the bundled GMP library" 'rm "$n/compiler/.lake/gmp/lib/$gmp_lib"'
+gmp_reject "another libgmp loaded than the bundled one" "not the bundled" \
+  'mkdir "$n/other"; cp "$n/compiler/.lake/gmp/lib/$gmp_lib" "$n/other/"; export GMP_CHECK_LIBRARY_PATH="$n/other"'
+unset GMP_CHECK_LIBRARY_PATH
+gmp_reject "a changed libgmp (SBOM hash)" "SHA-256" 'printf x >> "$n/compiler/.lake/gmp/lib/$gmp_lib"'
+gmp_reject "no LGPL text" "COPYING.LESSERv3 is missing" 'rm "$n/third_party/gmp/COPYING.LESSERv3"'
+gmp_reject "another text in place of the LGPL" "is not the LGPL v3" 'cp "$n/third_party/gmp/COPYINGv2" "$n/third_party/gmp/COPYING.LESSERv3"'
+gmp_reject "no GMP notice" "NOTICE.md is missing" 'rm "$n/third_party/gmp/NOTICE.md"'
+gmp_reject "no source URL in BUILD-INFO" "no source URL" "sed -e '/^source-urls=/d' \"\$n/third_party/gmp/BUILD-INFO\" > \"\$lc_tmp/bi\"; mv \"\$lc_tmp/bi\" \"\$n/third_party/gmp/BUILD-INFO\""
+gmp_reject "another GMP version in BUILD-INFO" "BUILD-INFO says version" "sed -e 's/^version=.*/version=6.2.1/' \"\$n/third_party/gmp/BUILD-INFO\" > \"\$lc_tmp/bi\"; mv \"\$lc_tmp/bi\" \"\$n/third_party/gmp/BUILD-INFO\""
+gmp_reject "an SBOM saying GMP is linked statically" "linked dynamically" 'gmp_sbom "$n" "c.properties.find(p=>p.name===\"domainc:linking\").value=\"static\""'
+gmp_reject "an SBOM with another GMP license" "gives GMP the license" 'gmp_sbom "$n" "c.licenses=[{license:{id:\"MIT\"}}]"'
+gmp_reject "an SBOM with another GMP version" "gives GMP version" 'gmp_sbom "$n" "c.version=\"6.2.1\""'
+gmp_reject "an SBOM without the GMP source tarball" "source tarball" 'gmp_sbom "$n" "c.externalReferences=[]"'
 rm -rf "$lc_tmp"
 
 echo "== install smoke (relocated install, no repo paths; the package built first)"

@@ -21,6 +21,7 @@ domainc 自体のライセンスは Apache-2.0（2026-12-17 に所有者が承�
 - CycloneDX 1.5 であること
 - `metadata.component` が domainc で、版が CLI の版と一致すること
 - lean4 の版が `compiler/lean-toolchain` と、Go 標準ライブラリの版が `go env GOVERSION` と一致し、ライセンスがあること
-- worker に静的リンクされたライブラリ（GMP、libuv、mimalloc）が、ライセンス付きで載っていること
+- worker に静的リンクされたライブラリ（libuv、mimalloc。worker が定義する記号から検出する）と、動的リンクする GMP が、ライセンス付きで載っていること
+- GMP について（#293、`scripts/gmp-check.sh`）: worker が GMP の記号を定義しない（静的に入っていない）、libgmp を必要とし `../../gmp/lib` から探す、同梱した libgmp が実際に読み込まれる、libgmp がなければ worker が起動せず、別の内容のファイルに差し替えると差し替えたものが読み込まれる、`third_party/gmp/` のライセンス文 3 つ・`NOTICE.md`（`scripts/gmp/NOTICE.md` と同じ）・`BUILD-INFO`（`scripts/gmp-build.sh` の版と SHA-256 に一致、gmplib.org の URL、動的リンク、改変なし）がある、SBOM の GMP の項目が版・ライセンス・動的リンク・同梱したファイルの SHA-256・tarball の URL と SHA-256 で実物と一致する
 
 以前の照合は働いていなかった。`set -o pipefail` の下で `nm | grep -q` を条件にしていたので、grep が先に終わると nm が SIGPIPE で落ち、条件がいつも偽になっていた。照合先も package.sh の文面で、コメントにも一致した。check.sh は、GMP を消した SBOM を license-check が拒否することを確かめる。
