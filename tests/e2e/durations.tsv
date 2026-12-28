@@ -1,7 +1,9 @@
 # Durations of the e2e tests, in seconds: how scripts/e2e-shards.sh deals the
 # tests to processes (ADR-0060). This file is the only place they are kept.
 #
-# Measured: a local Mac (10 CPUs, macOS 26), E2E_SHARDS=3, 2026-12-28
+# Measured: GitHub Actions macos-latest, 3 processes (E2E_SHARDS unset), CI run
+# 52222803701 (PR #282), 2026-12-28. macOS is the environment with the
+# least room: ubuntu-latest runs 4 processes.
 # Taken from the "e2e <process>:" lines scripts/e2e-sharded.sh prints.
 #
 # default  the duration of a test not listed here
@@ -10,51 +12,51 @@
 # Every test listed here must exist. TestStaleBuildRefused runs alone and is
 # not dealt, so it is not listed.
 default	5
-heavy	60
-TestAbstractGraph	9.01
-TestAbstractGraphReachedStates	0.82
-TestAccountDifferential	7.62
-TestAmbiguousRulesRejected	0.28
-TestAuditRejectsWeakClaims	1.04
-TestBankEventSourcing	7.72
-TestBookingApp	14.43
-TestCleanArchitecture	57.01
-TestCleanArchitectureReadModelRefusals	12.74
-TestCleanArchitectureRefusals	2.02
-TestDecideOkDiagnostics	2.39
+heavy	150
+TestAbstractGraph	5.11
+TestAbstractGraphReachedStates	1.01
+TestAccountDifferential	9.94
+TestAmbiguousRulesRejected	0.80
+TestAuditRejectsWeakClaims	2.09
+TestBankEventSourcing	9.44
+TestBookingApp	28.34
+TestCleanArchitecture	107.00
+TestCleanArchitectureReadModelRefusals	23.48
+TestCleanArchitectureRefusals	2.45
+TestDecideOkDiagnostics	5.06
 TestDependencyRuleChecker	0.00
-TestExpenseRulesEndToEnd	3.34
-TestExplore	4.67
-TestExtractionFollowsKernelNotCompiledCode	0.54
-TestFacadeJSON	5.82
-TestGenerateTimings	4.42
-TestGoIRBackend	19.65
-TestIRBackendCoverage	0.58
-TestInventoryApp	26.09
-TestLedgerLists	3.26
-TestLoweringRejectsRecursionWithPosition	1.00
-TestNativeBackends	17.28
-TestNoMachineGuidance	1.72
-TestOrderDeciderEndToEnd	1.44
-TestOrderEndToEnd	1.36
-TestProductionWorkerHasNoTestFixtures	0.03
-TestProjectDomains	5.08
-TestProofFailureRefusesGenerationAndKeepsOutputs	2.51
-TestPythonIRBackend	19.32
-TestRuntimeConformance	79.36
-TestRustFacadeErgonomics	4.94
-TestRustIRBackend	17.64
+TestExpenseRulesEndToEnd	15.93
+TestExplore	13.80
+TestExtractionFollowsKernelNotCompiledCode	0.72
+TestFacadeJSON	16.46
+TestGenerateTimings	10.95
+TestGoIRBackend	14.86
+TestIRBackendCoverage	1.44
+TestInventoryApp	41.55
+TestLedgerLists	5.31
+TestLoweringRejectsRecursionWithPosition	2.04
+TestNativeBackends	32.98
+TestNoMachineGuidance	1.02
+TestOrderDeciderEndToEnd	3.53
+TestOrderEndToEnd	2.22
+TestProductionWorkerHasNoTestFixtures	0.09
+TestProjectDomains	10.24
+TestProofFailureRefusesGenerationAndKeepsOutputs	5.35
+TestPythonIRBackend	17.58
+TestRuntimeConformance	155.84
+TestRustFacadeErgonomics	6.41
+TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
-TestSarifDiagnostics	0.25
-TestSqliteAdapters	149.94
-TestSubscriptionApp	11.36
-TestTSFacadeJSON	9.53
-TestTVCache	43.83
-TestTestgenDeepCoverage	1.04
-TestTestgenFixtures	11.81
-TestTestgenMachineWithLogic	1.77
-TestTwoLanguagesOneSqliteFile	25.36
-TestUnknownEntryAndTarget	0.36
-TestVariants	3.97
-TestVerifiedBackendAccount	8.87
-TestVerifyReportsObligationAndGoal	1.81
+TestSarifDiagnostics	0.46
+TestSqliteAdapters	212.75
+TestSubscriptionApp	16.90
+TestTSFacadeJSON	34.63
+TestTVCache	64.54
+TestTestgenDeepCoverage	1.25
+TestTestgenFixtures	21.15
+TestTestgenMachineWithLogic	3.84
+TestTwoLanguagesOneSqliteFile	38.46
+TestUnknownEntryAndTarget	0.69
+TestVariants	9.46
+TestVerifiedBackendAccount	7.37
+TestVerifyReportsObligationAndGoal	3.02
