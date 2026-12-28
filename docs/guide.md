@@ -118,7 +118,7 @@ event_schemas = ["Booking.Event"]
   - `dataDecider := true`。
   - `abstraction`: 有限な抽象状態への写像（`graph --abstract` 用）。
   - `eventSchemas`: イベントスキーマの変更検出用。
-- `cd compiler && lake build` を実行します。
+- `cd compiler && lake build` を実行します（初めてのときは、先にリポジトリのルートで `scripts/gmp-build.sh` を実行します。ADR-0061）。
 
 ## 4. 検証と生成
 

@@ -25,6 +25,12 @@ globs = ["Tests.+"]
 name = "domainc-worker"
 root = "Main"
 supportInterpreter = true
+# ADR-0061: GMP (LGPL) is linked dynamically. scripts/gmp-build.sh builds
+# the shared library first; naming it (not -lgmp) keeps the toolchain's
+# static libgmp.a out. Searched at run time in ../../gmp/lib relative to the
+# worker, both here and in the package (the worker is the only executable
+# that is distributed).
+moreLinkArgs = [".lake/gmp/lib/libgmp-domainc-link", "-Wl,-rpath,@executable_path/../../gmp/lib", "-Wl,-rpath,$ORIGIN/../../gmp/lib"]
 
 [[lean_exe]]
 name = "audit-selftest"
