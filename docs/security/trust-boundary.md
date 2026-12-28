@@ -55,7 +55,7 @@ Lean のマクロ・エラボレータ・ビルド処理は任意のコードを
 ## 配布物
 - アーカイブの横に SHA-256 のチェックサム（`.tar.gz.sha256`）を置き、install smoke が展開する前に照合する（ADR-0007、#264）。チェックサムは途中の破損を見つけるもので、チェックサムも差し替えられる改ざんは防げない。
 - パッケージに CycloneDX 1.5 の SBOM を入れ、`scripts/license-check.sh` がパッケージの worker と版に照らして検査する（ADR-0007、#263）。
-- **署名はしていない**（所有者の判断待ち。ADR-0007）。
+- tag からのリリースでは、アーカイブを GitHub artifact attestation で署名する（長期の鍵なし。`gh attestation verify` で確かめる。ADR-0007、#279）。release workflow と、それが使う action（`actions/attest-build-provenance` など）と GitHub・Sigstore の基盤は信頼する。
 
 ## CI
 - `ci.yml`: `permissions: contents: read`、`persist-credentials: false`、secret を使わない。
@@ -63,4 +63,5 @@ Lean のマクロ・エラボレータ・ビルド処理は任意のコードを
   - `contents: read`、`checks: read`（ジョブの annotation を読む）
   - `statuses: write`（commit status `ci/runner` を付ける）
   - `actions: write`（runner が割り当てられなかったジョブだけを、試行 3 回目まで再実行する。テストの失敗は再実行しない）
+- `release.yml`（ADR-0007、#279）: secret は使わない。既定は `contents: read`。attest の job だけ `id-token: write`・`attestations: write`、draft の Release を作る job だけ `contents: write`。tag の push か手動の実行でだけ動き、PR では動かない。
 - `ci-runner.yml` は `workflow_run` で動くので、checkout するのは既定のブランチのコードで、PR のコードは実行しない。PR について読むのは、API が返すジョブの情報だけ。

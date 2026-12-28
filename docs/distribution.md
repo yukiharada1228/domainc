@@ -24,8 +24,26 @@ scripts/install-smoke.sh dist/domainc-*.tar.gz      # 別の場所に展開し�
 
 `scripts/check.sh` は、ほかの Lean のビルドより先にパッケージを作ります。clean な実行（CI、`compiler/.lake/build` を消した後）では、パッケージは package.sh が自分でビルドしたものだけでできています。後の install smoke と user smoke は、このパッケージを使います。
 
-## 未実施（所有者の判断待ち）
-選択肢と推奨は [docs/security/d15-inventory.md](security/d15-inventory.md) にあります。
-- 配布物の**署名**（鍵の管理と方式）
-- **配布チャネル**（GitHub Releases、GoReleaser、パッケージマネージャ）と、リリース用 workflow の追加
-- 公開のライセンス承認（ADR-0001）
+## リリース（#279、ADR-0007）
+配布チャネルは GitHub Releases です。`.github/workflows/release.yml` が、`v*` の tag で次を行います。
+1. ubuntu-latest と macos-latest で `scripts/package.sh` を実行し、`scripts/license-check.sh` と `scripts/install-smoke.sh` で確かめる。tag は CLI の版（`internal/cli/cli.go` の `Version`）と同じ `v<版>` でなければ失敗する
+2. アーカイブを GitHub artifact attestation（`actions/attest-build-provenance`）で attest する。長期の鍵は持たず、GitHub Actions の OIDC トークンで署名する
+3. **下書き（draft）**の Release を作り、各プラットフォームのアーカイブ、`.sha256`、SBOM（`<アーカイブ名>.sbom.cdx.json`）を添付する
+
+手動の実行（workflow_dispatch）は、1 のビルドと確認と、成果物のアップロード（workflow の artifact）だけを行います。attest も Release もしません。
+
+### 所有者がリリースする手順
+1. `internal/cli/cli.go` の `Version` を上げた PR をマージする
+2. develop（または main）のそのコミットに `v<版>` の tag を打って push する（`git tag v0.1.0 && git push origin v0.1.0`）
+3. release workflow が終わったら、Releases の下書きを開き、両プラットフォームのファイルがそろっていることと、attestation があること（`gh attestation verify` が通ること）を確かめてから公開する
+
+### 利用者が確かめる手順
+```sh
+shasum -a 256 -c domainc-<版>-<os>-<arch>.tar.gz.sha256
+gh attestation verify domainc-<版>-<os>-<arch>.tar.gz --repo yukiharada1228/domainc
+```
+`gh attestation verify` は、アーカイブがこのリポジトリの release workflow でビルドされたことを確かめます。チェックサムだけでは、チェックサムごと差し替えられた改ざんは防げません。
+
+## 未実施
+- GMP（LGPL）の静的リンクに伴う義務の扱い（所有者の判断待ち。[docs/security/d15-inventory.md](security/d15-inventory.md)）
+- パッケージマネージャ（Homebrew など）での配布

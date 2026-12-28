@@ -1,6 +1,6 @@
 # ADR-0007: 配布方式（暫定）
 
-- 状態: 一部 Accepted（ローカルのパッケージ化・チェックサム・SBOM）。署名と配布チャネルは Proposed（所有者の判断待ち）
+- 状態: Accepted（ローカルのパッケージ化・チェックサム・SBOM。署名と配布チャネルは 2026-12-28 所有者決定、#279）。GMP（LGPL）の扱いは未決
 - 日付: 2026-12-16
 
 ## 現状（P0/P1）
@@ -35,3 +35,14 @@ GoReleaser による CLI 配布、Lean worker のプラットフォーム別配�
 ## 追記: checksum の negative test（#264）
 - 問題: install-smoke は `.sha256` を照合していたが、変えたアーカイブを拒否することを確かめるテストがなかった。package.sh の冒頭コメントは、作っていない `SHA256SUMS` と書いていた
 - 決定: check.sh は、1 バイト足したアーカイブ（gzip としては読める）を install-smoke が checksum の不一致で拒否することを確かめる。コメントは実物（アーカイブの横の `.tar.gz.sha256`）に合わせる。checksum の形式は変えない
+
+## 追記: リリース用の workflow と署名（#279、2026-12-28 所有者決定）
+- 配布チャネルは GitHub Releases。GoReleaser は使わない（成果物に Lean の worker と `.olean` が入り、Go のバイナリだけの形に合わないため）。`scripts/package.sh` を GitHub Actions の matrix（ubuntu-latest、macos-latest）で動かす
+- 署名は GitHub artifact attestation（`actions/attest-build-provenance@v4`）。長期の鍵を持たず、OIDC トークンで Sigstore に署名する。利用者は `gh attestation verify` で確かめる
+- `.github/workflows/release.yml`:
+  - `v*` の tag: package（両 OS、license-check と install-smoke を含む）→ attest → **draft** の Release（gh CLI）。tag が CLI の版と違えば失敗する
+  - workflow_dispatch: package だけ（成果物は workflow の artifact）。attest も Release もしない
+  - 権限は job ごと。既定は `contents: read`、attest の job だけ `id-token: write` と `attestations: write`、release の job だけ `contents: write`。secret は使わない。`persist-credentials: false`
+  - 新しい action は `actions/attest-build-provenance@v4`、`actions/upload-artifact@v7`、`actions/download-artifact@v8`。既存の action と同じく、メジャーバージョンの tag で指定する（ADR-0041）
+- Release に添付するもの（利用者に公開する形式）: `domainc-<版>-<os>-<arch>.tar.gz`、その `.sha256`、`domainc-<版>-<os>-<arch>.sbom.cdx.json`（パッケージの中の `sbom.cdx.json` と同じ内容）
+- tag を打つことと、draft を公開することは所有者が行う
