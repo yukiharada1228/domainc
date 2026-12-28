@@ -110,7 +110,17 @@ if (!d || d.url !== "https://gmplib.org/download/gmp/gmp-" + e.VER + ".tar.xz" |
 ' "$pkg/sbom.cdx.json"
 # 7. replacing (last: it changes copies only): without the library the worker does not start; a different
 # file in its place is the one loaded
-if works "$tw"; then fail "the worker runs without the bundled libgmp (is GMP statically linked?)"; fi
+# without the bundled library the worker does not start, or (Linux with
+# the system's libgmp.so.10 installed) it loads another libgmp from outside
+# the package: either way GMP comes from a separate, replaceable file
+if works "$tw"; then
+  got="$(loaded "$tw")"
+  [ -n "$got" ] || fail "the worker runs without the bundled libgmp and loads no libgmp (is GMP statically linked?)"
+  case "$(canon "$got")" in "$(canon "$tmp")"/*) fail "the worker loaded $got from the directory that holds no libgmp" ;; esac
+  without="runs with another libgmp ($got)"
+else
+  without="does not start"
+fi
 rep="$tmp/c/.lake/gmp/lib/$lib"
 cp "$bundled" "$rep"
 if [ "$os" = darwin ]; then
@@ -125,4 +135,4 @@ works "$tw" || fail "the worker does not run with a replaced libgmp"
 got="$(loaded "$tw")"
 [ "$(canon "$got")" = "$(canon "$rep")" ] || fail "with libgmp replaced, the worker loaded $got, not $rep"
 
-echo "GMP CHECK OK ($os: linked dynamically, $lib bundled and loaded, a replaced $lib is loaded, license texts and source, SBOM)"
+echo "GMP CHECK OK ($os: linked dynamically, $lib bundled and loaded; without it the worker $without; a replaced $lib is loaded; license texts and source, SBOM)"
