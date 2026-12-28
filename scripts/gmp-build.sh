@@ -41,7 +41,7 @@ log="$src/build.log"
 {
   ./configure --host="$host" --build="$host" --prefix="$prefix" --enable-shared --disable-static CPPFLAGS="$cppflags" &&
   make -j"$jobs" && make -j"$jobs" check && make install
-} >"$log" 2>&1 || { tail -40 "$log" >&2; echo "gmp-build: GMP build failed (log: $log)" >&2; exit 1; }
+} >"$log" 2>&1 || { tail -40 "$log" >&2; [ -f config.log ] && { echo "--- config.log (errors)" >&2; grep -n -B3 -A8 "error:" config.log | tail -80 >&2; }; echo "gmp-build: GMP build failed (log: $log)" >&2; exit 1; }
 if [ "$os" = Darwin ]; then
   install_name_tool -id "@rpath/$lib" "$prefix/lib/$lib"
 fi
