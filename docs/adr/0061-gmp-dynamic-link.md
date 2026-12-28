@@ -17,7 +17,8 @@
 ## 調べた結果（lean-toolchain: `leanprover/lean4:v4.24.0`）
 - toolchain に入っている GMP は**静的ライブラリ `libgmp.a` だけ**で、共有ライブラリはない。版は 6.3.0。
 - `leanc` は最後に `-lgmp` を渡す。`-L` を足すだけでは、Linux では toolchain の `libgmp.a` が先に選ばれ、静的リンクのままになる。**共有ライブラリのファイルを直接リンクに渡す**と、そちらで未定義の記号が解決され、`libgmp.a` は使われない（macOS・Linux とも確認した）。
-- Linux の Lean は、古い glibc（2.27）の sysroot でリンクする。Ubuntu 24.04（glibc 2.39）でそのまま GMP をビルドすると、`__isoc23_strtol@GLIBC_2.38` を参照し、リンクできない。GMP をビルドするときに小さなヘッダ（`-include glibc-compat.h`。`__GLIBC_USE_C2X_STRTOL` を 0 にする）を読み込ませると、要求する glibc は 2.17 までに収まり、`make check` も通る。GMP のソースは変えない。
+- Linux の Lean は、古い glibc（2.27）の sysroot でリンクする。Ubuntu 24.04（glibc 2.39）でそのまま GMP をビルドすると、`__isoc23_strtol@GLIBC_2.38` を参照し、リンクできない。GMP をビルドするときに小さなヘッダ（`-include glibc-compat.h`。`__GLIBC_USE_C2X_STRTOL`〔glibc 2.38〜2.39〕と `__GLIBC_USE_C23_STRTOL`〔2.40 以降〕を 0 にする）を読み込ませると、`strtol`・`sscanf`・`fscanf` が C23 版（`__isoc23_*`）に置き換わらず、要求する glibc は 2.17 までに収まり、`make check` も通る（Ubuntu 22.04・24.04・25.10 で確認）。GMP のソースは変えない。C23 版との違いは `0b` の接頭辞を読むかどうかだけで、影響するのは GMP 自身の scanf 系の関数（`gmp_scanf` など）を呼ぶプログラムだけである。Lean の runtime はそれらを呼ばない。
+- GMP 6.3.0 の configure の試験プログラムは C23 として正しくない。GCC 15（既定が C23。CI の ubuntu-latest の runner の `cc`）では「could not find a working compiler」で止まる。GMP は `-std=gnu17` でコンパイルする（すべての OS で）。
 - macOS は、システムの clang でビルドした `libgmp.10.dylib` の install name を `@rpath/libgmp.10.dylib` にすれば、worker から読み込める。
 - いずれも、利用者の環境には **Lean の toolchain がこれまでどおり必要**（elan で入れる。同梱しない）。toolchain の `lean` 自身に入っている GMP は、利用者が自分で入れたものであり、domainc の配布物ではない。
 
@@ -32,6 +33,7 @@
 - `scripts/gmp-build.sh` が、tarball の取得・検証・ビルド・`make check` を行い、`compiler/.lake/gmp/` に入れる。
   - 汎用の CPU 向けにする（`--host` / `--build` に `configfsf.guess` の結果を渡す。ビルドした機械の CPU に合わせ込まない）。
   - `--enable-shared --disable-static`。
+  - C コンパイラに `-std=gnu17` を付ける。
   - Linux は `glibc-compat.h` を読み込ませる。macOS は install name を `@rpath/libgmp.10.dylib` にする。
   - tarball のチェックサムとビルドの設定が同じなら、作り直さない。clean なビルドでは `compiler/.lake/gmp/` も消す。
 - `domainc-worker` だけを、共有ライブラリへリンクする（配布するのは worker だけで、テスト用の実行ファイルは配らない）。実行時の探索パスは、worker から見た `../../gmp/lib`（macOS は `@executable_path/../../gmp/lib`、Linux は `$ORIGIN/../../gmp/lib`）とする。開発時の `compiler/.lake/build/bin/` と、パッケージの中の同じ位置のどちらでも、同じ設定で読み込める。
