@@ -112,4 +112,4 @@ Go unit テスト（fake worker）、Lean ビルド、公理監査セルフテ�
 証明済み範囲と未証明事項: [docs/spec/verification-status.md](docs/spec/verification-status.md)。
 
 ## ライセンス
-Apache-2.0（2026-12-17 に所有者が承認。ADR-0001）。
+Apache-2.0（2026-12-17 に所有者が承認。ADR-0001）。パッケージに同梱する GMP は LGPL-3.0-or-later OR GPL-2.0-or-later で、worker から動的にリンクし、差し替えられます（`third_party/gmp/`、ADR-0061）。
