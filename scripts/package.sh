@@ -30,6 +30,15 @@ cp -R compiler/.lake/build/lib/lean "$stage/compiler/.lake/build/lib/"
 if [ "$os" = darwin ]; then gmp_lib=libgmp.10.dylib; else gmp_lib=libgmp.so.10; fi
 mkdir -p "$stage/compiler/.lake/gmp/lib"
 cp -L "compiler/.lake/gmp/lib/$gmp_lib" "$stage/compiler/.lake/gmp/lib/"
+# #292 (LGPL): GMP's license texts, where its source is and how it was
+# built, and how to replace the library
+mkdir -p "$stage/third_party/gmp"
+cp scripts/gmp/NOTICE.md "$stage/third_party/gmp/"
+cp compiler/.lake/gmp/share/gmp/BUILD-INFO compiler/.lake/gmp/share/gmp/COPYING.LESSERv3 \
+   compiler/.lake/gmp/share/gmp/COPYINGv3 compiler/.lake/gmp/share/gmp/COPYINGv2 "$stage/third_party/gmp/"
+gmp_ver="$(sed -n 's/^version=//p' "$stage/third_party/gmp/BUILD-INFO")"
+gmp_src_sha="$(sed -n 's/^source-sha256=//p' "$stage/third_party/gmp/BUILD-INFO")"
+gmp_lib_sha="$(shasum -a 256 "$stage/compiler/.lake/gmp/lib/$gmp_lib" | cut -d' ' -f1)"
 # sources (verify re-elaborates them; stale-build check hashes them)
 (cd compiler && git ls-files -co --exclude-standard -- '*.lean' lakefile.toml lean-toolchain lake-manifest.json) |
   while read -r f; do mkdir -p "$stage/compiler/$(dirname "$f")"; cp "compiler/$f" "$stage/compiler/$f"; done
@@ -55,8 +64,19 @@ cat > "$stage/sbom.cdx.json" <<JSON
     { "type": "library", "name": "lean4 (runtime statically linked into domainc-worker; .olean libraries)",
       "version": "$lean_ver", "purl": "pkg:github/leanprover/lean4@v$lean_ver",
       "licenses": [ { "license": { "id": "Apache-2.0" } } ] },
-    { "type": "library", "name": "GNU MP (GMP), dynamically linked, bundled in compiler/.lake/gmp/lib (ADR-0061)", "version": "6.3.0",
-      "licenses": [ { "expression": "LGPL-3.0-or-later OR GPL-2.0-or-later" } ] },
+    { "type": "library", "name": "GNU MP (GMP), dynamically linked, bundled in compiler/.lake/gmp/lib (ADR-0061)",
+      "version": "$gmp_ver", "purl": "pkg:generic/gmp@$gmp_ver?download_url=https://gmplib.org/download/gmp/gmp-$gmp_ver.tar.xz",
+      "licenses": [ { "expression": "LGPL-3.0-or-later OR GPL-2.0-or-later" } ],
+      "hashes": [ { "alg": "SHA-256", "content": "$gmp_lib_sha" } ],
+      "externalReferences": [
+        { "type": "distribution", "url": "https://gmplib.org/download/gmp/gmp-$gmp_ver.tar.xz",
+          "hashes": [ { "alg": "SHA-256", "content": "$gmp_src_sha" } ] },
+        { "type": "license", "url": "third_party/gmp/COPYING.LESSERv3" } ],
+      "properties": [
+        { "name": "domainc:linking", "value": "dynamic" },
+        { "name": "domainc:bundled-file", "value": "compiler/.lake/gmp/lib/$gmp_lib" },
+        { "name": "domainc:notice", "value": "third_party/gmp/NOTICE.md" },
+        { "name": "domainc:source-modified", "value": "no" } ] },
     { "type": "library", "name": "libuv, statically linked via the Lean runtime",
       "licenses": [ { "license": { "id": "MIT" } } ] },
     { "type": "library", "name": "mimalloc, statically linked via the Lean runtime",
