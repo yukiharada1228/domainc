@@ -32,7 +32,10 @@ rm -rf "$prefix" "$src"
 mkdir -p "$src"
 ok=""
 for u in "${urls[@]}"; do
-  if curl -sSfL --retry 2 -o "$src/$tarball" "$u"; then ok="$u"; break; fi
+  # bounded: a mirror that accepts the connection and then stalls must not
+  # hold the build (gmplib.org did, for 40 minutes); the next one is tried
+  if curl -sSfL --retry 2 --connect-timeout 20 --max-time 300 -o "$src/$tarball" "$u"; then ok="$u"; break; fi
+  echo "gmp-build: $u failed, trying the next source" >&2
 done
 [ -n "$ok" ] || { echo "gmp-build: could not download $tarball" >&2; exit 1; }
 got="$(shasum -a 256 "$src/$tarball" | cut -d' ' -f1)"
