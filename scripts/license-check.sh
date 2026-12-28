@@ -24,9 +24,11 @@ cmp -s LICENSE "$pkg/LICENSE" || { echo "license-check: the package's LICENSE di
 w="$pkg/compiler/.lake/build/bin/domainc-worker"
 [ -x "$w" ] || { echo "license-check: $w is not in the package"; exit 1; }
 [ -f "$pkg/sbom.cdx.json" ] || { echo "license-check: $pkg/sbom.cdx.json is not in the package"; exit 1; }
-syms="$(nm "$w" 2>/dev/null)" || { echo "license-check: nm failed on $w"; exit 1; }
+# #293: only symbols the worker defines (GMP's are now undefined: imported
+# from the bundled shared library, checked by scripts/gmp-check.sh)
+if [ "$(uname -s)" = Darwin ]; then syms="$(nm -U "$w" 2>/dev/null)"; else syms="$(nm --defined-only "$w" 2>/dev/null)"; fi || { echo "license-check: nm failed on $w"; exit 1; }
 linked=""
-for pair in "gmp:GNU MP" "_uv_:libuv" "_mi_:mimalloc"; do
+for pair in "_uv_:libuv" "_mi_:mimalloc"; do
   sym="${pair%%:*}"; name="${pair#*:}"
   if grep -q -- "$sym" <<<"$syms"; then linked="$linked$name"$'\n'; fi
 done
@@ -56,5 +58,9 @@ for (const name of process.env.LINKED.split("\n").filter(Boolean)) {
   const c = find(name);
   if (!c || !lic(c)) fail("does not list " + name + " (with a license), which the worker links statically");
 }
+const gmp = find("GNU MP");
+if (!gmp || !lic(gmp)) fail("does not list GNU MP (with a license), which the worker links dynamically");
 ' "$pkg/sbom.cdx.json"
-echo "LICENSE CHECK OK (domainc: Apache-2.0 in LICENSE, package and SBOM; Go deps: none; Lean: Apache-2.0; SBOM matches the package: statically linked: $(paste -sd, - <<<"${linked%$'\n'}"); TypeScript (test-only): Apache-2.0)"
+# #293: GMP linked dynamically, bundled, replaceable; its notice and SBOM entry
+scripts/gmp-check.sh "$pkg"
+echo "LICENSE CHECK OK (domainc: Apache-2.0 in LICENSE, package and SBOM; Go deps: none; Lean: Apache-2.0; SBOM matches the package: statically linked: $(paste -sd, - <<<"${linked%$'\n'}"); GMP: dynamic (gmp-check); TypeScript (test-only): Apache-2.0)"
