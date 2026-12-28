@@ -64,8 +64,22 @@ DOMAINC_COMPILER_DIR="$root/compiler" bin/domainc check --entry Domain.Order
 echo "== negative Lean tests (must fail for the intended reason)"
 tests/negative/run.sh
 
-echo "== e2e (tsc strict, differential, golden, regeneration)"
+echo "== e2e (tsc strict, mypy strict, differential, golden, regeneration)"
 (cd tests/ts && npm ci --no-audit --no-fund >/dev/null)
+# mypy --strict on the generated Python layers (TestPythonLayersStrictTypes):
+# the mypy in DOMAINC_MYPY, else the one on PATH. Without one the check is
+# skipped, and this says so; in CI (CI=true) it is required. CI installs the
+# versions in tests/mypy-requirements.txt and sets DOMAINC_MYPY.
+if [ -z "${DOMAINC_MYPY-}" ]; then DOMAINC_MYPY="$(command -v mypy || true)"; fi
+if [ -n "$DOMAINC_MYPY" ]; then
+  mypy_version="$("$DOMAINC_MYPY" --version)" || { echo "DOMAINC_MYPY=$DOMAINC_MYPY does not run"; exit 1; }
+  echo "mypy: $mypy_version ($DOMAINC_MYPY)"
+elif [ "${CI-}" = true ]; then
+  echo "mypy not found: CI must set DOMAINC_MYPY (see tests/mypy-requirements.txt)"; exit 1
+else
+  echo "mypy: not found, so mypy --strict on the generated Python layers is SKIPPED (set DOMAINC_MYPY or put mypy on PATH)"
+fi
+export DOMAINC_MYPY
 scripts/e2e-sharded.sh
 
 echo "== README quickstart (clean demo dir)"

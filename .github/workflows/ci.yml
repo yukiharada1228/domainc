@@ -31,5 +31,11 @@ jobs:
         run: rustc --version
       - name: Python (for the Python backend and clean architecture tests; standard library only)
         run: python3 --version
+      - name: mypy for the type check of the generated Python layers (pinned in tests/mypy-requirements.txt; test only)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/mypy"
+          "$RUNNER_TEMP/mypy/bin/pip" install --no-deps -r tests/mypy-requirements.txt
+          "$RUNNER_TEMP/mypy/bin/pip" check
+          echo "DOMAINC_MYPY=$RUNNER_TEMP/mypy/bin/mypy" >> "$GITHUB_ENV"
       - name: Run all checks
         run: scripts/check.sh
