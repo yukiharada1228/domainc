@@ -18,7 +18,10 @@ case "$os" in
   *) echo "gmp-build: unsupported OS $os" >&2; exit 1 ;;
 esac
 case "$prefix" in *" "*) echo "gmp-build: GMP's libtool cannot install into a path with spaces: $prefix" >&2; exit 1 ;; esac
-settings="gmp $version sha256 $sha256 os $os shared-only generic-cpu cppflags[$(sed "s|$root|ROOT|g" <<<"$cppflags")] compat[$(shasum -a 256 "$root/scripts/gmp/glibc-compat.h" | cut -d' ' -f1)]"
+# GMP 6.3.0's configure tests are not valid C23 (the default of GCC 15):
+# compile GMP as C17 with GNU extensions on every OS
+cc="${CC:-cc} -std=gnu17"
+settings="gmp $version sha256 $sha256 os $os shared-only generic-cpu cc[$cc] cppflags[$(sed "s|$root|ROOT|g" <<<"$cppflags")] compat[$(shasum -a 256 "$root/scripts/gmp/glibc-compat.h" | cut -d' ' -f1)]"
 if [ -f "$prefix/stamp" ] && [ "$(cat "$prefix/stamp")" = "$settings" ] && [ -f "$prefix/lib/$lib" ]; then
   echo "gmp-build: up to date ($prefix/lib/$lib)"; exit 0
 fi
@@ -39,7 +42,7 @@ host="$(sh configfsf.guess)"
 jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 log="$src/build.log"
 {
-  ./configure --host="$host" --build="$host" --prefix="$prefix" --enable-shared --disable-static CPPFLAGS="$cppflags" &&
+  ./configure --host="$host" --build="$host" --prefix="$prefix" --enable-shared --disable-static CC="$cc" CPPFLAGS="$cppflags" &&
   make -j"$jobs" && make -j"$jobs" check && make install
 } >"$log" 2>&1 || { tail -40 "$log" >&2; [ -f config.log ] && { echo "--- config.log (errors)" >&2; grep -n -B3 -A8 "error:" config.log | tail -80 >&2; }; echo "gmp-build: GMP build failed (log: $log)" >&2; exit 1; }
 if [ "$os" = Darwin ]; then
