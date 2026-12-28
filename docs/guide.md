@@ -220,7 +220,7 @@ else:
 - Nat / Int は `int` です。Result は `Ok(value)` / `Err(error)`、Option は `Some(value)` / `None` です。
 - façade は、型ヒントが約束すること（型、Nat が負でないこと）を呼び出しのたびに確かめ、違えば `TypeError` / `ValueError` を送出します。
 - JSON との変換は `sub.encode_event(e)` と `json.dumps`、`json.loads` と `sub.decode_event(j)` です。形式は fixture と同じワイヤ形式で、TS / Go / Rust とも共通です。
-- 外部依存はありません。開発時に `mypy --strict` が通ることを確かめています。
+- 外部依存はありません。`mypy --strict`（Python 3.9 以降）を通ることを、domainc の CI で確かめています。
 
 ## 6. クリーンアーキテクチャの構成で生成する（ADR-0047）
 

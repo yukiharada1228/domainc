@@ -37,12 +37,17 @@ func python3(t *testing.T, dir string, args ...string) (string, error) {
 	return string(out), err
 }
 
+// The entries whose single-module Python output (`generate --target python`)
+// the e2e tests generate: TestPythonIRBackend runs them against the Lean
+// fixtures, TestPythonModulesStrictTypes type-checks them.
+var pythonIREntries = []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Domain.Inventory", "inventory"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}, {"Test.ListOps", "listops"}}
+
 // ADR-0046: the Python backend for pure IR logic, against the Lean fixtures
 // (generated functions and façade) and the coverage of every IR construct.
 func TestPythonIRBackend(t *testing.T) {
 	root := repoRoot(t)
 	harness := filepath.Join(root, "tests", "differential", "py_harness.py")
-	for _, en := range []struct{ entry, stem string }{{"Domain.Account", "account"}, {"Domain.Ledger", "ledger"}, {"Domain.Bank", "bank"}, {"Domain.Subscription", "subscription"}, {"Domain.Inventory", "inventory"}, {"Test.Variants", "variants"}, {"Test.Options", "options"}, {"Test.ListOps", "listops"}} {
+	for _, en := range pythonIREntries {
 		worker := ""
 		if strings.HasPrefix(en.entry, "Test.") {
 			worker = "domainc-worker-test"
