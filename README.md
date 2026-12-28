@@ -21,12 +21,14 @@ Go バイナリだけでは動作しません。ビルド済みの Lean worker �
 
 - [elan](https://github.com/leanprover/elan)（`compiler/lean-toolchain` の Lean 4.24.0 を使用）
 - Go 1.26
+- GMP のビルド用（`scripts/gmp-build.sh`。ADR-0061）: C コンパイラ、`make`、`m4`、`curl`、`xz`
 - テストのみ: Node.js 24 系と npm（TypeScript 5.9.3 を `tests/ts` に固定）、Rust（`rustc`）、Python 3.9 以降（`python3`。外部パッケージは不要）
 
 ## クイックスタート
 リポジトリのルートで実行します（`scripts/readme-smoke.sh` が CI でこのブロックをそのまま実行します）。
 <!-- quickstart:begin -->
 ```sh
+scripts/gmp-build.sh
 (cd compiler && lake build)
 go build -o bin/domainc ./cmd/domainc
 rm -rf demo && mkdir demo && cd demo

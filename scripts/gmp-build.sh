@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# ADR-0061: builds GNU MP as a shared library into compiler/.lake/gmp/, for
+# domainc-worker to link dynamically (LGPL: users can replace the library).
+# Run before `lake build`. The tarball is pinned by version and SHA-256; a
+# build with the same tarball and settings is kept (compiler/.lake/gmp/stamp).
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+version="6.3.0"
+sha256="a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898"
+tarball="gmp-$version.tar.xz"
+urls=("https://gmplib.org/download/gmp/$tarball" "https://ftp.gnu.org/gnu/gmp/$tarball")
+prefix="$root/compiler/.lake/gmp"
+src="$root/compiler/.lake/gmp-src"
+os="$(uname -s)"
+case "$os" in
+  Darwin) lib="libgmp.10.dylib"; cppflags="" ;;
+  Linux) lib="libgmp.so.10"; cppflags="-include $root/scripts/gmp/glibc-compat.h" ;;
+  *) echo "gmp-build: unsupported OS $os" >&2; exit 1 ;;
+esac
+case "$prefix" in *" "*) echo "gmp-build: GMP's libtool cannot install into a path with spaces: $prefix" >&2; exit 1 ;; esac
+# GMP 6.3.0's configure tests are not valid C23 (the default of GCC 15):
+# compile GMP as C17 with GNU extensions on every OS
+cc="${CC:-cc} -std=gnu17"
+settings="gmp $version sha256 $sha256 os $os shared-only generic-cpu cc[$cc] cppflags[$(sed "s|$root|ROOT|g" <<<"$cppflags")] compat[$(shasum -a 256 "$root/scripts/gmp/glibc-compat.h" | cut -d' ' -f1)]"
+if [ -f "$prefix/stamp" ] && [ "$(cat "$prefix/stamp")" = "$settings" ] && [ -f "$prefix/lib/$lib" ]; then
+  echo "gmp-build: up to date ($prefix/lib/$lib)"; exit 0
+fi
+
+rm -rf "$prefix" "$src"
+mkdir -p "$src"
+ok=""
+for u in "${urls[@]}"; do
+  if curl -sSfL --retry 2 -o "$src/$tarball" "$u"; then ok="$u"; break; fi
+done
+[ -n "$ok" ] || { echo "gmp-build: could not download $tarball" >&2; exit 1; }
+got="$(shasum -a 256 "$src/$tarball" | cut -d' ' -f1)"
+[ "$got" = "$sha256" ] || { echo "gmp-build: $tarball from $ok has SHA-256 $got, expected $sha256" >&2; exit 1; }
+tar -xJf "$src/$tarball" -C "$src"
+cd "$src/gmp-$version"
+# generic CPU: tuned for no particular machine (the library is redistributed)
+host="$(sh configfsf.guess)"
+jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+log="$src/build.log"
+{
+  ./configure --host="$host" --build="$host" --prefix="$prefix" --enable-shared --disable-static CC="$cc" CPPFLAGS="$cppflags" &&
+  make -j"$jobs" && make -j"$jobs" check && make install
+} >"$log" 2>&1 || { tail -40 "$log" >&2; [ -f config.log ] && { echo "--- config.log (errors)" >&2; grep -n -B3 -A8 "error:" config.log | tail -80 >&2; }; echo "gmp-build: GMP build failed (log: $log)" >&2; exit 1; }
+if [ "$os" = Darwin ]; then
+  install_name_tool -id "@rpath/$lib" "$prefix/lib/$lib"
+fi
+# The worker links this file by name (lakefile.toml): naming the library
+# itself, not -lgmp, so the Lean toolchain's static libgmp.a is never used.
+ln -sf "$lib" "$prefix/lib/libgmp-domainc-link"
+mkdir -p "$prefix/share/gmp"
+cp COPYING.LESSERv3 COPYINGv3 COPYINGv2 "$prefix/share/gmp/"
+printf '%s\n' "$settings" > "$prefix/stamp"
+echo "gmp-build: built $prefix/lib/$lib (GMP $version, from $ok)"

@@ -33,6 +33,7 @@ echo "package-check rejects a package without DecideOk.olean"
 rm -rf "$pc_tmp"
 
 echo "== lean build (worker, audit self-test, compile-time tests)"
+scripts/gmp-build.sh
 (cd compiler && lake build domainc-worker domainc-worker-test audit-selftest irts-selftest tv-selftest Tests.Backend Tests.IR Tests.Lower Tests.AccountSpec Tests.Explore Tests.Derive Tests.Fixtures.ProofRecipe)
 
 echo "== module boundaries (IR must not depend on frontend/backend/CLI protocol)"

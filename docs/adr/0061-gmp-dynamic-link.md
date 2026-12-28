@@ -58,3 +58,6 @@
 - clean なビルドと CI の時間は、GMP のビルドと `make check` の分だけ延びる。
 - libuv と mimalloc（MIT）は、これまでどおり静的リンクのままとする。
 - 不確かな点: LGPLv3 の「Installation Information」の条件は、User Product（消費者向けの機器）に組み込む場合のもので、この CLI の配布には当たらないと判断した。法的な確認はしていない。
+
+## 実装の記録
+- #291: `scripts/gmp-build.sh`、`scripts/gmp/glibc-compat.h`、`compiler/lakefile.toml`（domainc-worker の `moreLinkArgs`）、`scripts/package.sh`（libgmp を `compiler/.lake/gmp/lib/` に同梱）、`scripts/check.sh`、README のクイックスタート。CI の ubuntu-latest（GCC 15）と macOS で、GMP のビルドと `make check`、worker のリンクが通った。
