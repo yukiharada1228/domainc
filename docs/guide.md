@@ -253,6 +253,7 @@ app/
 
 - **ユースケースの切り方**: コマンドが variant ならコンストラクタごと、enum のフィールド `kind` を持つレコードなら `kind` の値ごと（残りのフィールドが入力）、enum なら値ごと、それ以外は `execute` の 1 つです。
 - **依存の向き**: domain ← application ← adapters ← main。内側の層は外側を import しません。
+- **型**: 生成した TypeScript は strict の `tsc` を、生成した Python は `mypy --strict`（Python 3.9 以降）を通ります。domainc の CI で、どちらも確かめています。
 - **使い方**:
 
   ```ts

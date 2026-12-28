@@ -1,0 +1,10 @@
+# mypy for TestPythonLayersStrictTypes (tests/e2e/mypy_test.go): the type
+# check of the generated Python layers. CI installs exactly these, without
+# their own dependencies (pip install --no-deps), into a virtual environment
+# of its own. Only for the test: the generated code does not use them.
+mypy==1.19.1
+librt==0.8.1
+mypy_extensions==1.1.0
+pathspec==1.0.4
+typing_extensions==4.15.0
+tomli==2.3.0; python_version < "3.11"
