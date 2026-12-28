@@ -86,6 +86,14 @@ cp "$lc_inst/sbom.cdx.json" "$lc_tmp/sbom.orig.json"
 node -e 'const s=require(process.argv[1]); s.components=s.components.filter(c=>!c.name.startsWith("GNU MP")); process.stdout.write(JSON.stringify(s))' "$lc_tmp/sbom.orig.json" > "$lc_inst/sbom.cdx.json"
 if scripts/license-check.sh "$lc_inst" >/dev/null 2>&1; then echo "license-check accepted an SBOM without GMP"; exit 1; fi
 echo "license-check rejects an SBOM without GMP"
+# #278: ... and one that gives domainc another license than Apache-2.0
+node -e 'const s=require(process.argv[1]); s.metadata.component.licenses=[{license:{id:"MIT"}}]; process.stdout.write(JSON.stringify(s))' "$lc_tmp/sbom.orig.json" > "$lc_inst/sbom.cdx.json"
+if scripts/license-check.sh "$lc_inst" >/dev/null 2>&1; then echo "license-check accepted an SBOM that gives domainc the MIT license"; exit 1; fi
+echo "license-check rejects an SBOM that gives domainc another license"
+cp "$lc_tmp/sbom.orig.json" "$lc_inst/sbom.cdx.json"
+printf 'changed\n' >> "$lc_inst/LICENSE"
+if scripts/license-check.sh "$lc_inst" >/dev/null 2>&1; then echo "license-check accepted a package whose LICENSE differs"; exit 1; fi
+echo "license-check rejects a package whose LICENSE differs"
 rm -rf "$lc_tmp"
 
 echo "== install smoke (relocated install, no repo paths; the package built first)"

@@ -110,4 +110,4 @@ Go unit テスト（fake worker）、Lean ビルド、公理監査セルフテ�
 証明済み範囲と未証明事項: [docs/spec/verification-status.md](docs/spec/verification-status.md)。
 
 ## ライセンス
-Apache-2.0（候補。公開前に所有者の承認を得る — ADR-0001）。
+Apache-2.0（2026-12-17 に所有者が承認。ADR-0001）。
