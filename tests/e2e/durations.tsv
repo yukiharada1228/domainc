@@ -1,0 +1,60 @@
+# Durations of the e2e tests, in seconds: how scripts/e2e-shards.sh deals the
+# tests to processes (ADR-0060). This file is the only place they are kept.
+#
+# Measured: a local Mac (10 CPUs, macOS 26), E2E_SHARDS=3, 2026-12-28
+# Taken from the "e2e <process>:" lines scripts/e2e-sharded.sh prints.
+#
+# default  the duration of a test not listed here
+# heavy    a test whose duration is at least this is heavy: the heavy tests
+#          must be in different processes (scripts/e2e-shards-test.sh)
+# Every test listed here must exist. TestStaleBuildRefused runs alone and is
+# not dealt, so it is not listed.
+default	5
+heavy	60
+TestAbstractGraph	9.01
+TestAbstractGraphReachedStates	0.82
+TestAccountDifferential	7.62
+TestAmbiguousRulesRejected	0.28
+TestAuditRejectsWeakClaims	1.04
+TestBankEventSourcing	7.72
+TestBookingApp	14.43
+TestCleanArchitecture	57.01
+TestCleanArchitectureReadModelRefusals	12.74
+TestCleanArchitectureRefusals	2.02
+TestDecideOkDiagnostics	2.39
+TestDependencyRuleChecker	0.00
+TestExpenseRulesEndToEnd	3.34
+TestExplore	4.67
+TestExtractionFollowsKernelNotCompiledCode	0.54
+TestFacadeJSON	5.82
+TestGenerateTimings	4.42
+TestGoIRBackend	19.65
+TestIRBackendCoverage	0.58
+TestInventoryApp	26.09
+TestLedgerLists	3.26
+TestLoweringRejectsRecursionWithPosition	1.00
+TestNativeBackends	17.28
+TestNoMachineGuidance	1.72
+TestOrderDeciderEndToEnd	1.44
+TestOrderEndToEnd	1.36
+TestProductionWorkerHasNoTestFixtures	0.03
+TestProjectDomains	5.08
+TestProofFailureRefusesGenerationAndKeepsOutputs	2.51
+TestPythonIRBackend	19.32
+TestRuntimeConformance	79.36
+TestRustFacadeErgonomics	4.94
+TestRustIRBackend	17.64
+TestRustPreludeJSON	0.37
+TestSarifDiagnostics	0.25
+TestSqliteAdapters	149.94
+TestSubscriptionApp	11.36
+TestTSFacadeJSON	9.53
+TestTVCache	43.83
+TestTestgenDeepCoverage	1.04
+TestTestgenFixtures	11.81
+TestTestgenMachineWithLogic	1.77
+TestTwoLanguagesOneSqliteFile	25.36
+TestUnknownEntryAndTarget	0.36
+TestVariants	3.97
+TestVerifiedBackendAccount	8.87
+TestVerifyReportsObligationAndGoal	1.81
