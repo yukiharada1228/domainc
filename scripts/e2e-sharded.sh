@@ -26,11 +26,15 @@ for x in "${exclusive[@]}"; do
   printf '%s\n' "${tests[@]}" | grep -qx "$x" || { echo "e2e: exclusive test $x does not exist"; exit 1; }
 done
 is_exclusive() { printf '%s\n' "${exclusive[@]}" | grep -qx "$1"; }
-# round-robin over the other tests sorted by name: the heavy tests are spread out
-sorted=()
-while IFS= read -r t; do is_exclusive "$t" || sorted+=("$t"); done < <(printf '%s\n' "${tests[@]}" | sort)
+# ADR-0060: dealt by measured duration (scripts/e2e-shards.sh, durations in
+# tests/e2e/durations.tsv), so the heavy tests are in different processes
+# whatever the names of the tests. The dealing is checked first, for 2, 3 and
+# 4 processes, on the tests listed here and with one test added.
+for x in "${tests[@]}"; do is_exclusive "$x" || echo "$x"; done > "$work/dealt.names"
+"$root/scripts/e2e-shards-test.sh" "$work/dealt.names"
 for ((s = 0; s < n; s++)); do : > "$work/shard-$s.list"; done
-for i in "${!sorted[@]}"; do echo "${sorted[$i]}" >> "$work/shard-$(( i % n )).list"; done
+"$root/scripts/e2e-shards.sh" "$n" < "$work/dealt.names" > "$work/dealt"
+while IFS="$(printf '\t')" read -r s t; do echo "$t" >> "$work/shard-$s.list"; done < "$work/dealt"
 printf '%s\n' "${exclusive[@]}" > "$work/exclusive.list"
 # exactly once: the shards together are the listed tests, without repeats
 cat "$work"/shard-*.list "$work/exclusive.list" | sort > "$work/assigned"
@@ -41,7 +45,11 @@ pids=()
 for ((s = 0; s < n; s++)); do
   [ -s "$work/shard-$s.list" ] || continue
   re="^($(paste -sd'|' "$work/shard-$s.list"))\$"
-  "$work/e2e.test" -test.run "$re" -test.count=1 -test.timeout=10m -test.v > "$work/shard-$s.log" 2>&1 &
+  ( t0=$(date +%s)
+    rc=0
+    "$work/e2e.test" -test.run "$re" -test.count=1 -test.timeout=10m -test.v > "$work/shard-$s.log" 2>&1 || rc=$?
+    echo $(( $(date +%s) - t0 )) > "$work/shard-$s.secs"
+    exit "$rc" ) &
   pids+=("$s:$!")
 done
 fail=0
@@ -52,10 +60,20 @@ done
 # then the exclusive tests, alone
 if [ "$fail" -eq 0 ]; then
   re="^($(paste -sd'|' "$work/exclusive.list"))\$"
+  t0=$(date +%s)
   if ! "$work/e2e.test" -test.run "$re" -test.count=1 -test.timeout=10m -test.v > "$work/shard-exclusive.log" 2>&1; then
     fail=1; echo "== e2e exclusive tests FAILED"; cat "$work/shard-exclusive.log"
   fi
+  echo $(( $(date +%s) - t0 )) > "$work/shard-exclusive.secs"
 fi
+# how long each process took, and each test in it (the durations in
+# tests/e2e/durations.tsv are taken from these lines of a CI run)
+for f in "$work"/shard-*.list "$work/exclusive.list"; do
+  b="$(basename "$f" .list)"; [ "$b" = exclusive ] && b=shard-exclusive
+  [ -f "$work/$b.secs" ] || continue
+  echo "e2e ${b#shard-}: $(cat "$work/$b.secs")s of 600s, $(wc -l < "$f" | tr -d ' ') tests"
+  grep -E '^--- (PASS|FAIL): Test' "$work/$b.log" | sed -E 's/^--- (PASS|FAIL): (Test[^ ]*) \(([0-9.]+)s\)$/  \3s\t\2/' | sort -t "$(printf '\t')" -k1,1gr || true
+done
 # every listed test reported PASS once
 ran="$(cat "$work"/shard-*.log | grep -cE '^--- PASS: Test' || true)"
 if [ "$fail" -ne 0 ] || [ "$ran" -ne "${#tests[@]}" ]; then

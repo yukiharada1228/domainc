@@ -61,3 +61,4 @@
 | [0057](0057-sqlite-adapters.md) | SQLite のアダプタを生成する（最初の永続アダプタ） | Accepted |
 | [0058](0058-read-model-rebuild.md) | Read Model を作り直す操作 | Accepted |
 | [0059](0059-read-model-generations.md) | Read Model の世代番号（作り直しの前に読んだ処理の保存を拒否する） | Proposed |
+| [0060](0060-e2e-dealing-by-duration.md) | e2e テストを、所要時間に基づいてプロセスへ配る | Proposed |
