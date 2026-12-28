@@ -65,7 +65,7 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 安全性: `total_append`（合計は連結に対して加法的）、`count_spec`、`applyAll_le`（順次出金後の残高は元の残高以下）、`net_spec`。`--backend verified` では lowering の翻訳検証（`tv_i`/`e2e_i`）と `compile_correct` により、`model`/`ir`/`backend` が verified（`emission` は not_verified）。
 
 ## Python の出力と、クリーンアーキテクチャの構成（ADR-0046、ADR-0047）
-- `--target python` の出力は証明の対象外（`backend` / `emission` は not_verified）。testgen の fixture（Lean の参照意味論の期待値）と、全 IR 構文のカバレッジで照合している。
+- `--target python` の出力は証明の対象外（`backend` / `emission` は not_verified）。testgen の fixture（Lean の参照意味論の期待値）と、全 IR 構文のカバレッジで照合している。型については、e2e が生成する 8 つのエントリと全 IR 構文のモジュールが `mypy --strict`（Python 3.9 と、実行している版）を通ることを、e2e（`TestPythonModulesStrictTypes`）で確かめている。
 - `--arch clean` が生成する外側の層（ユースケース・ポート・コントローラ・プレゼンタ・Composition Root）は配線だけで、業務の規則を持たない。証明の対象外（not_verified）で、manifest の `verification` はドメイン層の生成についての値のまま。保証されるのは、従来どおり `model`（と `--backend verified` のときの `ir` / `backend`）だけである。
 - 構成については、同じシナリオを TypeScript（両 backend）と Python のコントローラ経由で実行して ViewModel の一致を確かめ、import が依存の向き（domain ← application ← adapters ← main）を守ることを検査している。形式証明ではない。
 - 型については、生成した TypeScript が strict の `tsc` を通ること、生成した Python が `mypy --strict`（Python 3.9 と、実行している版の 2 通り）を通ることを、e2e で確かめている。Python の層は、e2e が生成する 5 つのドメイン（Subscription、Approval、Tricky、Toggle、Meter）すべてで確かめる。CI は `tests/mypy-requirements.txt` の版の mypy を使う。手元に mypy がなければ、`scripts/check.sh` はこの検査を飛ばし、飛ばしたことを表示する。
