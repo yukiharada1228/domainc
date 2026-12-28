@@ -16,3 +16,7 @@ domainc は業務ドメインの仕様から純粋関数・型・図・テスト
 
 ## 所有者決定（2026-12-17）
 ライセンスは Apache-2.0 で承認。配布（署名・チャネル・GMP の LGPL 対応）は #25 で、配布時に改めて決める。
+
+## 追記: ライセンスの一致の検査（#278）
+- `LICENSE`（Apache License 2.0）、パッケージに入れる `LICENSE`、SBOM の `metadata.component.licenses`（`Apache-2.0` だけ）が一致することを `scripts/license-check.sh` で確かめる。check.sh は、MIT を付けた SBOM と、`LICENSE` を書き換えたパッケージを拒否することも確かめる
+- README と docs/security/licenses.md に残っていた「候補」の記述を、承認済みに直した（D15 の棚卸し #262 でも判断待ちと誤って書いていた）

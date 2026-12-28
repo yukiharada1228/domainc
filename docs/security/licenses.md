@@ -12,7 +12,7 @@
 | TypeScript 5.9.3 | **テストのみ**（strict の型検査） | Apache-2.0（`package.json` を検査） | 同梱しない |
 | 生成コード | — | 外部依存なし | — |
 
-domainc 自体のライセンスは Apache-2.0（候補）。公開前に所有者の承認が必要（ADR-0001）。
+domainc 自体のライセンスは Apache-2.0（2026-12-17 に所有者が承認。ADR-0001）。`scripts/license-check.sh` は、リポジトリの `LICENSE` が Apache License 2.0 であること、パッケージの `LICENSE` がそれと同じであること、SBOM が domainc に Apache-2.0 だけを付けていることを確かめる（#278）。
 
 パッケージには、Lean toolchain の第三者ライセンス表記を `THIRD_PARTY_LICENSES` として同梱する。`scripts/license-check.sh` は、パッケージの中の worker のシンボル（`nm`）から静的リンクされたライブラリを検出し、パッケージの中の `sbom.cdx.json` に（ライセンス付きで）載っていなければ失敗する（独立レビュー B1）。
 

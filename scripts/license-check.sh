@@ -13,7 +13,10 @@ sysroot="$(cd compiler && lean --print-prefix)"
 grep -q "Apache License" "$sysroot/LICENSE" 2>/dev/null || grep -rqs "Apache License" "$sysroot/share" || { echo "cannot confirm Lean license"; exit 1; }
 node -e 'const p=require("./tests/ts/node_modules/typescript/package.json"); if (p.license!=="Apache-2.0") { console.error(p.license); process.exit(1) }'
 node -e 'const l=require("./tests/ts/package-lock.json"); const pk=Object.keys(l.packages).filter(k=>k); if (pk.join()!=="node_modules/typescript") { console.error(pk); process.exit(1) }'
-grep -q "Apache License" LICENSE
+# #278: domainc is Apache-2.0 (ADR-0001, owner approval 2026-12-17). The
+# LICENSE file, the copy in the package and the SBOM must all say so.
+grep -q "Apache License" LICENSE && grep -q "Version 2.0, January 2004" LICENSE || { echo "license-check: LICENSE is not the Apache License 2.0"; exit 1; }
+cmp -s LICENSE "$pkg/LICENSE" || { echo "license-check: the package's LICENSE differs from the repository's"; exit 1; }
 
 # #263: the SBOM in the package. Statically linked libraries are read from
 # the packaged worker's symbols; nm's output is captured first (a pipe into
@@ -40,6 +43,8 @@ const fail = m => { console.error("license-check: SBOM " + m); process.exit(1); 
 if (s.bomFormat !== "CycloneDX" || s.specVersion !== "1.5") fail("is not CycloneDX 1.5");
 const top = (s.metadata || {}).component || {};
 if (top.name !== "domainc" || top.version !== process.env.VERSION) fail("names domainc " + top.version + ", the CLI is " + process.env.VERSION);
+const topLic = (top.licenses || []).map(l => (l.license || {}).id);
+if (topLic.length !== 1 || topLic[0] !== "Apache-2.0") fail("gives domainc the license " + JSON.stringify(topLic) + ", not Apache-2.0 (ADR-0001)");
 const comps = s.components || [];
 const find = p => comps.find(c => typeof c.name === "string" && c.name.startsWith(p));
 const lic = c => (c.licenses || []).length > 0;
@@ -52,4 +57,4 @@ for (const name of process.env.LINKED.split("\n").filter(Boolean)) {
   if (!c || !lic(c)) fail("does not list " + name + " (with a license), which the worker links statically");
 }
 ' "$pkg/sbom.cdx.json"
-echo "LICENSE CHECK OK (Go deps: none; Lean: Apache-2.0; SBOM matches the package: statically linked: $(paste -sd, - <<<"${linked%$'\n'}"); TypeScript (test-only): Apache-2.0)"
+echo "LICENSE CHECK OK (domainc: Apache-2.0 in LICENSE, package and SBOM; Go deps: none; Lean: Apache-2.0; SBOM matches the package: statically linked: $(paste -sd, - <<<"${linked%$'\n'}"); TypeScript (test-only): Apache-2.0)"
