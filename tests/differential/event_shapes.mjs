@@ -1,0 +1,70 @@
+// ADR-0062: stored events read by a layer whose event type has changed. The
+// e2e test generates a layer from the first version of a small account spec
+// and from each changed version, and runs this on one SQLite file:
+//
+// usage: event_shapes.mjs <dist of a layer> <db> write|legacy|read
+//   write   commands through the controller (a1: deposit 10, withdraw 3,
+//           deposit 5; a2: deposit 7, close; a3: deposit 4)
+//   legacy  rewrites every stored event in the value format of the fixtures
+//           without a version (version 1: how layers before ADR-0062 stored
+//           events), with this layer's domain module
+//   read    per aggregate the events as read; a deposit of 1; every read
+//           model rebuilt; the query per aggregate
+// Prints one JSON line per step; a step that throws prints {"thrown": true}
+// (the message goes to stderr: it differs between the languages).
+import { pathToFileURL } from "node:url";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const [dist, path, phase] = process.argv.slice(2);
+const load = (...p) => import(pathToFileURL(join(dist, ...p)).href);
+const main = await load("main.js");
+const schema = await load("adapters", "schema.js");
+const { fromPlain, toPlain } = await load("adapters", "plain_json.js");
+const domain = await load("domain", "acct.js");
+const { Projector } = await load("application", "read_models.js");
+const db = new DatabaseSync(path, { timeout: 30000 });
+const out = (v) => console.log(JSON.stringify(v));
+const attempt = async (f) => {
+  try {
+    return await f();
+  } catch (e) {
+    console.error(String(e?.message ?? e));
+    return { thrown: true };
+  }
+};
+const ids = ["a1", "a2", "a3"];
+
+if (phase === "legacy") {
+  const rows = db.prepare("SELECT aggregate_id, version, data FROM domainc_events ORDER BY aggregate_id, version").all();
+  for (const r of rows) {
+    const stored = JSON.parse(r.data);
+    if (stored === null || typeof stored !== "object" || stored.v !== 2) throw new Error(`not a version 2 event: ${r.data}`);
+    const parsed = fromPlain(schema.event, stored.event);
+    if (!parsed.ok) throw new Error(parsed.message);
+    db.prepare("UPDATE domainc_events SET data = ? WHERE aggregate_id = ? AND version = ?").run(JSON.stringify(domain.encodeEvent(parsed.value)), r.aggregate_id, r.version);
+  }
+  out({ legacy: rows.length });
+} else {
+  const stores = main.sqliteStores(db);
+  const c = main.createController(stores.events, stores.readModels);
+  let n = 0;
+  const cmd = (id, op, amount) => c.dispatch("execute", { aggregateId: id, commandId: `${phase}-${n++}`, command: { op, amount } });
+  if (phase === "write") {
+    for (const [id, op, a] of [["a1", "deposit", 10], ["a1", "withdraw", 3], ["a1", "deposit", 5], ["a2", "deposit", 7], ["a2", "close", 0], ["a3", "deposit", 4]])
+      out({ step: "command", id, status: (await attempt(() => cmd(id, op, a))).status ?? "thrown" });
+  } else {
+    for (const id of ids) out({ step: "events", id, r: await attempt(async () => (await stores.events.load(id)).events.map((e) => toPlain(schema.event, e))) });
+    for (const id of ids) {
+      const r = await attempt(() => cmd(id, "deposit", 1));
+      out({ step: "deposit", id, r: r.thrown ? r : { status: r.status } });
+    }
+    const rb = await attempt(() => new Projector(stores.events, stores.readModels).rebuildAll());
+    out({ step: "rebuild", r: rb.thrown ? rb : { aggregates: rb.aggregates, current: rb.current } });
+    for (const id of ids) {
+      const r = await attempt(() => c.dispatch("balanceOf", { aggregateId: id }));
+      out({ step: "query", id, r: r.thrown ? r : { status: r.status, position: r.position, result: r.result } });
+    }
+  }
+}
+db.close();
