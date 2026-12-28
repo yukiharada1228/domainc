@@ -911,26 +911,42 @@ def sqliteReadModelStore (m : Model) : String :=
 def sqliteCheckpointStore (m : Model) : String :=
   header m "Gateway: a checkpoint store over SQLite (ADR-0057)." ++ (include_str "cleanarch/sqlite_checkpoint_store.ts")
 
-/-- The part of `main` that wires the SQLite gateways. Events are stored in
-the value format of the fixtures (the façade's codec of the event type,
-`eventCodec`; the plain JSON of `adapters/schema` when the event type has
-none); read models, which can be rebuilt, as plain JSON. -/
+/-- The part of `main` that wires the SQLite gateways. ADR-0062: events are
+stored with the version of their stored shape. Version 2, written now, is
+`{"v": 2, "event": plain}`, the plain JSON of `adapters/schema` (constructors
+and fields by name, so a changed event type does not read an old event as
+another constructor). A value without a version is version 1, as earlier
+layers stored it: the value format of the fixtures (the façade's codec of the
+event type, `eventCodec`; constructors by position), or the plain JSON when
+the event type has no codec. Read models, which can be rebuilt, are plain
+JSON. -/
 def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :=
   let hasQ := !m.readModels.isEmpty
+  "\n/** The version of the stored shape of events written now (ADR-0062). */\nexport const STORED_EVENT_VERSION = 2;\n" ++
+  "\n/** Events are stored with the version of their stored shape (ADR-0062).\n" ++
+  "- Version 2 (written now): `{\"v\": 2, \"event\": ...}`, the event as the plain JSON\n  of `adapters/schema`: constructors and fields by name.\n" ++
   (match eventCodec with
-   | some (enc, dec) =>
-     "\n/** Events are stored in the value format of the fixtures (the domain module's codec). */\n" ++
-     s!"const eventCodec: Codec<handler.Event> = \{\n  encode: (event) => domain.{enc}(event),\n  decode: (json) => \{\n    const decoded = domain.{dec}(json);\n" ++
-     "    if (decoded._tag !== \"Ok\") throw new Error(`a stored event does not have the expected shape: ${decoded.error}`);\n    return decoded.value;\n  },\n};\n"
-   | none => "\n/** Events are stored as the plain JSON of `adapters/schema` (the event type has no codec of its own). */\nconst eventCodec: Codec<handler.Event> = plainCodec(schema.event);\n") ++
-  (if eventCodec.isNone || hasQ then
-    "\nfunction plainCodec<T>(desc: PlainDesc): Codec<T> {\n  return {\n    encode: (value) => toPlain(desc, value),\n" ++
-    "    decode: (json) => {\n      const parsed = fromPlain(desc, json);\n      if (!parsed.ok) throw new Error(`a stored value does not have the expected shape: ${parsed.message}`);\n      return parsed.value as T;\n    },\n  };\n}\n"
-   else "") ++ "\n" ++
+   | some _ => "- A value without a version is version 1, as layers before ADR-0062 stored\n  it: the value format of the fixtures (the domain module's codec), where a\n  constructor is stored by its position only.\n"
+   | none => "- A value without a version is version 1, as layers before ADR-0062 stored\n  it: the plain JSON of `adapters/schema`.\n") ++
+  "A version this layer does not know is refused. Use it in your own event store\nadapter too, so that a changed event type does not read your events as\nother ones. */\n" ++
+  "export const storedEventCodec: Codec<handler.Event> = {\n  encode: (event) => ({ v: STORED_EVENT_VERSION, event: toPlain(schema.event, event) }),\n" ++
+  "  decode: (json) => {\n    if (typeof json === \"object\" && json !== null && !Array.isArray(json) && typeof (json as { readonly v?: unknown }).v === \"number\") {\n" ++
+  "      const o = json as { readonly [key: string]: unknown };\n" ++
+  "      if (o[\"v\"] !== STORED_EVENT_VERSION || Object.keys(o).length !== 2 || !(\"event\" in o)) {\n" ++
+  "        throw new Error(`a stored event has a version or shape this layer does not know: ${JSON.stringify(json).slice(0, 200)}`);\n      }\n" ++
+  "      return plainCodec<handler.Event>(schema.event).decode(o[\"event\"]);\n    }\n" ++
+  (match eventCodec with
+   | some (_, dec) =>
+     s!"    const decoded = domain.{dec}(json);\n" ++
+     "    if (decoded._tag !== \"Ok\") throw new Error(`a stored event (version 1) does not have the expected shape: ${decoded.error}`);\n    return decoded.value;\n"
+   | none => "    return plainCodec<handler.Event>(schema.event).decode(json);\n") ++
+  "  },\n};\n" ++
+  "\nfunction plainCodec<T>(desc: PlainDesc): Codec<T> {\n  return {\n    encode: (value) => toPlain(desc, value),\n" ++
+  "    decode: (json) => {\n      const parsed = fromPlain(desc, json);\n      if (!parsed.ok) throw new Error(`a stored value does not have the expected shape: ${parsed.message}`);\n      return parsed.value as T;\n    },\n  };\n}\n\n" ++
   "export interface SqliteStores {\n  readonly events: SqliteEventStore<handler.Event>;\n" ++
   (if hasQ then "  readonly readModels: ReadModelStores;\n  readonly checkpoints: SqliteCheckpointStore;\n" else "") ++ "}\n\n" ++
   "/** The stores over a SQLite database (ADR-0057): pass them to `createController`" ++ (if hasQ then "\nand `createDispatcher`" else "") ++ ". Creates the tables that do not exist yet. `db` is a\n`DatabaseSync` of `node:sqlite` or anything of that shape; open it with a busy\ntimeout." ++ (if hasQ then " Read models are stored as the plain JSON of `adapters/schema`." else "") ++ " */\n" ++
-  "export function sqliteStores(db: SqliteDatabase): SqliteStores {\n  createSchema(db);\n  return {\n    events: new SqliteEventStore<handler.Event>(db, eventCodec),\n" ++
+  "export function sqliteStores(db: SqliteDatabase): SqliteStores {\n  createSchema(db);\n  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodec),\n" ++
   (if hasQ then "    readModels: {\n" ++
     String.join (m.readModels.map fun r => s!"      {r.name}: new SqliteReadModelStore(db, {q r.name}, plainCodec(schema.readModels[{q r.name}] as PlainDesc)),\n") ++
     "    },\n    checkpoints: new SqliteCheckpointStore(db),\n" else "") ++
@@ -948,7 +964,7 @@ def main (m : Model) (eventCodec : Option (String × String)) : String :=
   String.join (m.queries.map fun (_, x) => s!"import \{ {capFirst x.name}Interactor } from \"./application/queries/{snake x.name}.js\";\n") ++
   s!"import \{ {S}Controller } from \"./adapters/controllers/{m.stem}_controller.js\";\n" ++
   "import { InMemoryEventStore } from \"./adapters/gateways/in_memory_event_store.js\";\n" ++
-  (if eventCodec.isNone || hasQ then "import { fromPlain, toPlain, type PlainDesc } from \"./adapters/plain_json.js\";\nimport * as schema from \"./adapters/schema.js\";\n" else "") ++
+  "import { fromPlain, toPlain, type PlainDesc } from \"./adapters/plain_json.js\";\nimport * as schema from \"./adapters/schema.js\";\n" ++
   "import { createSchema, type Codec, type SqliteDatabase } from \"./adapters/gateways/sqlite.js\";\n" ++
   "import { SqliteEventStore } from \"./adapters/gateways/sqlite_event_store.js\";\n" ++
   (if hasQ then "import { SqliteCheckpointStore } from \"./adapters/gateways/sqlite_checkpoint_store.js\";\nimport { SqliteReadModelStore } from \"./adapters/gateways/sqlite_read_model_store.js\";\n" else "") ++
@@ -1815,16 +1831,31 @@ def sqliteCheckpointStore (m : Model) : String :=
   header m "Gateway: a checkpoint store over SQLite (ADR-0057)." ++ future ++ (include_str "cleanarch/sqlite_checkpoint_store.py")
 
 /-- The part of `main` that wires the SQLite gateways; see `TS.sqliteWiring`
-for what is stored in which format. -/
+for what is stored in which format (ADR-0062: events with the version of
+their stored shape). -/
 def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :=
   let hasQ := !m.readModels.isEmpty
-  let (enc, dec) := match eventCodec with
-    | some (enc, dec) => (s!"domain.{enc}", s!"domain.{dec}")
-    | none => ("lambda event: to_plain(schema.EVENT, event)", "lambda stored: from_plain(schema.EVENT, stored)")
+  let (enc, dec) := ("encode_stored_event", "decode_stored_event")
+  "\n\nSTORED_EVENT_VERSION = 2\n\"\"\"The version of the stored shape of events written now (ADR-0062).\"\"\"\n\n\n" ++
+  "def encode_stored_event(event: handler.Event) -> Any:\n" ++
+  "    \"\"\"Events are stored with the version of their stored shape (ADR-0062).\n" ++
+  "    Version 2 (written now): {\"v\": 2, \"event\": ...}, the event as the plain JSON\n    of `adapters/schema`: constructors and fields by name. Use it (and\n    `decode_stored_event`) in your own event store adapter too, so that a changed\n    event type does not read your events as other ones.\"\"\"\n" ++
+  "    return {\"v\": STORED_EVENT_VERSION, \"event\": to_plain(schema.EVENT, event)}\n\n\n" ++
+  "def decode_stored_event(stored: Any) -> handler.Event:\n" ++
+  (match eventCodec with
+   | some _ => "    \"\"\"A stored event (see `encode_stored_event`). A value without a version is version 1,\n    as layers before ADR-0062 stored it: the value format of the fixtures (the\n    domain module's codec), where a constructor is stored by its position only.\n    A version this layer does not know is refused.\"\"\"\n"
+   | none => "    \"\"\"A stored event (see `encode_stored_event`). A value without a version is version 1,\n    as layers before ADR-0062 stored it: the plain JSON of `adapters/schema`.\n    A version this layer does not know is refused.\"\"\"\n") ++
+  "    if type(stored) is dict and type(stored.get(\"v\")) is int:\n" ++
+  "        if stored[\"v\"] != STORED_EVENT_VERSION or len(stored) != 2 or \"event\" not in stored:\n" ++
+  "            raise ValueError(\"a stored event has a version or shape this layer does not know: \" + json.dumps(stored)[:200])\n" ++
+  "        event: handler.Event = from_plain(schema.EVENT, stored[\"event\"])\n        return event\n" ++
+  (match eventCodec with
+   | some (_, d) => s!"    return domain.{d}(stored)\n"
+   | none => "    old: handler.Event = from_plain(schema.EVENT, stored)\n    return old\n") ++
   "\n\n@dataclass(frozen=True)\nclass SqliteStores:\n    events: SqliteEventStore[handler.Event]\n" ++
   (if hasQ then "    read_models: ReadModelStores\n    checkpoints: SqliteCheckpointStore\n" else "") ++
   "\n\ndef sqlite_stores(connection: Connection) -> SqliteStores:\n" ++
-  "    \"\"\"The stores over a SQLite database (ADR-0057): pass them to `create_controller`" ++ (if hasQ then "\n    and `create_dispatcher`" else "") ++ ". Creates the tables that do not exist yet. Open\n    `connection` with `adapters.gateways.sqlite.connect`. Events are stored in\n    " ++ (if eventCodec.isSome then "the value format of the fixtures (the domain module's codec)" else "the plain JSON of `adapters/schema`") ++ (if hasQ then ";\n    read models as the plain JSON of `adapters/schema`" else "") ++ ".\"\"\"\n" ++
+  "    \"\"\"The stores over a SQLite database (ADR-0057): pass them to `create_controller`" ++ (if hasQ then "\n    and `create_dispatcher`" else "") ++ ". Creates the tables that do not exist yet. Open\n    `connection` with `adapters.gateways.sqlite.connect`. Events are stored\n    with the version of their stored shape (ADR-0062; see `encode_stored_event`)" ++ (if hasQ then ";\n    read models as the plain JSON of `adapters/schema`" else "") ++ ".\"\"\"\n" ++
   "    create_schema(connection)\n    return SqliteStores(\n" ++
   "        events=SqliteEventStore(connection, " ++ enc ++ ", " ++ dec ++ "),\n" ++
   (if hasQ then "        read_models=ReadModelStores(\n" ++
@@ -1835,15 +1866,15 @@ def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :
 def main (m : Model) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
-  header m "Composition root: the only module that knows every layer." ++ future ++ "from dataclasses import dataclass\nfrom typing import Optional\n\n" ++
-  (if eventCodec.isNone || hasQ then "from .adapters import schema\n" else "") ++
+  header m "Composition root: the only module that knows every layer." ++ future ++ "import json\nfrom dataclasses import dataclass\nfrom typing import Any, Optional\n\n" ++
+  "from .adapters import schema\n" ++
   s!"from .adapters.controllers.{m.stem}_controller import {S}Controller, UseCases\nfrom .adapters.gateways.in_memory_event_store import InMemoryEventStore\n" ++
   (if hasQ then "from .adapters.gateways.in_memory_checkpoint_store import InMemoryCheckpointStore\nfrom .adapters.gateways.in_memory_read_model_store import InMemoryReadModelStore\n" else "") ++
   "from .adapters.gateways.sqlite import Connection, create_schema\n" ++
   (if hasQ then "from .adapters.gateways.sqlite_checkpoint_store import SqliteCheckpointStore\n" else "") ++
   "from .adapters.gateways.sqlite_event_store import SqliteEventStore\n" ++
   (if hasQ then "from .adapters.gateways.sqlite_read_model_store import SqliteReadModelStore\n" else "") ++
-  (if eventCodec.isNone || hasQ then "from .adapters.plain_json import from_plain, to_plain\n" else "") ++
+  "from .adapters.plain_json import from_plain, to_plain\n" ++
   "from .application import command_handler as handler\n" ++
   (if hasQ then "from .application.dispatcher import Dispatcher\nfrom .application.ports.checkpoint_store import CheckpointStore\n" else "") ++
   "from .application.ports.event_store import EventStore\n" ++

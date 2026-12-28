@@ -1,0 +1,335 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// ADR-0062: stored events read by a layer whose event type has changed. A
+// small account spec (deposited (amount) | withdrew (amount) | closed) is
+// changed in the ways of the ADR's investigation; a layer is generated from
+// the first version and from each changed one, in TypeScript and Python. The
+// first version writes a SQLite file, the changed one reads it.
+//
+// Events written now carry the version of their stored shape and name their
+// constructors and fields, so a changed layer never reads an old event as
+// another one: every aggregate is read either as it was written or not at all
+// (the read fails). Before ADR-0062 constructors were stored by position, and
+// reordering, inserting or splitting constructors read old events silently as
+// other constructors. Rows written that way (version 1, without a version)
+// are still read, and appended to; a changed layer still reads them by
+// position (known: ADR-0062 leaves that to upcasts).
+func TestStoredEventShapeChanges(t *testing.T) {
+	root := repoRoot(t)
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	diff := filepath.Join(root, "tests", "differential")
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	for name, v := range eventShapeVariants {
+		dir := filepath.Join(ws, name)
+		if err := os.MkdirAll(filepath.Join(dir, "spec"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		os.WriteFile(filepath.Join(dir, "spec", "Acct.lean"), []byte(v.spec()), 0o644)
+		os.WriteFile(filepath.Join(dir, "domainc.toml"), []byte(eventShapeToml+v.toml), 0o644)
+		t.Chdir(dir)
+		for _, c := range [][]string{
+			{"generate", "--arch", "clean", "--out", "ts"},
+			{"generate", "--arch", "clean", "--target", "python", "--out", "acct_py"},
+		} {
+			if code, msg := runCLIHere(t, c...); code != 0 {
+				t.Fatalf("%s %v: %d\n%s", name, c, code, msg)
+			}
+		}
+		os.Remove(filepath.Join(dir, "ts", "domainc-manifest.json"))
+	}
+	t.Chdir(ws)
+	// one compilation for every layer (strict, as for every generated layer)
+	cfg, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "cleanarch", "tsconfig.json"))
+	cfgs := strings.Replace(strings.Replace(string(cfg), `"rootDir": "gen"`, `"rootDir": "."`, 1), `["gen/**/*.ts"]`, `["*/ts/**/*.ts"]`, 1)
+	if cfgs == string(cfg) {
+		t.Fatal("the tsconfig of the clean architecture tests has changed")
+	}
+	os.WriteFile(filepath.Join(ws, "tsconfig.json"), []byte(cfgs), 0o644)
+	run(t, ws, tsc, "-p", filepath.Join(ws, "tsconfig.json"))
+
+	type line = map[string]any
+	// one phase by the layer of `variant` in `lang` on `db`
+	phase := func(lang, variant, db, what string) []line {
+		var cmd *exec.Cmd
+		if lang == "typescript" {
+			cmd = exec.Command("node", filepath.Join(diff, "event_shapes.mjs"), filepath.Join(ws, "dist", variant, "ts"), db, what)
+		} else {
+			cmd = exec.Command("python3", "-I", "-B", filepath.Join(diff, "event_shapes.py"), filepath.Join(ws, variant), "acct_py", db, what)
+		}
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		o, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("%s %s %s: %v\n%s", lang, variant, what, err, stderr.String())
+		}
+		var ls []line
+		for _, s := range strings.Split(strings.TrimSpace(string(o)), "\n") {
+			var l line
+			if err := json.Unmarshal([]byte(s), &l); err != nil {
+				t.Fatalf("%s %s %s: %v: %s", lang, variant, what, err, s)
+			}
+			ls = append(ls, l)
+		}
+		return ls
+	}
+	step := func(ls []line, kind, id string) any {
+		for _, l := range ls {
+			if l["step"] == kind && (id == "" || l["id"] == id) {
+				return l["r"]
+			}
+		}
+		t.Fatalf("no %s %s in %v", kind, id, ls)
+		return nil
+	}
+	thrown := func(r any) bool { m, ok := r.(map[string]any); return ok && m["thrown"] == true }
+	ids := []string{"a1", "a2", "a3"}
+	reads := map[string]map[string][]line{} // language -> case -> read
+	for _, lang := range []string{"typescript", "python"} {
+		reads[lang] = map[string][]line{}
+		fresh := func() string { return filepath.Join(t.TempDir(), "app.db") }
+		// the first version reading what it wrote: what every aggregate is
+		db := fresh()
+		for _, l := range phase(lang, "v1", db, "write") {
+			if l["status"] != "accepted" {
+				t.Fatalf("%s: the first version did not accept its commands: %v", lang, l)
+			}
+		}
+		base := phase(lang, "v1", db, "read")
+		reads[lang]["v1"] = base
+		for name, v := range eventShapeVariants {
+			if name == "v1" {
+				continue
+			}
+			db := fresh()
+			phase(lang, "v1", db, "write")
+			got := phase(lang, name, db, "read")
+			reads[lang][name] = got
+			for _, id := range ids {
+				r, want := step(got, "events", id), step(base, "events", id)
+				fails := strings.Contains(" "+v.fails+" ", " "+id+" ")
+				switch {
+				case thrown(r) && fails:
+					if !thrown(step(got, "deposit", id)) {
+						t.Errorf("%s %s: %s cannot be read, but a command on it did not fail", lang, name, id)
+					}
+				case thrown(r):
+					t.Errorf("%s %s: %s cannot be read; expected to be read as written", lang, name, id)
+				case !reflect.DeepEqual(r, want):
+					t.Errorf("%s %s: %s READ AS OTHER EVENTS (silently):\n  written: %v\n  read:    %v", lang, name, id, want, r)
+				case fails:
+					t.Errorf("%s %s: %s was read as written; expected the read to fail", lang, name, id)
+				}
+			}
+			if v.fails == "" {
+				if rb := step(got, "rebuild", ""); thrown(rb) {
+					t.Errorf("%s %s: the rebuild failed", lang, name)
+				}
+				if v.sameMeaning {
+					for _, id := range ids {
+						if !reflect.DeepEqual(step(got, "query", id), step(base, "query", id)) {
+							t.Errorf("%s %s: query on %s after the rebuild: %v, want %v", lang, name, id, step(got, "query", id), step(base, "query", id))
+						}
+					}
+				}
+			} else if rb := step(got, "rebuild", ""); !thrown(rb) {
+				t.Errorf("%s %s: the rebuild did not fail", lang, name)
+			}
+		}
+		// rows written before ADR-0062 (version 1): read and appended to by the
+		// first version; a file then holds both shapes, and is read again
+		db = fresh()
+		phase(lang, "v1", db, "write")
+		phase(lang, "v1", db, "legacy")
+		legacy := phase(lang, "v1", db, "read")
+		reads[lang]["legacy"] = legacy
+		if !reflect.DeepEqual(legacy, base) {
+			t.Errorf("%s: rows of version 1 read by the first version:\n  %v\nwant\n  %v", lang, legacy, base)
+		}
+		// the first read appended a deposit of 1 (version 2) where it was accepted
+		again := phase(lang, "v1", db, "read")
+		for _, id := range ids {
+			want := step(base, "events", id).([]any)
+			if d, ok := step(legacy, "deposit", id).(map[string]any); ok && d["status"] == "accepted" {
+				want = append(append([]any{}, want...), map[string]any{"kind": "deposited", "amount": "1"})
+			}
+			if !reflect.DeepEqual(step(again, "events", id), want) {
+				t.Errorf("%s: a file with rows of both versions, %s: %v, want %v", lang, id, step(again, "events", id), want)
+			}
+		}
+		// known (ADR-0062): rows of version 1 are still read by position
+		db = fresh()
+		phase(lang, "v1", db, "write")
+		phase(lang, "v1", db, "legacy")
+		old := phase(lang, "ctor_reordered", db, "read")
+		reads[lang]["legacy reordered"] = old
+		if first := step(old, "events", "a1"); thrown(first) || first.([]any)[0].(map[string]any)["kind"] != "withdrew" {
+			t.Errorf("%s: rows of version 1 read by the reordered version: %v; expected the known misreading (deposited read as withdrew)", lang, first)
+		}
+	}
+	// the two languages behave the same
+	for name, ts := range reads["typescript"] {
+		if !reflect.DeepEqual(ts, reads["python"][name]) {
+			t.Errorf("%s: TypeScript and Python differ:\n  typescript: %v\n  python:     %v", name, ts, reads["python"][name])
+		}
+	}
+}
+
+// One version of the account spec: the event type and what depends on it.
+type eventShapeVariant struct {
+	event, evolve, dep, wd string
+	extra, tail, toml      string // declarations after the event type; at the end; more of domainc.toml
+	fails                  string // the aggregates whose events cannot be read (space separated); empty: all are read as written
+	sameMeaning            bool   // the read model means the same (queries after the rebuild equal the first version's)
+}
+
+const eventShapeBaseEvent = "inductive Event where\n  | deposited (amount : Nat)\n  | withdrew (amount : Nat)\n  | closed\n  deriving DecidableEq, Repr"
+const eventShapeBaseEvolve = "  | .deposited a => { balance := s.balance + a, closed := s.closed }\n  | .withdrew a => { balance := s.balance - a, closed := s.closed }\n  | .closed => { balance := s.balance, closed := true }"
+
+func (v eventShapeVariant) spec() string {
+	or := func(s, d string) string {
+		if s == "" {
+			return d
+		}
+		return s
+	}
+	evType := "Event"
+	if strings.Contains(v.extra, "EventV2") {
+		evType = "EventV2"
+	}
+	return strings.NewReplacer(
+		"EVENT", or(v.event, eventShapeBaseEvent), "EXTRA", v.extra, "EVOLVE", or(v.evolve, eventShapeBaseEvolve),
+		"DEP", or(v.dep, ".deposited c.amount"), "WD", or(v.wd, ".withdrew c.amount"), "EVTYPE", evType, "TAIL", v.tail,
+	).Replace(`import DomainC.Model.DataDecider
+namespace Acct
+open DomainC
+
+structure State where
+  balance : Nat
+  closed : Bool
+  deriving DecidableEq, Repr
+
+inductive Op where | deposit | withdraw | close
+  deriving DecidableEq, Repr
+
+structure Command where
+  op : Op
+  amount : Nat
+  deriving DecidableEq, Repr
+
+EVENT
+EXTRA
+inductive Error where | zero | insufficient | isClosed
+  deriving DecidableEq, Repr
+
+def initial : State := { balance := 0, closed := false }
+
+def decide (s : State) (c : Command) : Except Error (List EVTYPE) :=
+  if s.closed then .error .isClosed
+  else match c.op with
+    | .deposit => if c.amount = 0 then .error .zero else .ok [DEP]
+    | .withdraw => if c.amount = 0 then .error .zero else if s.balance < c.amount then .error .insufficient else .ok [WD]
+    | .close => .ok [.closed]
+
+def evolve (s : State) (e : EVTYPE) : State :=
+  match e with
+EVOLVE
+
+def replay (h : List EVTYPE) : State := h.foldl (fun s e => evolve s e) initial
+
+def balanceOf (s : State) : Nat := s.balance
+
+def decider : DataDecider State Command Error EVTYPE := ⟨initial, decide, evolve⟩
+
+theorem replay_eq (h : List EVTYPE) : replay h = decider.replay h := rfl
+TAIL
+end Acct
+`)
+}
+
+const eventShapeToml = `schema_version = 1
+[project]
+root = "."
+entry = "Acct"
+[compiler]
+verification = "strict"
+[output]
+target = "typescript"
+dir = "generated"
+[trust]
+run_project_lean = true
+[[domain]]
+name = "Acct"
+module = "Acct"
+source = "spec/Acct.lean"
+data_decider = true
+safety = ["Acct.replay_eq"]
+ir_decls = ["Acct.initial", "Acct.decide", "Acct.evolve", "Acct.replay", "Acct.balanceOf"]
+projections = ["acct", "Acct.initial", "Acct.evolve"]
+queries = ["acct", "Acct.balanceOf"]
+`
+
+var eventShapeVariants = map[string]eventShapeVariant{
+	"v1": {sameMeaning: true},
+	"field_added": {event: strings.Replace(eventShapeBaseEvent, "deposited (amount : Nat)", "deposited (amount : Nat) (note : Nat)", 1),
+		evolve: strings.Replace(eventShapeBaseEvolve, ".deposited a =>", ".deposited a _ =>", 1), dep: ".deposited c.amount 0", fails: "a1 a2 a3"},
+	"field_removed": {event: strings.Replace(eventShapeBaseEvent, "withdrew (amount : Nat)", "withdrew", 1),
+		evolve: strings.Replace(eventShapeBaseEvolve, ".withdrew a => { balance := s.balance - a,", ".withdrew => { balance := s.balance,", 1), wd: ".withdrew", fails: "a1"},
+	"field_renamed": {event: strings.Replace(eventShapeBaseEvent, "deposited (amount : Nat)", "deposited (value : Nat)", 1), fails: "a1 a2 a3"},
+	// the amount becomes an Int: the stored decimal is read as the same number
+	"field_type": {event: strings.Replace(eventShapeBaseEvent, "deposited (amount : Nat)", "deposited (amount : Int)", 1),
+		evolve: strings.Replace(eventShapeBaseEvolve, ".deposited a => { balance := s.balance + a,", ".deposited _ => { balance := s.balance,", 1), dep: ".deposited (Int.ofNat c.amount)"},
+	"ctor_added_last": {event: strings.Replace(eventShapeBaseEvent, "  | closed\n", "  | closed\n  | reopened\n", 1),
+		evolve: eventShapeBaseEvolve + "\n  | .reopened => { balance := s.balance, closed := false }", sameMeaning: true},
+	"ctor_added_first": {event: strings.Replace(eventShapeBaseEvent, "  | deposited", "  | opened\n  | deposited", 1),
+		evolve: "  | .opened => s\n" + eventShapeBaseEvolve, sameMeaning: true},
+	// before ADR-0062: the withdrawal was read as a fee
+	"ctor_added_middle": {event: strings.Replace(eventShapeBaseEvent, "  | withdrew", "  | fee (amount : Nat)\n  | withdrew", 1),
+		evolve: strings.Replace(eventShapeBaseEvolve, "  | .withdrew", "  | .fee a => { balance := s.balance - a, closed := s.closed }\n  | .withdrew", 1), sameMeaning: true},
+	"ctor_removed": {event: strings.Replace(eventShapeBaseEvent, "  | withdrew (amount : Nat)\n", "", 1),
+		evolve: strings.Replace(eventShapeBaseEvolve, "  | .withdrew a => { balance := s.balance - a, closed := s.closed }\n", "", 1), wd: ".closed", fails: "a1"},
+	// before ADR-0062: the withdrawal was read as a deposit by card (balance 12 -> 19)
+	"ctor_split": {event: strings.Replace(eventShapeBaseEvent, "  | deposited (amount : Nat)", "  | depositedCash (amount : Nat)\n  | depositedCard (amount : Nat)", 1),
+		evolve: strings.Replace(eventShapeBaseEvolve, "  | .deposited a => { balance := s.balance + a, closed := s.closed }", "  | .depositedCash a => { balance := s.balance + a, closed := s.closed }\n  | .depositedCard a => { balance := s.balance + a, closed := s.closed }", 1),
+		dep:    ".depositedCash c.amount", fails: "a1 a2 a3"},
+	// before ADR-0062: deposits read as withdrawals and the reverse (balance 12 -> 1)
+	"ctor_reordered": {event: "inductive Event where\n  | withdrew (amount : Nat)\n  | deposited (amount : Nat)\n  | closed\n  deriving DecidableEq, Repr", sameMeaning: true},
+	// before ADR-0062 read as written (the name was not stored); now refused
+	"ctor_renamed": {event: strings.ReplaceAll(eventShapeBaseEvent, "deposited", "credited"), evolve: strings.ReplaceAll(eventShapeBaseEvolve, ".deposited", ".credited"),
+		dep: ".credited c.amount", fails: "a1 a2 a3"},
+	// ADR-0028's advice: the old Event kept as version 1, a reordered EventV2
+	// with a proved upcast. Before ADR-0062 the layer did not use the upcast
+	// and read old events by position (balance 12 -> 1)
+	"advice": {extra: `
+inductive EventV2 where
+  | withdrew (amount : Nat)
+  | deposited (amount : Nat)
+  | closed
+  deriving DecidableEq, Repr
+
+def upcast (e : Event) : EventV2 :=
+  match e with
+  | .deposited a => .deposited a
+  | .withdrew a => .withdrew a
+  | .closed => .closed
+
+`, tail: `
+def replayV1 (h : List Event) : State := h.foldl (fun s e => evolve s (upcast e)) initial
+
+theorem upcast_compatible (h : List Event) : replay (h.map upcast) = replayV1 h := by
+  simp [replay, replayV1, List.foldl_map]
+`, toml: "event_schemas = [\"Acct.Event\", \"Acct.EventV2\"]\nupcasts = [\"Acct.upcast_compatible\"]\n", sameMeaning: true},
+}
