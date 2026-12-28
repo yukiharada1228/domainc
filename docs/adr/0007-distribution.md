@@ -35,3 +35,8 @@ GoReleaser による CLI 配布、Lean worker のプラットフォーム別配�
 ## 追記: checksum の negative test（#264）
 - 問題: install-smoke は `.sha256` を照合していたが、変えたアーカイブを拒否することを確かめるテストがなかった。package.sh の冒頭コメントは、作っていない `SHA256SUMS` と書いていた
 - 決定: check.sh は、1 バイト足したアーカイブ（gzip としては読める）を install-smoke が checksum の不一致で拒否することを確かめる。コメントは実物（アーカイブの横の `.tar.gz.sha256`）に合わせる。checksum の形式は変えない
+
+## 追記: 報告窓口と対応する版（#277、2026-12-28 所有者決定）
+- 脆弱性の報告窓口は、GitHub の Private vulnerability reporting とする。個人のメールアドレスは出さない。リポジトリでこの機能を有効にするのは所有者の操作（2026-12-28 時点では無効）
+- 修正を出すのは最新のリリースだけとする。公開リリースが出るまでは `develop` だけが対象
+- SECURITY.md の「未設定」と下書きの注記を、この決定に書き換えた
