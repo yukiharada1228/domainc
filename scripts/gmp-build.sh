@@ -13,7 +13,9 @@ prefix="$root/compiler/.lake/gmp"
 src="$root/compiler/.lake/gmp-src"
 os="$(uname -s)"
 case "$os" in
-  Darwin) lib="libgmp.10.dylib"; cppflags="" ;;
+  # macOS: the oldest the Lean toolchain's own binaries support (minos 11.0),
+  # not the version of the machine that builds
+  Darwin) lib="libgmp.10.dylib"; cppflags=""; export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
   Linux) lib="libgmp.so.10"; cppflags="-include $root/scripts/gmp/glibc-compat.h" ;;
   *) echo "gmp-build: unsupported OS $os" >&2; exit 1 ;;
 esac
@@ -21,8 +23,8 @@ case "$prefix" in *" "*) echo "gmp-build: GMP's libtool cannot install into a pa
 # GMP 6.3.0's configure tests are not valid C23 (the default of GCC 15):
 # compile GMP as C17 with GNU extensions on every OS
 cc="${CC:-cc} -std=gnu17"
-settings="gmp $version sha256 $sha256 os $os shared-only generic-cpu cc[$cc] cppflags[$(sed "s|$root|ROOT|g" <<<"$cppflags")] compat[$(shasum -a 256 "$root/scripts/gmp/glibc-compat.h" | cut -d' ' -f1)]"
-if [ -f "$prefix/stamp" ] && [ "$(cat "$prefix/stamp")" = "$settings" ] && [ -f "$prefix/lib/$lib" ]; then
+settings="gmp $version build-info[1] sha256 $sha256 os $os shared-only generic-cpu cc[$cc] macos-min[${MACOSX_DEPLOYMENT_TARGET:-}] cppflags[$(sed "s|$root|ROOT|g" <<<"$cppflags")] compat[$(shasum -a 256 "$root/scripts/gmp/glibc-compat.h" | cut -d' ' -f1)]"
+if [ -f "$prefix/stamp" ] && [ "$(cat "$prefix/stamp")" = "$settings" ] && [ -f "$prefix/lib/$lib" ] && [ -f "$prefix/share/gmp/BUILD-INFO" ]; then
   echo "gmp-build: up to date ($prefix/lib/$lib)"; exit 0
 fi
 
@@ -53,5 +55,20 @@ fi
 ln -sf "$lib" "$prefix/lib/libgmp-domainc-link"
 mkdir -p "$prefix/share/gmp"
 cp COPYING.LESSERv3 COPYINGv3 COPYINGv2 "$prefix/share/gmp/"
+# #292: what the package says about this build (copied into the package
+# with scripts/gmp/NOTICE.md; license-check compares it with this script)
+{
+  printf 'name=GNU MP (GMP)\n'
+  printf 'version=%s\n' "$version"
+  printf 'license=LGPL-3.0-or-later OR GPL-2.0-or-later\n'
+  printf 'source=%s\n' "$tarball"
+  printf 'source-sha256=%s\n' "$sha256"
+  printf 'source-urls=%s\n' "${urls[*]}"
+  printf 'source-modified=no\n'
+  printf 'library=%s\n' "$lib"
+  printf 'linking=dynamic\n'
+  [ "$os" = Darwin ] && printf 'macos-deployment-target=%s\n' "$MACOSX_DEPLOYMENT_TARGET"
+  printf 'configure=--host=%s --build=%s --enable-shared --disable-static CC="%s" CPPFLAGS="%s"\n' "$host" "$host" "$cc" "$(sed "s|$root/||g" <<<"$cppflags")"
+} > "$prefix/share/gmp/BUILD-INFO"
 printf '%s\n' "$settings" > "$prefix/stamp"
 echo "gmp-build: built $prefix/lib/$lib (GMP $version, from $ok)"
