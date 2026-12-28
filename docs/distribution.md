@@ -44,6 +44,8 @@ gh attestation verify domainc-<版>-<os>-<arch>.tar.gz --repo yukiharada1228/dom
 ```
 `gh attestation verify` は、アーカイブがこのリポジトリの release workflow でビルドされたことを確かめます。チェックサムだけでは、チェックサムごと差し替えられた改ざんは防げません。
 
+## GMP（LGPL）
+worker は GMP を**動的に**リンクし、パッケージに共有ライブラリ（`compiler/.lake/gmp/lib/`）、ライセンス文、ソースの入手先と版（`third_party/gmp/`）を同梱する（ADR-0061、方針 B。2026-12-28 所有者承認）。利用者は、`third_party/gmp/NOTICE.md` の手順で libgmp を差し替えられる。`scripts/license-check.sh`（`scripts/gmp-check.sh`）が、動的リンク・同梱・差し替え・ライセンス文・SBOM をパッケージごとに確かめる。法的な確認はしていない（ADR-0061 の「不確かな点」）。
+
 ## 未実施
-- GMP（LGPL）の静的リンクに伴う義務の扱い（所有者の判断待ち。[docs/security/d15-inventory.md](security/d15-inventory.md)）
 - パッケージマネージャ（Homebrew など）での配布

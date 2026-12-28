@@ -15,7 +15,7 @@ domainc は業務ドメインの仕様から純粋関数・型・図・テスト
 - E2E で生成TSに `import`/`require(` が含まれないことを検査する。
 
 ## 所有者決定（2026-12-17）
-ライセンスは Apache-2.0 で承認。配布（署名・チャネル・GMP の LGPL 対応）は #25 で、配布時に改めて決める。
+ライセンスは Apache-2.0 で承認。配布（署名・チャネル・GMP の LGPL 対応）は #25 で、配布時に改めて決める。追記（2026-12-28）: 署名とチャネルは ADR-0007、GMP は ADR-0061（動的リンクと同梱）で決めた。
 
 ## 追記: ライセンスの一致の検査（#278）
 - `LICENSE`（Apache License 2.0）、パッケージに入れる `LICENSE`、SBOM の `metadata.component.licenses`（`Apache-2.0` だけ）が一致することを `scripts/license-check.sh` で確かめる。check.sh は、MIT を付けた SBOM と、`LICENSE` を書き換えたパッケージを拒否することも確かめる
