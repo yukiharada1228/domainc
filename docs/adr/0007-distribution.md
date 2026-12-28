@@ -1,6 +1,6 @@
 # ADR-0007: 配布方式（暫定）
 
-- 状態: 一部 Accepted（ローカルのパッケージ化・チェックサム・SBOM）。署名と配布チャネルは Proposed（所有者の判断待ち）
+- 状態: Accepted（ローカルのパッケージ化・チェックサム・SBOM。署名と配布チャネルは 2026-12-28 所有者決定、#279）。GMP（LGPL）の扱いは未決
 - 日付: 2026-12-16
 
 ## 現状（P0/P1）
@@ -40,3 +40,14 @@ GoReleaser による CLI 配布、Lean worker のプラットフォーム別配�
 - 脆弱性の報告窓口は、GitHub の Private vulnerability reporting とする。個人のメールアドレスは出さない。リポジトリでこの機能を有効にするのは所有者の操作（2026-12-28 時点では無効）
 - 修正を出すのは最新のリリースだけとする。公開リリースが出るまでは `develop` だけが対象
 - SECURITY.md の「未設定」と下書きの注記を、この決定に書き換えた
+
+## 追記: リリース用の workflow と署名（#279、2026-12-28 所有者決定）
+- 配布チャネルは GitHub Releases。GoReleaser は使わない（成果物に Lean の worker と `.olean` が入り、Go のバイナリだけの形に合わないため）。`scripts/package.sh` を GitHub Actions の matrix（ubuntu-latest、macos-latest）で動かす
+- 署名は GitHub artifact attestation（`actions/attest-build-provenance@v4`）。長期の鍵を持たず、OIDC トークンで Sigstore に署名する。利用者は `gh attestation verify` で確かめる
+- `.github/workflows/release.yml`:
+  - `v*` の tag: package（両 OS、license-check と install-smoke を含む）→ attest → **draft** の Release（gh CLI）。tag が CLI の版と違えば失敗する
+  - workflow_dispatch: package だけ（成果物は workflow の artifact）。attest も Release もしない
+  - 権限は job ごと。既定は `contents: read`、attest の job だけ `id-token: write` と `attestations: write`、release の job だけ `contents: write`。secret は使わない。`persist-credentials: false`
+  - 新しい action は `actions/attest-build-provenance@v4`、`actions/upload-artifact@v7`、`actions/download-artifact@v8`。既存の action と同じく、メジャーバージョンの tag で指定する（ADR-0041）
+- Release に添付するもの（利用者に公開する形式）: `domainc-<版>-<os>-<arch>.tar.gz`、その `.sha256`、`domainc-<版>-<os>-<arch>.sbom.cdx.json`（パッケージの中の `sbom.cdx.json` と同じ内容）
+- tag を打つことと、draft を公開することは所有者が行う
