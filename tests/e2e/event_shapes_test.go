@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +30,7 @@ import (
 func TestStoredEventShapeChanges(t *testing.T) {
 	var names []string
 	for name := range eventShapeVariants {
-		if name != "v1_schemas" && name != "advice_renamed" {
+		if name != "v1_schemas" && name != "advice_renamed" && name != "changed_schemas" {
 			names = append(names, name)
 		}
 	}
@@ -43,7 +44,7 @@ func TestStoredEventShapeChanges(t *testing.T) {
 // schemas, or knows only earlier ones, refuses them. (A test of its own so
 // that neither test is heavy: ADR-0060.)
 func TestStoredEventSchemas(t *testing.T) {
-	storedEventShapes(t, []string{"v1", "v1_schemas", "advice", "advice_renamed"}, true)
+	storedEventShapes(t, []string{"v1", "v1_schemas", "advice", "advice_renamed", "changed_schemas"}, true)
 }
 
 // storedEventShapes generates the layers of the variants named (v1 among
@@ -74,6 +75,31 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 			}
 		}
 		os.Remove(filepath.Join(dir, "ts", "domainc-manifest.json"))
+		// ADR-0062: the fingerprints the layers embed are the manifest's
+		if schemas && strings.Contains(v.toml, "event_schemas") {
+			var mf struct {
+				EventSchemas []struct {
+					Version int    `json:"version"`
+					SHA256  string `json:"sha256"`
+				} `json:"eventSchemas"`
+			}
+			raw, _ := os.ReadFile(filepath.Join(dir, "acct_py", "domainc-manifest.json"))
+			if err := json.Unmarshal(raw, &mf); err != nil || len(mf.EventSchemas) == 0 {
+				t.Fatalf("%s: no event schemas in the manifest: %v\n%s", name, err, raw)
+			}
+			ts, _ := os.ReadFile(filepath.Join(dir, "ts", "main.ts"))
+			py, _ := os.ReadFile(filepath.Join(dir, "acct_py", "main.py"))
+			k := strings.Count(string(ts), "sha256: \"")
+			if k == 0 || k > len(mf.EventSchemas) || strings.Count(string(py), "EventSchemaFingerprint(") != k {
+				t.Errorf("%s: %d fingerprints in main.ts; the manifest has %d versions", name, k, len(mf.EventSchemas))
+			}
+			for _, e := range mf.EventSchemas[:k] {
+				if !strings.Contains(string(ts), fmt.Sprintf("{ version: %d, type: ", e.Version)) || !strings.Contains(string(ts), fmt.Sprintf("sha256: %q", e.SHA256)) ||
+					!strings.Contains(string(py), fmt.Sprintf("EventSchemaFingerprint(%d, ", e.Version)) || !strings.Contains(string(py), fmt.Sprintf("%q),", e.SHA256)) {
+					t.Errorf("%s: the fingerprint of version %d in the manifest (%s) is not the one the layers embed", name, e.Version, e.SHA256)
+				}
+			}
+		}
 	}
 	t.Chdir(ws)
 	// the Python layers storing events in version 3 (one schema; two, with the
@@ -139,6 +165,8 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 		return nil
 	}
 	thrown := func(r any) bool { m, ok := r.(map[string]any); return ok && m["thrown"] == true }
+	// the layer refused the database when it opened it (ADR-0062: fingerprints)
+	refused := func(ls []line) bool { return len(ls) == 1 && ls[0]["step"] == "open" && thrown(ls[0]["r"]) }
 	ids := []string{"a1", "a2", "a3"}
 	// The read phase damages every read model before it rebuilds them (the
 	// position 100 past the stream; "held": the queries then). A rebuild
@@ -259,11 +287,18 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 				}
 				rebuilt(lang, "schemas "+c.name, got, "")
 			}
-			// refused, not misread: version 3 by a layer that does not know the
-			// event schemas, and a later schema by a layer of an earlier one
-			for _, c := range [][2]string{{"v1_schemas", "v1"}, {"advice", "v1_schemas"}} {
+			// refused, not misread: a layer that does not know the event
+			// schemas, a layer of an earlier schema, and a layer whose schema 1
+			// has another type refuse the database when they open it (the
+			// fingerprints recorded); without the fingerprints (a file of a
+			// layer before them) every event read fails
+			for _, c := range [][2]string{{"v1_schemas", "v1"}, {"advice", "v1_schemas"}, {"v1_schemas", "changed_schemas"}} {
 				db := fresh()
 				phase(lang, c[0], db, "write")
+				if got := phase(lang, c[1], db, "read"); !refused(got) {
+					t.Errorf("%s: a database written by %s, opened by %s: %v; expected the layer to refuse it", lang, c[0], c[1], got)
+				}
+				phase(lang, c[0], db, "forget")
 				got := phase(lang, c[1], db, "read")
 				reads[lang]["refused "+c[0]+" by "+c[1]] = got
 				for _, id := range ids {
@@ -274,6 +309,16 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 				if !thrown(step(got, "rebuild", "")) {
 					t.Errorf("%s: events written by %s, the rebuild by %s did not fail", lang, c[0], c[1])
 				}
+			}
+			// a file without the table of fingerprints is opened, and recorded
+			db = fresh()
+			phase(lang, "v1_schemas", db, "write")
+			phase(lang, "v1_schemas", db, "forget")
+			if got := phase(lang, "v1_schemas", db, "read"); !reflect.DeepEqual(got, own) {
+				t.Errorf("%s: a file without fingerprints read by v1_schemas:\n  %v\nwant\n  %v", lang, got, own)
+			}
+			if got := phase(lang, "changed_schemas", db, "read"); !refused(got) {
+				t.Errorf("%s: a file whose fingerprints were recorded again, opened by changed_schemas: %v; expected the layer to refuse it", lang, got)
 			}
 			continue
 		}
@@ -306,6 +351,20 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 		reads[lang]["legacy reordered"] = old
 		if first := step(old, "events", "a1"); thrown(first) || first.([]any)[0].(map[string]any)["kind"] != "withdrew" {
 			t.Errorf("%s: rows of version 1 read by the reordered version: %v; expected the known misreading (deposited read as withdrew)", lang, first)
+		}
+	}
+	// ADR-0062: the fingerprints are the same in both languages: what one
+	// records, the other accepts (or refuses) as its own would
+	if schemas {
+		for _, w := range [][2]string{{"typescript", "python"}, {"python", "typescript"}} {
+			db := filepath.Join(t.TempDir(), "app.db")
+			phase(w[0], "v1_schemas", db, "write")
+			if got := phase(w[1], "advice", db, "read"); !reflect.DeepEqual(got, reads[w[1]]["schemas advice"]) {
+				t.Errorf("fingerprints recorded by %s, opened by %s (advice):\n  %v\nwant\n  %v", w[0], w[1], got, reads[w[1]]["schemas advice"])
+			}
+			if got := phase(w[1], "changed_schemas", db, "read"); !refused(got) {
+				t.Errorf("fingerprints recorded by %s, opened by %s (changed_schemas): %v; expected the layer to refuse it", w[0], w[1], got)
+			}
 		}
 	}
 	// the two languages behave the same
@@ -451,6 +510,11 @@ var eventShapeVariants = map[string]eventShapeVariant{
 	// ADR-0062: the first version declaring its event schema: it stores events
 	// in version 3 with schema 1
 	"v1_schemas": {toml: "event_schemas = [\"Acct.Event\"]\n", sameMeaning: true},
+	// ADR-0062: schema 1 declared with another type (a field added): its
+	// fingerprint differs from the one v1_schemas records
+	"changed_schemas": {event: strings.Replace(eventShapeBaseEvent, "deposited (amount : Nat)", "deposited (amount : Nat) (note : Nat)", 1),
+		evolve: strings.Replace(eventShapeBaseEvolve, ".deposited a =>", ".deposited a _ =>", 1), dep: ".deposited c.amount 0",
+		toml: "event_schemas = [\"Acct.Event\"]\n", fails: "a1 a2 a3"},
 }
 
 // ADR-0028's advice: the old Event kept as schema 1, EventV2 (reordered; the

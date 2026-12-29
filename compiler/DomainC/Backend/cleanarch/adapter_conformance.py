@@ -13,6 +13,13 @@ class StoreSet:
     reopen: the same storage opened again, as a restarted process or a second
       connection would open it. Without it the durability checks are skipped,
       and the concurrent writers of the checks share one set of stores.
+    check_event_schemas: optional (ADR-0062): checks the event schema
+      fingerprints recorded in the storage against those given (versions 1 to
+      k, in order), records those missing, and raises, recording nothing, when
+      a version is recorded with another fingerprint or a version not given is
+      recorded. The generated SQLite stores do it when opened
+      (`check_event_schemas` of `adapters.gateways.sqlite`, with the layer's
+      `EVENT_SCHEMA_FINGERPRINTS`).
     """
 
     events: Any
@@ -20,6 +27,7 @@ class StoreSet:
     checkpoints: Any = None
     reopen: Optional[Callable[[], "StoreSet"]] = None
     close: Optional[Callable[[], None]] = None
+    check_event_schemas: Optional[Callable[[Sequence[EventSchemaFingerprint]], None]] = None
 
 
 # Makes new, empty stores. Called once per trace and once per check.
@@ -648,6 +656,75 @@ class _Guarded:
         return bool(self._inner.save(aggregate_id, expected_generation, expected_position, snapshot))
 
 
+def check_event_schema_fingerprints(subject: Subject = in_memory) -> Check:
+    """Only the check of the event schema fingerprints (ADR-0062; also part of
+    `check_adapters`), without the traces."""
+    checks: List[Check] = []
+    _fingerprint_check(subject, checks)
+    return checks[0]
+
+
+def _fingerprint_check(subject: Subject, checks: List[Check]) -> None:
+    """ADR-0062 (optional): the event schema fingerprints of the storage. Starts
+    from the layer's own (which the storage may have recorded when opened)."""
+    ident = "eventSchemas.fingerprints"
+    requirement = "event schemas: the storage records the fingerprints of the event schemas and refuses a layer whose schemas differ (optional; ADR-0062)"
+    s: Optional[StoreSet] = None
+    try:
+        s = _open(subject)
+        check = s.check_event_schemas
+        if check is None:
+            checks.append(Check(ident, requirement, "skipped", "the subject has no `check_event_schemas` (optional)"))
+        else:
+            own = list(EVENT_SCHEMA_FINGERPRINTS)
+            later = EventSchemaFingerprint(len(own) + 1, "Later", "1" * 64)
+
+            def accepts(fs: Sequence[EventSchemaFingerprint], what: str) -> None:
+                try:
+                    check(fs)
+                except Exception as ex:  # noqa: BLE001 - a refusal is what is reported
+                    raise _Mismatch("%s: refused (%r)" % (what, ex))
+
+            def refuses(fs: Sequence[EventSchemaFingerprint], what: str, on: Callable[[Sequence[EventSchemaFingerprint]], None]) -> None:
+                try:
+                    on(fs)
+                except Exception:  # noqa: BLE001 - any refusal will do
+                    return
+                raise _Mismatch(what)
+
+            accepts(own, "the layer's own event schemas")
+            accepts(own, "the layer's own event schemas, again")
+            if own:
+                refuses([own[0]._replace(sha256="2" * 64)] + own[1:], "version 1 with another fingerprint was accepted", check)
+                accepts(own, "the layer's own event schemas after a refused fingerprint (was it recorded?)")
+            accepts(own + [later], "a later version (a layer of a later schema)")
+            refuses(own, "a storage with a version the layer does not know recorded was accepted", check)
+            refuses(own + [later._replace(sha256="3" * 64)], "the later version with another fingerprint was accepted", check)
+            if s.reopen is not None:
+                # the storage may refuse the reopening itself (the generated
+                # SQLite stores check the layer's own fingerprints when opened):
+                # it kept them
+                try:
+                    reopened: Optional[StoreSet] = s.reopen()
+                except Exception:  # noqa: BLE001 - a refusal when opening
+                    reopened = None
+                if reopened is not None:
+                    if reopened.check_event_schemas is not None:
+                        refuses(own, "after reopening, the recorded fingerprints are lost", reopened.check_event_schemas)
+                    if reopened.close is not None:
+                        reopened.close()
+            checks.append(Check(ident, requirement, "passed", ""))
+    except _Mismatch as ex:
+        checks.append(Check(ident, requirement, "failed", str(ex)))
+    except Exception as ex:  # noqa: BLE001 - an adapter that raises fails the check
+        checks.append(Check(ident, requirement, "failed", "raised: " + repr(ex)))
+    try:
+        if s is not None and s.close is not None:
+            s.close()
+    except Exception:  # noqa: BLE001 - closing is not what is checked
+        pass
+
+
 def _layer_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
     """The generated layers on the stores under test, where a trace cannot go:
     a store without command ids, and a dispatcher whose read model store fails."""
@@ -855,6 +932,7 @@ def check_adapters(fixtures: Any, subject: Subject = in_memory) -> Report:
         checks.append(Check("traces", requirement, "passed" if tally.failures == 0 else "failed", "" if tally.failures == 0 else "%d differences" % tally.failures))
     _direct_checks(fx, subject, checks)
     _layer_checks(fx, subject, checks)
+    _fingerprint_check(subject, checks)
     for c in checks:
         if c.status == "failed" and c.id != "traces":
             tally.note(c.id + ": " + c.detail)

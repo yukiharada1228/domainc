@@ -1,7 +1,7 @@
 # ADR-0062: the same as event_shapes.mjs on the Python layout (the same steps,
 # the same output).
 #
-# usage: event_shapes.py <workspace> <package> <db> write|legacy|read
+# usage: event_shapes.py <workspace> <package> <db> write|legacy|forget|read
 import importlib
 import json
 import sys
@@ -41,8 +41,17 @@ if phase == "legacy":
         conn.execute("UPDATE domainc_events SET data = ? WHERE aggregate_id = ? AND version = ?", (old, aggregate_id, version))
     conn.commit()
     out({"legacy": len(rows)})
+elif phase == "forget":
+    conn.execute("DROP TABLE IF EXISTS domainc_event_schemas")
+    out({"forget": True})
 else:
-    stores = main.sqlite_stores(conn)
+    try:
+        stores = main.sqlite_stores(conn)
+    except Exception as e:  # noqa: BLE001 - the same as in event_shapes.mjs
+        print(type(e).__name__ + ": " + str(e), file=sys.stderr)
+        out({"step": "open", "r": {"thrown": True}})
+        conn.close()
+        sys.exit(0)
     c = main.create_controller(stores.events, stores.read_models)
     n = [0]
 

@@ -8,7 +8,11 @@
 //   legacy  rewrites every stored event in the value format of the fixtures
 //           without a version (version 1: how layers before ADR-0062 stored
 //           events), with this layer's domain module
-//   read    per aggregate the events as read; a deposit of 1; the read
+//   forget  drops the table of event schema fingerprints, as in a file of a
+//           layer before them (ADR-0062)
+//   read    opens the stores (a layer that refuses the database prints
+//           {"step": "open", "r": {"thrown": true}} and nothing more); per
+//           aggregate the events as read; a deposit of 1; the read
 //           model of every aggregate damaged (its position put 100 past the
 //           stream, so that a rebuild shows: rebuilt or left as it was) and
 //           queried; every read model rebuilt; the query per aggregate
@@ -47,8 +51,19 @@ if (phase === "legacy") {
     db.prepare("UPDATE domainc_events SET data = ? WHERE aggregate_id = ? AND version = ?").run(JSON.stringify(domain.encodeEvent(parsed.value)), r.aggregate_id, r.version);
   }
   out({ legacy: rows.length });
+} else if (phase === "forget") {
+  db.exec("DROP TABLE IF EXISTS domainc_event_schemas");
+  out({ forget: true });
 } else {
-  const stores = main.sqliteStores(db);
+  let stores;
+  try {
+    stores = main.sqliteStores(db);
+  } catch (e) {
+    console.error(String(e?.message ?? e));
+    out({ step: "open", r: { thrown: true } });
+    db.close();
+    process.exit(0);
+  }
   const c = main.createController(stores.events, stores.readModels);
   let n = 0;
   const cmd = (id, op, amount) => c.dispatch("execute", { aggregateId: id, commandId: `${phase}-${n++}`, command: { op, amount } });

@@ -25,6 +25,13 @@ export interface StoreSet {
   and the concurrent writers of the checks share one set of stores. */
   reopen?(): Promise<StoreSet>;
   close?(): Promise<void>;
+  /** Optional (ADR-0062): checks the event schema fingerprints recorded in the
+  storage against `fingerprints` (versions 1 to k, in order), records those
+  missing, and throws, recording nothing, when a version is recorded with
+  another fingerprint or a version not given is recorded. The generated
+  SQLite stores do it when opened (`checkEventSchemas` of
+  `adapters/gateways/sqlite`, with the layer's `EVENT_SCHEMA_FINGERPRINTS`). */
+  checkEventSchemas?(fingerprints: ReadonlyArray<{ readonly version: number; readonly type: string; readonly sha256: string }>): Promise<void> | void;
 }
 
 /** Makes new, empty stores. Called once per trace and once per check. */
@@ -607,6 +614,81 @@ async function directChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pr
   });
 }
 
+/** Only the check of the event schema fingerprints (ADR-0062; also part of
+`checkAdapters`), without the traces. */
+export async function checkEventSchemaFingerprints(subject: Subject = inMemory): Promise<Check> {
+  const checks: Check[] = [];
+  await fingerprintCheck(subject, checks);
+  return checks[0]!;
+}
+
+/** ADR-0062 (optional): the event schema fingerprints of the storage. Starts
+from the layer's own (which the storage may have recorded when opened). */
+async function fingerprintCheck(subject: Subject, checks: Check[]): Promise<void> {
+  const id = "eventSchemas.fingerprints";
+  const requirement = "event schemas: the storage records the fingerprints of the event schemas and refuses a layer whose schemas differ (optional; ADR-0062)";
+  let set: StoreSet | undefined;
+  try {
+    set = await open(subject);
+    const check = set.checkEventSchemas?.bind(set);
+    if (check === undefined) {
+      checks.push({ id, requirement, status: "skipped", detail: "the subject has no `checkEventSchemas` (optional)" });
+    } else {
+      type F = { readonly version: number; readonly type: string; readonly sha256: string };
+      const own: ReadonlyArray<F> = app.EVENT_SCHEMA_FINGERPRINTS;
+      const later: F = { version: own.length + 1, type: "Later", sha256: "1".repeat(64) };
+      const accepts = async (fs: ReadonlyArray<F>, what: string): Promise<void> => {
+        try {
+          await check(fs);
+        } catch (e) {
+          throw new Mismatch(`${what}: refused (${text(e)})`);
+        }
+      };
+      const refuses = async (fs: ReadonlyArray<F>, what: string, on: (fs: ReadonlyArray<F>) => Promise<void> | void = check): Promise<void> => {
+        let refused = false;
+        try {
+          await on(fs);
+        } catch {
+          refused = true;
+        }
+        expect(refused, what);
+      };
+      await accepts(own, "the layer's own event schemas");
+      await accepts(own, "the layer's own event schemas, again");
+      if (own.length > 0) {
+        await refuses([{ ...own[0]!, sha256: "2".repeat(64) }, ...own.slice(1)], "version 1 with another fingerprint was accepted");
+        await accepts(own, "the layer's own event schemas after a refused fingerprint (was it recorded?)");
+      }
+      await accepts([...own, later], "a later version (a layer of a later schema)");
+      await refuses(own, "a storage with a version the layer does not know recorded was accepted");
+      await refuses([...own, { ...later, sha256: "3".repeat(64) }], "the later version with another fingerprint was accepted");
+      if (set.reopen !== undefined) {
+        // the storage may refuse the reopening itself (the generated SQLite
+        // stores check the layer's own fingerprints when opened): it kept them
+        let again: StoreSet | undefined;
+        try {
+          again = await set.reopen();
+        } catch {
+          again = undefined;
+        }
+        if (again !== undefined) {
+          const checkAgain = again.checkEventSchemas?.bind(again);
+          if (checkAgain !== undefined) await refuses(own, "after reopening, the recorded fingerprints are lost", checkAgain);
+          if (again.close !== undefined) await again.close();
+        }
+      }
+      checks.push({ id, requirement, status: "passed", detail: "" });
+    }
+  } catch (e) {
+    checks.push({ id, requirement, status: "failed", detail: e instanceof Mismatch ? e.message : `threw: ${text(e)}` });
+  }
+  try {
+    if (set?.close !== undefined) await set.close();
+  } catch {
+    // closing is not what is checked
+  }
+}
+
 /** The generated layers on the stores under test, where a trace cannot go:
 a store without command ids, and a dispatcher whose read model store fails. */
 async function layerChecks(fx: Fixtures, subject: Subject, checks: Check[]): Promise<void> {
@@ -795,6 +877,7 @@ export async function checkAdapters(fixtures: unknown, subject: Subject = inMemo
   }
   await directChecks(fx, subject, checks);
   await layerChecks(fx, subject, checks);
+  await fingerprintCheck(subject, checks);
   for (const c of checks) if (c.status === "failed" && c.id !== "traces") tally.note(`${c.id}: ${c.detail}`);
   return {
     ok: checks.every((c) => c.status !== "failed"),
