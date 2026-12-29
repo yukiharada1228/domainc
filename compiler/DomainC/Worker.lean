@@ -70,6 +70,10 @@ structure Entry where
   /-- Upcast compatibility theorems between consecutive versions (each must
   be proved; one per adjacent pair). -/
   upcasts : List Name := []
+  /-- ADR-0062: upcast validity theorems, one per upcast (optional): a valid
+  history of version i, upcast, is a valid history of version i+1
+  (`DataDecider.upcast_valid`). Without them a warning is given. -/
+  upcastValidity : List Name := []
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
   /-- Read models (ADR-0048): (name, initial, apply) with `initial : R` and
@@ -192,7 +196,30 @@ def obligationChecks (e : Entry) : List (String × Name) :=
   (if e.machine.isSome then genericObligations else []) ++
   (if e.decider.isSome then deciderObligations else []) ++
   (if e.dataDecider then dataDeciderObligations else []) ++
-  e.upcasts.map (fun n => ("schema.upcast." ++ n.toString, n))
+  e.upcasts.map (fun n => ("schema.upcast." ++ n.toString, n)) ++
+  (if e.upcastValidity.isEmpty then [] else
+    [("generic.dataDecider.upcast_valid", ``DomainC.DataDecider.upcast_valid),
+     ("generic.dataDecider.upcast_safe", ``DomainC.DataDecider.upcast_safe)]) ++
+  e.upcastValidity.map (fun n => ("schema.upcastValid." ++ n.toString, n))
+
+/-- The `(α, β, f)` of every `List.map f` (with `f : α → β` a constant, up to
+eta) in an expression. -/
+partial def listMapFns (e : Expr) : List (Name × Name × Name) :=
+  let here : List (Name × Name × Name) :=
+    match e.getAppFn, e.getAppArgs with
+    | .const ``List.map _, args =>
+      if args.size ≥ 3 then
+        match args[0]!.constName?, args[1]!.constName?, args[2]!.eta.constName? with
+        | some a, some b, some f => [(a, b, f)]
+        | _, _, _ => []
+      else []
+    | _, _ => []
+  here ++ match e with
+    | .app f a => listMapFns f ++ listMapFns a
+    | .lam _ t b _ | .forallE _ t b _ => listMapFns t ++ listMapFns b
+    | .letE _ t v b _ => listMapFns t ++ listMapFns v ++ listMapFns b
+    | .mdata _ b | .proj _ _ b => listMapFns b
+    | _ => []
 
 def auditIn (env : Environment) (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   let mut obs : Array Obligation := #[]
@@ -236,6 +263,24 @@ def auditIn (env : Environment) (e : Entry) : IO (Array Obligation × Array Diag
       obs := obs.push { id := oid, status := "rejected", decl := decl.toString, statement := stmt, axioms := axs.map (·.toString) }
       diags := diags.push { code := "E_PROOF_AXIOM", obligationId := some oid,
                             message := s!"{decl} depends on non-allowlisted axioms: {bad.toList}" }
+  -- ADR-0062: upcast validity, one theorem per upcast, about that upcast
+  unless e.upcasts.isEmpty do
+    if e.upcastValidity.isEmpty then
+      let msg := s!"the upcasts are proved compatible with the replay ({e.upcasts}), not to turn valid histories into valid ones: the new spec's theorems about valid histories (replay_safe) do not cover upcast old events. Register in upcast_validity one theorem per upcast, `D.Valid h → D'.Valid (h.map upcast)` (DomainC.DataDecider.upcast_valid; docs/guide.md)"
+      diags := diags.push { code := "W_UPCAST_VALIDITY_MISSING", severity := "warning", message := msg }
+    else if e.upcastValidity.length != e.upcasts.length then
+      let msg := s!"{e.upcasts.length} upcast theorems need {e.upcasts.length} upcast validity theorems, got {e.upcastValidity.length}"
+      diags := diags.push { code := "E_SCHEMA", message := msg }
+    else
+      for (th, i) in e.upcastValidity.zip (List.range e.upcastValidity.length) do
+        let (some src, some dst, some ut) := (e.eventSchemas[i]?, e.eventSchemas[i + 1]?, e.upcasts[i]?) | continue
+        let (some uc, some vc) := (env.find? ut, env.find? th) | continue
+        let fns := ((listMapFns uc.type).filter (fun (a, b, _) => a == src && b == dst)).map (·.2.2)
+        let mentionsValid := (vc.type.find? fun x => x.isConstOf ``DomainC.DataDecider.Valid).isSome
+        let mapsUp := (listMapFns vc.type).any fun (a, b, f) => a == src && b == dst && fns.contains f
+        unless mentionsValid && mapsUp do
+          let msg := s!"{th}: the upcast validity theorem of version {i + 1} must state that a valid history (DomainC.DataDecider.Valid), mapped with the upcast of {ut} ({src} → {dst}), is valid"
+          diags := diags.push { code := "E_UNRELATED_STATEMENT", obligationId := some s!"schema.upcastValid.{th}", message := msg }
   if obs.isEmpty then
     diags := diags.push { code := "E_NO_OBLIGATIONS", message := "entry declares no proof obligations; nothing can be verified" }
   -- Emitted code is computed by kernel reduction / lowering; compiled
@@ -259,25 +304,6 @@ def lowerEntryDefs (e : Entry) : IO (Except (Array Diagnostic) (List IR.Def)) :=
   | .error d =>
     let dg : Diagnostic := { code := "E_UNSUPPORTED_SYNTAX", message := d.render, file := d.module.map toString, line := d.line, column := d.column }
     return .error #[dg]
-
-/-- The `(α, β, f)` of every `List.map f` (with `f : α → β` a constant, up to
-eta) in an expression. -/
-partial def listMapFns (e : Expr) : List (Name × Name × Name) :=
-  let here : List (Name × Name × Name) :=
-    match e.getAppFn, e.getAppArgs with
-    | .const ``List.map _, args =>
-      if args.size ≥ 3 then
-        match args[0]!.constName?, args[1]!.constName?, args[2]!.eta.constName? with
-        | some a, some b, some f => [(a, b, f)]
-        | _, _, _ => []
-      else []
-    | _, _ => []
-  here ++ match e with
-    | .app f a => listMapFns f ++ listMapFns a
-    | .lam _ t b _ | .forallE _ t b _ => listMapFns t ++ listMapFns b
-    | .letE _ t v b _ => listMapFns t ++ listMapFns v ++ listMapFns b
-    | .mdata _ b | .proj _ _ b => listMapFns b
-    | _ => []
 
 /-- ADR-0062: the IR types of the event schemas, and the upcast function of
 each upcast theorem (version i to i+1): the `f` of the `List.map f` with
@@ -406,7 +432,7 @@ def projectEntry (entries : List Entry) (p : Json) (method : String) : IO (Excep
                invariantCheck := (dstr "invariantCheck").map (·.toName), decider := (dstr "decider").map (·.toName),
                dataDecider := (d.getObjValAs? Bool "dataDecider").toOption.getD false,
                abstraction := abs, abstractDomain := (dstr "abstractDomain").map (·.toName),
-               eventSchemas := dnames "eventSchemas", upcasts := dnames "upcasts", irDecls := dnames "irDecls",
+               eventSchemas := dnames "eventSchemas", upcasts := dnames "upcasts", upcastValidity := dnames "upcastValidity", irDecls := dnames "irDecls",
                projectRoot := some (System.FilePath.mk root) }
 
 /-- #211 / #217 (ADR-0043): translation validation with the cache. A hit

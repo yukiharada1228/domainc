@@ -164,6 +164,17 @@ ADR-0028 の検出は、ドメインが `event_schemas` を宣言している場
 - ポートの形は変えていない。検査の道具（conformance kit）の `StoreSet` に、任意の `checkEventSchemas` / `check_event_schemas` を加え、検査 `eventSchemas.fingerprints` を足した（渡さなければ `skipped`）。生成する SQLite のストアの照合から比較を抜く変異を、この検査が検出する（TypeScript と Python）。
 - `TestStoredEventSchemas`（TypeScript と Python）: 記録どおりの層は開ける。スキーマを知らない層、前のスキーマしか知らない層、スキーマ 1 の型を変えた層は、開いたときに拒否される。指紋の表を消したファイル（以前の版の層のファイル）は開けて、記録し直す。そのときも、読んだイベントごとの拒否（版 3 の読み方）が働く。TypeScript が記録したファイルを Python が開ける（逆も）。埋め込んだ指紋は manifest の値と一致する。
 
+### 実装（#318）
+- `DomainC.Model.DataDecider` に足した定理（既存の定理と定義は変えていない。公理は `propext`・`Quot.sound` だけ）:
+  - `upcast_valid`: 条件「古い decider で正当な履歴 h と、そこで受理されたコマンド c（イベント evs）について、新しい decider が、読み替えた履歴の replay の状態で c を受理し、`evs.map up` を返す」のもとで、`D.Valid h → D'.Valid (h.map up)`。
+  - `upcast_valid_of_commute`: 条件を、すべての状態について「`evolve` が upcast と可換（`upcast_replay` と同じ）」と「新しい `decide` が、写した状態で、古い `decide` の結果を読み替えて返す」で与える形。
+  - `upcast_safe`（系）: 新しい decider の `step` が保つ不変条件は、読み替えた正当な古い履歴の replay でも成り立つ。
+  - `upcast_compatible_not_valid`（反例）: replay が一致しても（互換性の定理が成り立っても）、読み替えた履歴が正当とは限らない。
+- 登録: `domainc.toml` の `upcast_validity`（Registry の `upcastValidity`）。upcast ごとに 1 つで、数は `upcasts` と同じでなければ `E_SCHEMA`。義務 `schema.upcastValid.<定理>` として監査し（汎用の定理 `generic.dataDecider.upcast_valid`・`upcast_safe` も、登録したときだけ）、manifest に載る。定理の主張に `DataDecider.Valid` と、対応する upcast 定理の `List.map` の関数が現れなければ `E_UNRELATED_STATEMENT`。
+- `upcasts` を宣言して `upcast_validity` がないときは、警告 `W_UPCAST_VALIDITY_MISSING`（エラーにしない）。
+- 例: `examples/bank` に `upcast_valid` を証明して登録した。e2e `TestUpcastValidity` で、コンストラクタの名前の変更と並べ替えを含む upcast について、条件を証明できることを確かめた（新しい decider を独自に書き、古い decider を残す）。新しい decider が閉鎖を拒む場合は、主張が偽であることを Lean で証明し（`upcast_valid_false`）、`sorry` で登録した定理が監査で拒否されることを確かめた。
+- 証明できないこと: 生成した upcast のコードが Lean の upcast と一致すること（emission は not_verified）。条件が業務の意図に合っていること。
+
 ### 残ること（この設計で）
 - **版 1 の行のうち、decider の型を変える前に書いたものは、いまも decider のいまの型として（位置で）読まれる。** 並べ替えなどをすると、誤って読む。版 2 の行も、decider の型を変える前に書いたものは、いまの型の名前で読まれる（名前が合わなければ失敗する。名前が同じで意味が違えば、誤って読む）。これらの行がどのスキーマで書かれたかを、利用者が宣言する手段（例: 版の印のない行のスキーマの番号を `domainc.toml` に書く）は、範囲外とし、必要が出てから決める。
 - 版 3 にしたあとは、decider の型を変えても、upcast で正しく読む（`event_schemas` に版を加え、upcast を証明した場合）。
@@ -258,7 +269,7 @@ ADR-0028 の検出は、ドメインが `event_schemas` を宣言している場
 3. **Lean の upcast を生成した層で使う**（項目 3 の A）— **実装済み（#310）**。結果は「決定の記録（2026-12-29）」の「実装（#310）」
    - `event_schemas`・`upcasts` を宣言したドメインで、upcast の関数を生成し、古い版のイベントを読むときに適用する。
    - 完了条件: 「勧めどおりにした場合」が、両言語で**正しく読む**（残高 12 のまま）。upcast の生成物を fixture で照合する。読み替えたあとに作り直した Read Model が、新しい仕様の Projection と一致する。
-4. **正当性の定理**（項目 4）
+4. **正当性の定理**（項目 4）— **実装済み（#318）**。結果は「決定の記録（2026-12-29）」の「実装（#318）」
    - 読み替えた履歴が正当である条件の汎用定理と、義務の追加。例のドメインに 1 つ適用する。
 5. **作り直しの前の検査と、`event_schemas` の必須化**（項目 5 の B、項目 7）
    - 完了条件: 保存済みのイベントをすべて読み替えられるかを確かめる操作が、両言語の生成物にある。`--arch clean` で `event_schemas` がないと、警告または拒否する（どちらにするかは、そのときに決める）。

@@ -52,6 +52,7 @@ type Domain struct {
 	AbstractDomain string   `json:"abstractDomain,omitempty"`
 	EventSchemas   []string `json:"eventSchemas,omitempty"`
 	Upcasts        []string `json:"upcasts,omitempty"`
+	UpcastValidity []string `json:"upcastValidity,omitempty"`
 	// Projections are read models (ADR-0048) as triples: name, initial, apply.
 	Projections []string `json:"projections,omitempty"`
 	// Queries are pairs: read model name, function (ADR-0048).
@@ -121,6 +122,7 @@ var setters = map[string]func(*Config, value) error{
 	"domain.abstraction":     darr(func(d *Domain, v []string) { d.Abstraction = v }),
 	"domain.event_schemas":   darr(func(d *Domain, v []string) { d.EventSchemas = v }),
 	"domain.upcasts":         darr(func(d *Domain, v []string) { d.Upcasts = v }),
+	"domain.upcast_validity": darr(func(d *Domain, v []string) { d.UpcastValidity = v }),
 	"domain.projections":     darr(func(d *Domain, v []string) { d.Projections = v }),
 	"domain.queries":         darr(func(d *Domain, v []string) { d.Queries = v }),
 	"domain.data_decider": func(c *Config, v value) error {
@@ -335,7 +337,7 @@ func validateDomains(ds []Domain) error {
 		if !leanNameRe.MatchString(d.Module) {
 			return fmt.Errorf("%s: module %q is not a Lean module name", where, d.Module)
 		}
-		for _, n := range append(append(append(append([]string{}, d.Safety...), d.IRDecls...), d.EventSchemas...), d.Upcasts...) {
+		for _, n := range append(append(append(append(append([]string{}, d.Safety...), d.IRDecls...), d.EventSchemas...), d.Upcasts...), d.UpcastValidity...) {
 			if !leanNameRe.MatchString(n) {
 				return fmt.Errorf("%s: %q is not a Lean name", where, n)
 			}

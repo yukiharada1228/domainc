@@ -84,5 +84,58 @@ theorem upcast_replay {S' Ev' : Type} (D' : DataDecider S' C E Ev') (up : Ev →
   rw [← hinit]
   exact key _ h
 
+/-- Upcast validity (ADR-0062): a valid old history, upcast, is a valid
+history of the new decider, when every decision the old decider took on a
+valid history is one the new decider takes, on the upcast history, with the
+upcast events. The condition is only on states the old decider reaches. -/
+theorem upcast_valid {S' Ev' : Type} (D' : DataDecider S' C E Ev') (up : Ev → Ev')
+    (hdec : ∀ h c evs, D.Valid h → D.decide (D.replay h) c = .ok evs →
+      D'.decide (D'.replay (h.map up)) c = .ok (evs.map up))
+    {h : List Ev} (hv : D.Valid h) : D'.Valid (h.map up) := by
+  induction hv with
+  | nil => exact .nil
+  | snoc c evs hv' hd ih =>
+    rw [List.map_append]
+    exact .snoc c (evs.map up) ih (hdec _ c evs hv' hd)
+
+/-- `upcast_valid` from conditions on every state: `evolve` commutes with
+the upcast (as in `upcast_replay`) and the new decider decides, in the
+translated state, what the old one decides, upcast. -/
+theorem upcast_valid_of_commute {S' Ev' : Type} (D' : DataDecider S' C E Ev') (up : Ev → Ev') (st : S → S')
+    (hinit : st D.initial = D'.initial)
+    (hcomm : ∀ s e, st (D.evolve s e) = D'.evolve (st s) (up e))
+    (hdec : ∀ s c evs, D.decide s c = .ok evs → D'.decide (st s) c = .ok (evs.map up))
+    {h : List Ev} (hv : D.Valid h) : D'.Valid (h.map up) :=
+  D.upcast_valid D' up (fun h c evs _ hd => by
+    rw [D.upcast_replay D' up st hinit hcomm h]; exact hdec _ c evs hd) hv
+
+/-- The new decider's replay safety covers upcast old histories: an invariant
+preserved by every step of the new decider holds after replaying any valid
+old history, upcast (under the condition of `upcast_valid`). -/
+theorem upcast_safe {S' Ev' : Type} (D' : DataDecider S' C E Ev') (up : Ev → Ev')
+    (hdec : ∀ h c evs, D.Valid h → D.decide (D.replay h) c = .ok evs →
+      D'.decide (D'.replay (h.map up)) c = .ok (evs.map up))
+    (Inv : S' → Prop) (h0 : Inv D'.initial) (pres : ∀ s c t, Inv s → D'.step s c = .ok t → Inv t)
+    {h : List Ev} (hv : D.Valid h) : Inv (D'.replay (h.map up)) :=
+  D'.replay_safe Inv h0 pres (D.upcast_valid D' up hdec hv)
+
 end DataDecider
+
+/-- The condition of `upcast_valid` is needed: compatibility of the replays
+(`upcast_replay`'s conclusion, ADR-0028's upcast theorems) does not make an
+upcast valid history valid. Here the old decider accepts every command, the
+new one none; the states and the replays agree. -/
+theorem DataDecider.upcast_compatible_not_valid :
+    ∃ (D D' : DataDecider Unit Unit Unit Unit) (up : Unit → Unit),
+      (∀ h, D'.replay (h.map up) = D.replay h) ∧ D.Valid [()] ∧ ¬ D'.Valid ([()].map up) := by
+  let D : DataDecider Unit Unit Unit Unit := ⟨(), fun _ _ => .ok [()], fun s _ => s⟩
+  let D' : DataDecider Unit Unit Unit Unit := ⟨(), fun _ _ => .error (), fun s _ => s⟩
+  have only_nil : ∀ h, D'.Valid h → h = [] := by
+    intro h hv
+    induction hv with
+    | nil => rfl
+    | snoc c evs _ hd _ => exact absurd hd (by simp [D'])
+  refine ⟨D, D', id, fun _ => rfl, ?_, fun hv => by simpa using only_nil _ hv⟩
+  have := DataDecider.Valid.snoc (D := D) () [()] .nil rfl
+  simpa using this
 end DomainC
