@@ -8,8 +8,10 @@
 //   legacy  rewrites every stored event in the value format of the fixtures
 //           without a version (version 1: how layers before ADR-0062 stored
 //           events), with this layer's domain module
-//   read    per aggregate the events as read; a deposit of 1; every read
-//           model rebuilt; the query per aggregate
+//   read    per aggregate the events as read; a deposit of 1; the read
+//           model of every aggregate damaged (its position put 100 past the
+//           stream, so that a rebuild shows: rebuilt or left as it was) and
+//           queried; every read model rebuilt; the query per aggregate
 // Prints one JSON line per step; a step that throws prints {"thrown": true}
 // (the message goes to stderr: it differs between the languages).
 import { pathToFileURL } from "node:url";
@@ -58,6 +60,16 @@ if (phase === "legacy") {
     for (const id of ids) {
       const r = await attempt(() => cmd(id, "deposit", 1));
       out({ step: "deposit", id, r: r.thrown ? r : { status: r.status } });
+    }
+    for (const id of ids) {
+      const stored = await stores.readModels.acct.load(id);
+      const snapshot = stored.snapshot;
+      if (snapshot !== undefined && !(await stores.readModels.acct.save(id, stored.generation, snapshot.position, { model: snapshot.model, position: snapshot.position + 100 })))
+        throw new Error(`could not damage the read model of ${id}`);
+    }
+    for (const id of ids) {
+      const r = await attempt(() => c.dispatch("balanceOf", { aggregateId: id }));
+      out({ step: "held", id, r: r.thrown ? r : { status: r.status, position: r.position, result: r.result } });
     }
     const rb = await attempt(() => new Projector(stores.events, stores.readModels).rebuildAll());
     out({ step: "rebuild", r: rb.thrown ? rb : { aggregates: rb.aggregates, current: rb.current } });

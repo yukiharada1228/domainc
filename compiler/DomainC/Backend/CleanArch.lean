@@ -684,27 +684,55 @@ export class Projector implements ReadModelUpdater {
     return this.project(aggregateId, -1, []);
   }
 
+  /** The discard of every read model store; throws, before anything is
+  discarded, when a store has none. */
+  private discards(): ReadonlyArray<(aggregateId: string) => Promise<void>> {
+    const stores: ReadonlyArray<{ discard?(aggregateId: string): Promise<void> }> = [" ++ ", ".intercalate (m.readModels.map fun r => s!"this.stores.{r.name}") ++ "];
+    return stores.map((store) => {
+      if (store.discard === undefined) throw new Error(\"a read model store cannot discard a read model (discard is missing)\");
+      return (aggregateId: string) => store.discard!(aggregateId);
+    });
+  }
+
   /** Rebuilds the read models of the aggregate (ADR-0058): discards what is
   stored, whatever it is, and catches up from the first event. Afterwards the
   read models are the projection of the whole stream (if nobody else wrote in
   between). Whatever still holds a snapshot read before the rebuild cannot
   save it: discarding starts a new generation (ADR-0059). Returns whether
-  every read model is up to date. */
+  every read model is up to date.
+
+  The events are read before anything is discarded: when they cannot be read
+  (the event store throws, for instance on a stored event this layer's event
+  type cannot read), the read models are left as they were and the error is
+  thrown. */
   async rebuild(aggregateId: string): Promise<boolean> {
-    const stores: ReadonlyArray<{ discard?(aggregateId: string): Promise<void> }> = [" ++ ", ".intercalate (m.readModels.map fun r => s!"this.stores.{r.name}") ++ "];
-    for (const store of stores) {
-      if (store.discard === undefined) throw new Error(\"a read model store cannot discard a read model (discard is missing)\");
-    }
-    for (const store of stores) await store.discard?.(aggregateId);
+    const discards = this.discards();
+    await this.events.load(aggregateId);
+    for (const discard of discards) await discard(aggregateId);
     return this.catchUp(aggregateId);
   }
 
-  /** Rebuilds the read models of every aggregate the event store lists. */
+  /** Rebuilds the read models of every aggregate the event store lists. An
+  aggregate whose rebuild throws does not stop the others: its read models
+  are left as they were (see `rebuild`), and once every aggregate has been
+  tried an error naming the aggregates that failed is thrown. */
   async rebuildAll(): Promise<{ readonly aggregates: number; readonly current: boolean }> {
     if (this.events.changesSince === undefined) throw new Error(\"the event store does not list its changes (changesSince is missing)\");
+    this.discards();
     const ids = new Set((await this.events.changesSince(0)).map((change) => change.aggregateId));
     let current = true;
-    for (const id of ids) current = (await this.rebuild(id)) && current;
+    const failed: string[] = [];
+    let first: unknown = undefined;
+    for (const id of ids) {
+      try {
+        current = (await this.rebuild(id)) && current;
+      } catch (error) {
+        if (failed.length === 0) first = error;
+        failed.push(id);
+      }
+    }
+    if (failed.length > 0)
+      throw new Error(`could not rebuild the read models of ${failed.length} of ${ids.size} aggregates (left as they were): ${failed.join(\", \")}; the first error: ${first instanceof Error ? first.message : String(first)}`);
     return { aggregates: ids.size, current };
   }
 }
@@ -1500,7 +1528,7 @@ class InMemoryReadModelStore(Generic[M]):
 def readModels (m : Model) (f : PythonIR.Facade) (nm : String → String) : Except String String := do
   let aliases ← m.readModels.mapM fun r => do return s!"{capFirst r.name}Model = {← ty f r.ty}\n"
   return header m "Read models: their types, their stores, and the projector that applies events to them." ++ future ++
-    "from dataclasses import dataclass\nfrom typing import Any, Callable, Protocol, Sequence, Tuple, TypeVar\n\n" ++
+    "from dataclasses import dataclass\nfrom typing import Any, Callable, List, Optional, Protocol, Sequence, Tuple, TypeVar\n\n" ++
     s!"from ..domain import {m.stem} as domain\nfrom .ports.event_store import EventStore\nfrom .ports.read_model_store import ReadModelSnapshot, ReadModelStore\n\n" ++
     s!"Event = {← ty f m.event}\n" ++ String.join aliases ++ "\nM = TypeVar(\"M\")\n\n\n" ++
     "@dataclass(frozen=True)\nclass ReadModelStores:\n    \"\"\"One store per read model.\"\"\"\n\n" ++
@@ -1584,33 +1612,60 @@ class Projector:
         damaged read model.\"\"\"
         return self.project(aggregate_id, -1, ())
 
+    def _discards(self) -> List[Any]:
+        \"\"\"The discard of every read model store; raises, before anything is
+        discarded, when a store has none.\"\"\"
+        stores: Tuple[Any, ...] = (" ++ String.join (m.readModels.map fun r => s!"self._stores.{snake r.name}, ") ++ ")
+        discards = [getattr(store, \"discard\", None) for store in stores]
+        if any(discard is None for discard in discards):
+            raise RuntimeError(\"a read model store cannot discard a read model (discard is missing)\")
+        return discards
+
     def rebuild(self, aggregate_id: str) -> bool:
         \"\"\"Rebuilds the read models of the aggregate (ADR-0058): discards what is
         stored, whatever it is, and catches up from the first event. Afterwards
         the read models are the projection of the whole stream (if nobody else
         wrote in between). Whatever still holds a snapshot read before the
         rebuild cannot save it: discarding starts a new generation (ADR-0059).
-        Returns whether every read model is up to date.\"\"\"
-        stores: Tuple[Any, ...] = (" ++ String.join (m.readModels.map fun r => s!"self._stores.{snake r.name}, ") ++ ")
-        discards = [getattr(store, \"discard\", None) for store in stores]
-        if any(discard is None for discard in discards):
-            raise RuntimeError(\"a read model store cannot discard a read model (discard is missing)\")
+        Returns whether every read model is up to date.
+
+        The events are read before anything is discarded: when they cannot be
+        read (the event store raises, for instance on a stored event this
+        layer's event type cannot read), the read models are left as they
+        were and the error is raised.\"\"\"
+        discards = self._discards()
+        self._events.load(aggregate_id)
         for discard in discards:
-            if discard is not None:
-                discard(aggregate_id)
+            discard(aggregate_id)
         return self.catch_up(aggregate_id)
 
     def rebuild_all(self) -> Tuple[int, bool]:
         \"\"\"Rebuilds the read models of every aggregate the event store lists.
         Returns how many aggregates, and whether all their read models are up
-        to date.\"\"\"
+        to date. An aggregate whose rebuild raises does not stop the others:
+        its read models are left as they were (see `rebuild`), and once every
+        aggregate has been tried a RuntimeError naming the aggregates that
+        failed is raised (from the first error).\"\"\"
         changes_since = getattr(self._events, \"changes_since\", None)
         if changes_since is None:
             raise RuntimeError(\"the event store does not list its changes (changes_since is missing)\")
+        self._discards()
         ids = list(dict.fromkeys(change.aggregate_id for change in changes_since(0)))
         current = True
+        failed: List[str] = []
+        first: Optional[Exception] = None
         for aggregate_id in ids:
-            current = self.rebuild(aggregate_id) and current
+            try:
+                current = self.rebuild(aggregate_id) and current
+            except Exception as error:
+                if first is None:
+                    first = error
+                failed.append(aggregate_id)
+        if failed:
+            raise RuntimeError(
+                \"could not rebuild the read models of %d of %d aggregates (left as they were): %s; the first error: %s\"
+                % (len(failed), len(ids), \", \".join(failed), first)
+            ) from first
         return (len(ids), current)
 "
 

@@ -97,6 +97,29 @@ func TestStoredEventShapeChanges(t *testing.T) {
 	}
 	thrown := func(r any) bool { m, ok := r.(map[string]any); return ok && m["thrown"] == true }
 	ids := []string{"a1", "a2", "a3"}
+	// The read phase damages every read model before it rebuilds them (the
+	// position 100 past the stream; "held": the queries then). A rebuild
+	// that cannot read the events of an aggregate leaves its read models as
+	// they were (it does not discard them first); the other aggregates are
+	// still rebuilt: their queries see every event read and the deposit.
+	rebuilt := func(lang, name string, got []line, fails string) {
+		for _, id := range ids {
+			q := step(got, "query", id)
+			if strings.Contains(" "+fails+" ", " "+id+" ") {
+				if !reflect.DeepEqual(q, step(got, "held", id)) {
+					t.Errorf("%s %s: the rebuild could not read %s, and its read model changed: %v, before the rebuild %v", lang, name, id, q, step(got, "held", id))
+				}
+				continue
+			}
+			want := float64(len(step(got, "events", id).([]any)))
+			if d, ok := step(got, "deposit", id).(map[string]any); ok && d["status"] == "accepted" {
+				want++
+			}
+			if m, ok := q.(map[string]any); !ok || m["status"] != "ok" || m["position"] != want {
+				t.Errorf("%s %s: the read model of %s was not rebuilt: %v, want the position %v", lang, name, id, q, want)
+			}
+		}
+	}
 	reads := map[string]map[string][]line{} // language -> case -> read
 	for _, lang := range []string{"typescript", "python"} {
 		reads[lang] = map[string][]line{}
@@ -110,6 +133,7 @@ func TestStoredEventShapeChanges(t *testing.T) {
 		}
 		base := phase(lang, "v1", db, "read")
 		reads[lang]["v1"] = base
+		rebuilt(lang, "v1", base, "")
 		for name, v := range eventShapeVariants {
 			if name == "v1" {
 				continue
@@ -134,6 +158,7 @@ func TestStoredEventShapeChanges(t *testing.T) {
 					t.Errorf("%s %s: %s was read as written; expected the read to fail", lang, name, id)
 				}
 			}
+			rebuilt(lang, name, got, v.fails)
 			if v.fails == "" {
 				if rb := step(got, "rebuild", ""); thrown(rb) {
 					t.Errorf("%s %s: the rebuild failed", lang, name)
