@@ -26,20 +26,38 @@ import (
 // other constructors. Rows written that way (version 1, without a version)
 // are still read, and appended to; a changed layer still reads them by
 // position (known: they do not say which schema they were written in).
-//
-// A layer of a domain declaring its event schemas (event_schemas) stores
-// events in version 3, with the schema they were written in; a layer of a
-// later schema reads them through the upcast of the spec (ADR-0028), also
-// where a constructor was renamed. A layer that does not know the schemas,
-// or knows only earlier ones, refuses them.
 func TestStoredEventShapeChanges(t *testing.T) {
+	var names []string
+	for name := range eventShapeVariants {
+		if name != "v1_schemas" && name != "advice_renamed" {
+			names = append(names, name)
+		}
+	}
+	storedEventShapes(t, names, false)
+}
+
+// ADR-0062: a layer of a domain declaring its event schemas (event_schemas)
+// stores events in version 3, with the schema they were written in; a layer
+// of a later schema reads them through the upcast of the spec (ADR-0028),
+// also where a constructor was renamed. A layer that does not know the
+// schemas, or knows only earlier ones, refuses them. (A test of its own so
+// that neither test is heavy: ADR-0060.)
+func TestStoredEventSchemas(t *testing.T) {
+	storedEventShapes(t, []string{"v1", "v1_schemas", "advice", "advice_renamed"}, true)
+}
+
+// storedEventShapes generates the layers of the variants named (v1 among
+// them), and checks how each reads what v1 wrote; then the rows of version 1
+// or, with schemas, the event schemas (version 3).
+func storedEventShapes(t *testing.T, names []string, schemas bool) {
 	root := repoRoot(t)
 	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
 	diff := filepath.Join(root, "tests", "differential")
 	ws := t.TempDir()
 	t.Chdir(ws)
 	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
-	for name, v := range eventShapeVariants {
+	for _, name := range names {
+		v := eventShapeVariants[name]
 		dir := filepath.Join(ws, name)
 		if err := os.MkdirAll(filepath.Join(dir, "spec"), 0o755); err != nil {
 			t.Fatal(err)
@@ -61,7 +79,7 @@ func TestStoredEventShapeChanges(t *testing.T) {
 	// the Python layers storing events in version 3 (one schema; two, with the
 	// upcast) pass mypy --strict like every generated layer
 	// (TestPythonLayersStrictTypes; skipped without DOMAINC_MYPY)
-	if mypy := os.Getenv("DOMAINC_MYPY"); mypy != "" {
+	if mypy := os.Getenv("DOMAINC_MYPY"); schemas && mypy != "" {
 		cache := t.TempDir()
 		for _, name := range []string{"v1_schemas", "advice_renamed"} {
 			for _, python := range []string{"3.9", ""} {
@@ -159,7 +177,8 @@ func TestStoredEventShapeChanges(t *testing.T) {
 		base := phase(lang, "v1", db, "read")
 		reads[lang]["v1"] = base
 		rebuilt(lang, "v1", base, "")
-		for name, v := range eventShapeVariants {
+		for _, name := range names {
+			v := eventShapeVariants[name]
 			if name == "v1" {
 				continue
 			}
@@ -199,6 +218,65 @@ func TestStoredEventShapeChanges(t *testing.T) {
 				t.Errorf("%s %s: the rebuild did not fail", lang, name)
 			}
 		}
+		if schemas {
+			// ADR-0062: a layer declaring its event schemas stores events in
+			// version 3 with the schema; a later schema reads them through the
+			// upcast (also where a constructor was renamed)
+			db = fresh()
+			for _, l := range phase(lang, "v1_schemas", db, "write") {
+				if l["status"] != "accepted" {
+					t.Fatalf("%s: v1_schemas did not accept its commands: %v", lang, l)
+				}
+			}
+			own := phase(lang, "v1_schemas", db, "read")
+			reads[lang]["schemas"] = own
+			if !reflect.DeepEqual(own, base) {
+				t.Errorf("%s: events of schema 1 read by the layer that wrote them:\n  %v\nwant\n  %v", lang, own, base)
+			}
+			for _, c := range []struct{ name, deposit string }{{"advice", "deposited"}, {"advice_renamed", "credited"}} {
+				db := fresh()
+				phase(lang, "v1_schemas", db, "write")
+				got := phase(lang, c.name, db, "read")
+				reads[lang]["schemas "+c.name] = got
+				for _, id := range ids {
+					var want []any
+					for _, e := range step(base, "events", id).([]any) {
+						m := map[string]any{}
+						for k, v := range e.(map[string]any) {
+							m[k] = v
+						}
+						if m["kind"] == "deposited" {
+							m["kind"] = c.deposit
+						}
+						want = append(want, m)
+					}
+					if r := step(got, "events", id); !reflect.DeepEqual(r, any(want)) {
+						t.Errorf("%s %s: events of schema 1 on %s, upcast: %v, want %v", lang, c.name, id, r, want)
+					}
+					if !reflect.DeepEqual(step(got, "query", id), step(base, "query", id)) {
+						t.Errorf("%s %s: query on %s after the rebuild (schema 1 upcast): %v, want %v", lang, c.name, id, step(got, "query", id), step(base, "query", id))
+					}
+				}
+				rebuilt(lang, "schemas "+c.name, got, "")
+			}
+			// refused, not misread: version 3 by a layer that does not know the
+			// event schemas, and a later schema by a layer of an earlier one
+			for _, c := range [][2]string{{"v1_schemas", "v1"}, {"advice", "v1_schemas"}} {
+				db := fresh()
+				phase(lang, c[0], db, "write")
+				got := phase(lang, c[1], db, "read")
+				reads[lang]["refused "+c[0]+" by "+c[1]] = got
+				for _, id := range ids {
+					if !thrown(step(got, "events", id)) || !thrown(step(got, "deposit", id)) {
+						t.Errorf("%s: events written by %s read by %s on %s: %v; expected the read to fail", lang, c[0], c[1], id, step(got, "events", id))
+					}
+				}
+				if !thrown(step(got, "rebuild", "")) {
+					t.Errorf("%s: events written by %s, the rebuild by %s did not fail", lang, c[0], c[1])
+				}
+			}
+			continue
+		}
 		// rows written before ADR-0062 (version 1): read and appended to by the
 		// first version; a file then holds both shapes, and is read again
 		db = fresh()
@@ -228,62 +306,6 @@ func TestStoredEventShapeChanges(t *testing.T) {
 		reads[lang]["legacy reordered"] = old
 		if first := step(old, "events", "a1"); thrown(first) || first.([]any)[0].(map[string]any)["kind"] != "withdrew" {
 			t.Errorf("%s: rows of version 1 read by the reordered version: %v; expected the known misreading (deposited read as withdrew)", lang, first)
-		}
-		// ADR-0062: a layer declaring its event schemas stores events in
-		// version 3 with the schema; a later schema reads them through the
-		// upcast (also where a constructor was renamed)
-		db = fresh()
-		for _, l := range phase(lang, "v1_schemas", db, "write") {
-			if l["status"] != "accepted" {
-				t.Fatalf("%s: v1_schemas did not accept its commands: %v", lang, l)
-			}
-		}
-		own := phase(lang, "v1_schemas", db, "read")
-		reads[lang]["schemas"] = own
-		if !reflect.DeepEqual(own, base) {
-			t.Errorf("%s: events of schema 1 read by the layer that wrote them:\n  %v\nwant\n  %v", lang, own, base)
-		}
-		for _, c := range []struct{ name, deposit string }{{"advice", "deposited"}, {"advice_renamed", "credited"}} {
-			db := fresh()
-			phase(lang, "v1_schemas", db, "write")
-			got := phase(lang, c.name, db, "read")
-			reads[lang]["schemas "+c.name] = got
-			for _, id := range ids {
-				var want []any
-				for _, e := range step(base, "events", id).([]any) {
-					m := map[string]any{}
-					for k, v := range e.(map[string]any) {
-						m[k] = v
-					}
-					if m["kind"] == "deposited" {
-						m["kind"] = c.deposit
-					}
-					want = append(want, m)
-				}
-				if r := step(got, "events", id); !reflect.DeepEqual(r, any(want)) {
-					t.Errorf("%s %s: events of schema 1 on %s, upcast: %v, want %v", lang, c.name, id, r, want)
-				}
-				if !reflect.DeepEqual(step(got, "query", id), step(base, "query", id)) {
-					t.Errorf("%s %s: query on %s after the rebuild (schema 1 upcast): %v, want %v", lang, c.name, id, step(got, "query", id), step(base, "query", id))
-				}
-			}
-			rebuilt(lang, "schemas "+c.name, got, "")
-		}
-		// refused, not misread: version 3 by a layer that does not know the
-		// event schemas, and a later schema by a layer of an earlier one
-		for _, c := range [][2]string{{"v1_schemas", "v1"}, {"advice", "v1_schemas"}} {
-			db := fresh()
-			phase(lang, c[0], db, "write")
-			got := phase(lang, c[1], db, "read")
-			reads[lang]["refused "+c[0]+" by "+c[1]] = got
-			for _, id := range ids {
-				if !thrown(step(got, "events", id)) || !thrown(step(got, "deposit", id)) {
-					t.Errorf("%s: events written by %s read by %s on %s: %v; expected the read to fail", lang, c[0], c[1], id, step(got, "events", id))
-				}
-			}
-			if !thrown(step(got, "rebuild", "")) {
-				t.Errorf("%s: events written by %s, the rebuild by %s did not fail", lang, c[0], c[1])
-			}
 		}
 	}
 	// the two languages behave the same
