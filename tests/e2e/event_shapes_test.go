@@ -25,7 +25,13 @@ import (
 // reordering, inserting or splitting constructors read old events silently as
 // other constructors. Rows written that way (version 1, without a version)
 // are still read, and appended to; a changed layer still reads them by
-// position (known: ADR-0062 leaves that to upcasts).
+// position (known: they do not say which schema they were written in).
+//
+// A layer of a domain declaring its event schemas (event_schemas) stores
+// events in version 3, with the schema they were written in; a layer of a
+// later schema reads them through the upcast of the spec (ADR-0028), also
+// where a constructor was renamed. A layer that does not know the schemas,
+// or knows only earlier ones, refuses them.
 func TestStoredEventShapeChanges(t *testing.T) {
 	root := repoRoot(t)
 	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
@@ -39,7 +45,7 @@ func TestStoredEventShapeChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		os.WriteFile(filepath.Join(dir, "spec", "Acct.lean"), []byte(v.spec()), 0o644)
-		os.WriteFile(filepath.Join(dir, "domainc.toml"), []byte(eventShapeToml+v.toml), 0o644)
+		os.WriteFile(filepath.Join(dir, "domainc.toml"), []byte(strings.Replace(eventShapeToml, `"Acct.balanceOf"]`, `"Acct.balanceOf"`+v.ir+`]`, 1)+v.toml), 0o644)
 		t.Chdir(dir)
 		for _, c := range [][]string{
 			{"generate", "--arch", "clean", "--out", "ts"},
@@ -52,6 +58,25 @@ func TestStoredEventShapeChanges(t *testing.T) {
 		os.Remove(filepath.Join(dir, "ts", "domainc-manifest.json"))
 	}
 	t.Chdir(ws)
+	// the Python layers storing events in version 3 (one schema; two, with the
+	// upcast) pass mypy --strict like every generated layer
+	// (TestPythonLayersStrictTypes; skipped without DOMAINC_MYPY)
+	if mypy := os.Getenv("DOMAINC_MYPY"); mypy != "" {
+		cache := t.TempDir()
+		for _, name := range []string{"v1_schemas", "advice_renamed"} {
+			for _, python := range []string{"3.9", ""} {
+				args := []string{"--strict", "--cache-dir", cache, "-p", "acct_py"}
+				if python != "" {
+					args = append([]string{"--python-version", python}, args...)
+				}
+				cmd := exec.Command(mypy, args...)
+				cmd.Dir = filepath.Join(ws, name)
+				if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "Success: no issues found") {
+					t.Errorf("%s: mypy --strict (python %q): %v\n%s", name, python, err, out)
+				}
+			}
+		}
+	}
 	// one compilation for every layer (strict, as for every generated layer)
 	cfg, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "cleanarch", "tsconfig.json"))
 	cfgs := strings.Replace(strings.Replace(string(cfg), `"rootDir": "gen"`, `"rootDir": "."`, 1), `["gen/**/*.ts"]`, `["*/ts/**/*.ts"]`, 1)
@@ -204,6 +229,62 @@ func TestStoredEventShapeChanges(t *testing.T) {
 		if first := step(old, "events", "a1"); thrown(first) || first.([]any)[0].(map[string]any)["kind"] != "withdrew" {
 			t.Errorf("%s: rows of version 1 read by the reordered version: %v; expected the known misreading (deposited read as withdrew)", lang, first)
 		}
+		// ADR-0062: a layer declaring its event schemas stores events in
+		// version 3 with the schema; a later schema reads them through the
+		// upcast (also where a constructor was renamed)
+		db = fresh()
+		for _, l := range phase(lang, "v1_schemas", db, "write") {
+			if l["status"] != "accepted" {
+				t.Fatalf("%s: v1_schemas did not accept its commands: %v", lang, l)
+			}
+		}
+		own := phase(lang, "v1_schemas", db, "read")
+		reads[lang]["schemas"] = own
+		if !reflect.DeepEqual(own, base) {
+			t.Errorf("%s: events of schema 1 read by the layer that wrote them:\n  %v\nwant\n  %v", lang, own, base)
+		}
+		for _, c := range []struct{ name, deposit string }{{"advice", "deposited"}, {"advice_renamed", "credited"}} {
+			db := fresh()
+			phase(lang, "v1_schemas", db, "write")
+			got := phase(lang, c.name, db, "read")
+			reads[lang]["schemas "+c.name] = got
+			for _, id := range ids {
+				var want []any
+				for _, e := range step(base, "events", id).([]any) {
+					m := map[string]any{}
+					for k, v := range e.(map[string]any) {
+						m[k] = v
+					}
+					if m["kind"] == "deposited" {
+						m["kind"] = c.deposit
+					}
+					want = append(want, m)
+				}
+				if r := step(got, "events", id); !reflect.DeepEqual(r, any(want)) {
+					t.Errorf("%s %s: events of schema 1 on %s, upcast: %v, want %v", lang, c.name, id, r, want)
+				}
+				if !reflect.DeepEqual(step(got, "query", id), step(base, "query", id)) {
+					t.Errorf("%s %s: query on %s after the rebuild (schema 1 upcast): %v, want %v", lang, c.name, id, step(got, "query", id), step(base, "query", id))
+				}
+			}
+			rebuilt(lang, "schemas "+c.name, got, "")
+		}
+		// refused, not misread: version 3 by a layer that does not know the
+		// event schemas, and a later schema by a layer of an earlier one
+		for _, c := range [][2]string{{"v1_schemas", "v1"}, {"advice", "v1_schemas"}} {
+			db := fresh()
+			phase(lang, c[0], db, "write")
+			got := phase(lang, c[1], db, "read")
+			reads[lang]["refused "+c[0]+" by "+c[1]] = got
+			for _, id := range ids {
+				if !thrown(step(got, "events", id)) || !thrown(step(got, "deposit", id)) {
+					t.Errorf("%s: events written by %s read by %s on %s: %v; expected the read to fail", lang, c[0], c[1], id, step(got, "events", id))
+				}
+			}
+			if !thrown(step(got, "rebuild", "")) {
+				t.Errorf("%s: events written by %s, the rebuild by %s did not fail", lang, c[0], c[1])
+			}
+		}
 	}
 	// the two languages behave the same
 	for name, ts := range reads["typescript"] {
@@ -217,6 +298,7 @@ func TestStoredEventShapeChanges(t *testing.T) {
 type eventShapeVariant struct {
 	event, evolve, dep, wd string
 	extra, tail, toml      string // declarations after the event type; at the end; more of domainc.toml
+	ir                     string // more IR definitions (`, "Acct.x"`)
 	fails                  string // the aggregates whose events cannot be read (space separated); empty: all are read as written
 	sameMeaning            bool   // the read model means the same (queries after the rebuild equal the first version's)
 }
@@ -338,23 +420,41 @@ var eventShapeVariants = map[string]eventShapeVariant{
 	// ADR-0028's advice: the old Event kept as version 1, a reordered EventV2
 	// with a proved upcast. Before ADR-0062 the layer did not use the upcast
 	// and read old events by position (balance 12 -> 1)
-	"advice": {extra: `
+	"advice": {extra: adviceEventV2("deposited"), tail: adviceTail, toml: adviceToml, ir: `, "Acct.upcast"`, sameMeaning: true},
+	// ADR-0062: the same with a renamed constructor; only the upcast reads
+	// events stored with the first schema (version 3). Events stored without
+	// a schema (version 2) are read as EventV2: the deposits cannot be read
+	"advice_renamed": {extra: adviceEventV2("credited"), tail: adviceTail, toml: adviceToml, ir: `, "Acct.upcast"`,
+		evolve: strings.ReplaceAll(eventShapeBaseEvolve, ".deposited", ".credited"), dep: ".credited c.amount", fails: "a1 a2 a3"},
+	// ADR-0062: the first version declaring its event schema: it stores events
+	// in version 3 with schema 1
+	"v1_schemas": {toml: "event_schemas = [\"Acct.Event\"]\n", sameMeaning: true},
+}
+
+// ADR-0028's advice: the old Event kept as schema 1, EventV2 (reordered; the
+// deposit named `deposit`) with a proved upcast
+func adviceEventV2(deposit string) string {
+	return strings.ReplaceAll(`
 inductive EventV2 where
   | withdrew (amount : Nat)
-  | deposited (amount : Nat)
+  | DEP (amount : Nat)
   | closed
   deriving DecidableEq, Repr
 
 def upcast (e : Event) : EventV2 :=
   match e with
-  | .deposited a => .deposited a
+  | .deposited a => .DEP a
   | .withdrew a => .withdrew a
   | .closed => .closed
 
-`, tail: `
+`, "DEP", deposit)
+}
+
+const adviceTail = `
 def replayV1 (h : List Event) : State := h.foldl (fun s e => evolve s (upcast e)) initial
 
 theorem upcast_compatible (h : List Event) : replay (h.map upcast) = replayV1 h := by
   simp [replay, replayV1, List.foldl_map]
-`, toml: "event_schemas = [\"Acct.Event\", \"Acct.EventV2\"]\nupcasts = [\"Acct.upcast_compatible\"]\n", sameMeaning: true},
-}
+`
+
+const adviceToml = "event_schemas = [\"Acct.Event\", \"Acct.EventV2\"]\nupcasts = [\"Acct.upcast_compatible\"]\n"

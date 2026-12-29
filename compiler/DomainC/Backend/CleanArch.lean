@@ -77,6 +77,11 @@ structure Model where
   cmdIdKey : String := "commandId"
   /-- Query side (empty: the layout has the command side only). -/
   readModels : List ReadModel := []
+  /-- ADR-0062: the event schema versions (`event_schemas`), up to the
+  decider's (the last one is the decider's event type); empty: none declared. -/
+  schemas : List Ty := []
+  /-- The upcast from each version to the next (`schemas.length - 1` of them). -/
+  upcastIds : List String := []
   deriving Inhabited
 
 def Model.queries (m : Model) : List (ReadModel × Query) :=
@@ -95,7 +100,8 @@ def need (what : String) : String :=
   s!"and `replay : List Event → State` ({what}). See docs/guide.md."
 
 def analyze (entry stem : String) (defs : List Def) (projections : List (String × String × String) := [])
-    (queries : List (String × String) := []) : Except String Model := do
+    (queries : List (String × String) := []) (eventSchemas : List Ty := []) (upcastFns : List String := []) :
+    Except String Model := do
   let exported := defs.filter (·.export_)
   let one (n : String) : Except String Def :=
     match exported.filter (fun d => TSApi.lastComp d.id == n) with
@@ -176,7 +182,22 @@ def analyze (entry stem : String) (defs : List Def) (projections : List (String 
   let some cmdIdKey := ["commandId", "requestId", "idempotencyKey", "domaincCommandId"].find? fun k =>
       k != idKey && !fieldNames.contains k && !(fieldNames.map snake).contains (snake k)
     | throw "--arch clean: no free name for the command id field"
-  return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey, cmdIdKey, readModels }
+  -- ADR-0062: the versions up to the decider's, and the upcasts between them
+  let mut schemas : List Ty := []
+  let mut upcastIds : List String := []
+  unless eventSchemas.isEmpty do
+    let some k := (List.range eventSchemas.length).find? (eventSchemas[·]! == event)
+      | throw "--arch clean: the decider's event type is not one of the event schemas (event_schemas)"
+    schemas := eventSchemas.take (k + 1)
+    for i in List.range k do
+      let id := upcastFns[i]!
+      let some d := exported.find? (·.id == id)
+        | throw s!"--arch clean: the upcast {id} (from version {i + 1} to {i + 2} of the event schemas) must be among the IR definitions (ir_decls), to read events stored in version {i + 1}"
+      unless d.param == eventSchemas[i]! && d.result == eventSchemas[i + 1]! && d.paramNames.map (·.length) == some 1 do
+        throw s!"--arch clean: the upcast {id} must take an event of version {i + 1} of the event schemas and return one of version {i + 2}"
+      upcastIds := upcastIds ++ [id]
+  return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey, cmdIdKey, readModels,
+           schemas, upcastIds }
 
 /-- Whether the plain JSON of a type can be `null` (an option around it then
 needs the `{"some": …}` form). -/
@@ -759,6 +780,9 @@ def schema (m : Model) : String :=
   s!"/** The request field holding the aggregate id. */\nexport const idField = {q m.idKey};\n\n" ++
   s!"/** The optional request field of a command holding its command id. */\nexport const commandIdField = {q m.cmdIdKey};\n\n" ++
   s!"export const state: PlainDesc = {desc m.state};\n\nexport const event: PlainDesc = {desc m.event};\n\nexport const error: PlainDesc = {desc m.error};\n" ++
+  (if m.schemas.isEmpty then "" else
+    "\n/** The event schema versions (`event_schemas`) up to this layer's event type, the\nlast one (ADR-0062): stored events of an earlier version are read with its\nshape and upcast. */\nexport const eventSchemas: ReadonlyArray<PlainDesc> = [\n" ++
+    String.join (m.schemas.map fun t => s!"  {desc t},\n") ++ "];\n") ++
   String.join (m.useCases.map fun u =>
     s!"\n/** Input fields of use case {u.name} (the request also carries {q m.idKey}). */\nexport const {u.name}Input: RecordDesc = {recDesc u.fields};\n") ++
   String.join (m.queries.map fun (_, x) =>
@@ -948,27 +972,53 @@ layers stored it: the value format of the fixtures (the façade's codec of the
 event type, `eventCodec`; constructors by position), or the plain JSON when
 the event type has no codec. Read models, which can be rebuilt, are plain
 JSON. -/
-def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :=
+def sqliteWiring (m : Model) (info : TSApi.Info) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let hasQ := !m.readModels.isEmpty
-  "\n/** The version of the stored shape of events written now (ADR-0062). */\nexport const STORED_EVENT_VERSION = 2;\n" ++
-  "\n/** Events are stored with the version of their stored shape (ADR-0062).\n" ++
-  "- Version 2 (written now): `{\"v\": 2, \"event\": ...}`, the event as the plain JSON\n  of `adapters/schema`: constructors and fields by name.\n" ++
-  (match eventCodec with
-   | some _ => "- A value without a version is version 1, as layers before ADR-0062 stored\n  it: the value format of the fixtures (the domain module's codec), where a\n  constructor is stored by its position only.\n"
-   | none => "- A value without a version is version 1, as layers before ADR-0062 stored\n  it: the plain JSON of `adapters/schema`.\n") ++
-  "A version this layer does not know is refused. Use it in your own event store\nadapter too, so that a changed event type does not read your events as\nother ones. */\n" ++
-  "export const storedEventCodec: Codec<handler.Event> = {\n  encode: (event) => ({ v: STORED_EVENT_VERSION, event: toPlain(schema.event, event) }),\n" ++
-  "  decode: (json) => {\n    if (typeof json === \"object\" && json !== null && !Array.isArray(json) && typeof (json as { readonly v?: unknown }).v === \"number\") {\n" ++
-  "      const o = json as { readonly [key: string]: unknown };\n" ++
-  "      if (o[\"v\"] !== STORED_EVENT_VERSION || Object.keys(o).length !== 2 || !(\"event\" in o)) {\n" ++
-  "        throw new Error(`a stored event has a version or shape this layer does not know: ${JSON.stringify(json).slice(0, 200)}`);\n      }\n" ++
-  "      return plainCodec<handler.Event>(schema.event).decode(o[\"event\"]);\n    }\n" ++
-  (match eventCodec with
-   | some (_, dec) =>
-     s!"    const decoded = domain.{dec}(json);\n" ++
-     "    if (decoded._tag !== \"Ok\") throw new Error(`a stored event (version 1) does not have the expected shape: ${decoded.error}`);\n    return decoded.value;\n"
-   | none => "    return plainCodec<handler.Event>(schema.event).decode(json);\n") ++
-  "  },\n};\n" ++
+  let k := m.schemas.length
+  let v1 := match eventCodec with
+    | some _ => "- A value without a version is version 1, as layers before ADR-0062 stored\n  it: the value format of the fixtures (the domain module's codec), where a\n  constructor is stored by its position only.\n"
+    | none => "- A value without a version is version 1, as layers before ADR-0062 stored\n  it: the plain JSON of `adapters/schema`.\n"
+  let readV1 := match eventCodec with
+    | some (_, dec) =>
+      s!"    const decoded = domain.{dec}(json);\n" ++
+      "    if (decoded._tag !== \"Ok\") throw new Error(`a stored event (version 1) does not have the expected shape: ${decoded.error}`);\n    return decoded.value;\n"
+    | none => "    return plainCodec<handler.Event>(schema.event).decode(json);\n"
+  let unknown := "      throw new Error(`a stored event has a version or shape this layer does not know: ${JSON.stringify(json).slice(0, 200)}`);\n"
+  let isVersioned := "    if (typeof json === \"object\" && json !== null && !Array.isArray(json) && typeof (json as { readonly v?: unknown }).v === \"number\") {\n" ++
+    "      const o = json as { readonly [key: string]: unknown };\n"
+  let codec :=
+    if k == 0 then
+      "\n/** The version of the stored shape of events written now (ADR-0062). */\nexport const STORED_EVENT_VERSION = 2;\n" ++
+      "\n/** Events are stored with the version of their stored shape (ADR-0062).\n" ++
+      "- Version 2 (written now): `{\"v\": 2, \"event\": ...}`, the event as the plain JSON\n  of `adapters/schema`: constructors and fields by name.\n" ++ v1 ++
+      "A version this layer does not know is refused (version 3 is written by layers\nof domains that declare their event schemas). Use it in your own event store\nadapter too, so that a changed event type does not read your events as\nother ones. */\n" ++
+      "export const storedEventCodec: Codec<handler.Event> = {\n  encode: (event) => ({ v: STORED_EVENT_VERSION, event: toPlain(schema.event, event) }),\n" ++
+      "  decode: (json) => {\n" ++ isVersioned ++
+      "      if (o[\"v\"] !== STORED_EVENT_VERSION || Object.keys(o).length !== 2 || !(\"event\" in o)) {\n" ++ unknown ++ "      }\n" ++
+      "      return plainCodec<handler.Event>(schema.event).decode(o[\"event\"]);\n    }\n" ++ readV1 ++
+      "  },\n};\n"
+    else
+      let steps := String.join ((List.range (k - 1)).map fun i =>
+        s!"  if (version <= {i + 1}) event = domain.{nm m.upcastIds[i]!}(event as {ty info m.schemas[i]!});\n")
+      "\n/** The version of the stored shape of events written now (ADR-0062). */\nexport const STORED_EVENT_VERSION = 3;\n" ++
+      s!"\n/** The position of this layer's event type in the event schemas\n(`event_schemas`, from 1): the schema of the events written now. */\nexport const EVENT_SCHEMA = {k};\n" ++
+      "\n/** Events are stored with the version of their stored shape (ADR-0062).\n" ++
+      "- Version 3 (written now): `{\"v\": 3, \"schema\": EVENT_SCHEMA, \"event\": ...}`, the\n  event as the plain JSON of `adapters/schema` (constructors and fields by\n  name) and the event schema it was written in. An event of an earlier schema\n  is read with that schema's shape and upcast to this layer's (the upcasts of\n  the spec, whose compatibility is proved there). A later schema is refused.\n" ++
+      "- Version 2: `{\"v\": 2, \"event\": ...}` (layers that did not know the event\n  schemas), read as this layer's event type.\n" ++ v1 ++
+      "A version this layer does not know is refused. Use it in your own event store\nadapter too, so that a changed event type does not read your events as\nother ones. */\n" ++
+      "export const storedEventCodec: Codec<handler.Event> = {\n  encode: (event) => ({ v: STORED_EVENT_VERSION, schema: EVENT_SCHEMA, event: toPlain(schema.event, event) }),\n" ++
+      "  decode: (json) => {\n" ++ isVersioned ++
+      "      const n = o[\"schema\"];\n" ++
+      "      if (o[\"v\"] === STORED_EVENT_VERSION && Object.keys(o).length === 3 && \"event\" in o && typeof n === \"number\" && Number.isInteger(n) && n >= 1 && n <= EVENT_SCHEMA) {\n" ++
+      (if k == 1 then "        return plainCodec<handler.Event>(schema.event).decode(o[\"event\"]);\n      }\n"
+       else "        return upcastStoredEvent(n, plainCodec<unknown>(schema.eventSchemas[n - 1] as PlainDesc).decode(o[\"event\"]));\n      }\n") ++
+      "      if (o[\"v\"] === 2 && Object.keys(o).length === 2 && \"event\" in o) return plainCodec<handler.Event>(schema.event).decode(o[\"event\"]);\n" ++
+      unknown ++ "    }\n" ++ readV1 ++
+      "  },\n};\n" ++
+      (if k == 1 then "" else
+        "\n/** An event of schema `version` upcast to this layer's (ADR-0062). */\nfunction upcastStoredEvent(version: number, value: unknown): handler.Event {\n  let event = value;\n" ++
+        steps ++ "  return event as handler.Event;\n}\n")
+  codec ++
   "\nfunction plainCodec<T>(desc: PlainDesc): Codec<T> {\n  return {\n    encode: (value) => toPlain(desc, value),\n" ++
   "    decode: (json) => {\n      const parsed = fromPlain(desc, json);\n      if (!parsed.ok) throw new Error(`a stored value does not have the expected shape: ${parsed.message}`);\n      return parsed.value as T;\n    },\n  };\n}\n\n" ++
   "export interface SqliteStores {\n  readonly events: SqliteEventStore<handler.Event>;\n" ++
@@ -980,11 +1030,11 @@ def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :
     "    },\n    checkpoints: new SqliteCheckpointStore(db),\n" else "") ++
   "  };\n}\n"
 
-def main (m : Model) (eventCodec : Option (String × String)) : String :=
+def main (m : Model) (info : TSApi.Info) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
   header m "Composition root: the only module that knows every layer." ++
-  (if eventCodec.isSome then s!"import * as domain from \"./domain/{m.stem}.js\";\n" else "") ++
+  (if eventCodec.isSome || m.schemas.length > 1 then s!"import * as domain from \"./domain/{m.stem}.js\";\n" else "") ++
   "import type * as handler from \"./application/command_handler.js\";\nimport type { EventStore } from \"./application/ports/event_store.js\";\n" ++
   (if hasQ then "import { Dispatcher } from \"./application/dispatcher.js\";\nimport type { CheckpointStore } from \"./application/ports/checkpoint_store.js\";\n" ++
     "import { Projector, deferred, type ReadModelStores } from \"./application/read_models.js\";\n" else "") ++
@@ -1010,7 +1060,7 @@ def main (m : Model) (eventCodec : Option (String × String)) : String :=
   s!"  return new {S}Controller(\{\n" ++
   String.join (m.useCases.map fun u => s!"    {u.name}: (output) => new {capFirst u.name}Interactor(store, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"    {x.name}: (output) => new {capFirst x.name}Interactor(readModels.{r.name}, output),\n") ++
-  "  });\n}\n" ++ sqliteWiring m eventCodec
+  "  });\n}\n" ++ sqliteWiring m info nm eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++ (include_str "cleanarch/plain_json.ts")
@@ -1084,7 +1134,7 @@ def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (
     ⟨"adapters/gateways/in_memory_event_store.ts", inMemoryEventStore m⟩,
     ⟨"adapters/gateways/sqlite.ts", sqliteCommon m⟩,
     ⟨"adapters/gateways/sqlite_event_store.ts", sqliteEventStore m⟩,
-    ⟨"main.ts", main m eventCodec⟩,
+    ⟨"main.ts", main m info nm eventCodec⟩,
     ⟨"conformance/adapter_conformance.ts", conformance m⟩]
 
 end TS
@@ -1701,12 +1751,15 @@ def schema (m : Model) (f : PythonIR.Facade) : Except String String := do
       s!"{ident x.name}.{capFirst x.name}InputData, {strs (x.fields.map fun (n, _) => snake n)})\n{PythonIR.upperSnake x.name}_RESULT: Any = {← desc f x.result}\n"
   let inputs := inputs ++ qinputs
   let rmDescs ← m.readModels.mapM fun r => do return s!"    {q r.name}: {← desc f r.ty},\n"
+  let schemaDs ← m.schemas.mapM fun t => do return s!"    {← desc f t},\n"
+  let schemaDescs := if m.schemas.isEmpty then "" else
+    "\n#: The event schema versions (`event_schemas`) up to this layer's event type, the\n#: last one (ADR-0062): stored events of an earlier version are read with its\n#: shape and upcast.\nEVENT_SCHEMAS: Any = (\n" ++ String.join schemaDs ++ ")\n"
   return header m "Plain JSON shapes of the requests and of the view model's parts." ++ future ++ "from typing import Any\n\n" ++
     (if m.queries.isEmpty then "" else s!"from ..application.queries import {", ".intercalate (m.queries.map (ident ·.2.name))}\n") ++
     s!"from ..application.usecases import {", ".intercalate (m.useCases.map (ident ·.name))}\nfrom ..domain import {m.stem} as domain\n\n" ++
     s!"#: The request field holding the aggregate id.\nID_FIELD = {q m.idKey}\n\n" ++
     s!"#: The optional request field of a command holding its command id.\nCOMMAND_ID_FIELD = {q m.cmdIdKey}\n\n" ++
-    s!"STATE: Any = {← desc f m.state}\n\nEVENT: Any = {← desc f m.event}\n\nERROR: Any = {← desc f m.error}\n" ++ String.join inputs ++
+    s!"STATE: Any = {← desc f m.state}\n\nEVENT: Any = {← desc f m.event}\n\nERROR: Any = {← desc f m.error}\n" ++ schemaDescs ++ String.join inputs ++
     (if m.readModels.isEmpty then "" else "\n#: The read models themselves (to show or compare them; queries have their own results).\nREAD_MODELS: Any = {\n" ++
       String.join rmDescs ++ "}\n")
 
@@ -1888,25 +1941,54 @@ def sqliteCheckpointStore (m : Model) : String :=
 /-- The part of `main` that wires the SQLite gateways; see `TS.sqliteWiring`
 for what is stored in which format (ADR-0062: events with the version of
 their stored shape). -/
-def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :=
+def sqliteWiring (m : Model) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let hasQ := !m.readModels.isEmpty
   let (enc, dec) := ("encode_stored_event", "decode_stored_event")
-  "\n\nSTORED_EVENT_VERSION = 2\n\"\"\"The version of the stored shape of events written now (ADR-0062).\"\"\"\n\n\n" ++
-  "def encode_stored_event(event: handler.Event) -> Any:\n" ++
-  "    \"\"\"Events are stored with the version of their stored shape (ADR-0062).\n" ++
-  "    Version 2 (written now): {\"v\": 2, \"event\": ...}, the event as the plain JSON\n    of `adapters/schema`: constructors and fields by name. Use it (and\n    `decode_stored_event`) in your own event store adapter too, so that a changed\n    event type does not read your events as other ones.\"\"\"\n" ++
-  "    return {\"v\": STORED_EVENT_VERSION, \"event\": to_plain(schema.EVENT, event)}\n\n\n" ++
-  "def decode_stored_event(stored: Any) -> handler.Event:\n" ++
-  (match eventCodec with
-   | some _ => "    \"\"\"A stored event (see `encode_stored_event`). A value without a version is version 1,\n    as layers before ADR-0062 stored it: the value format of the fixtures (the\n    domain module's codec), where a constructor is stored by its position only.\n    A version this layer does not know is refused.\"\"\"\n"
-   | none => "    \"\"\"A stored event (see `encode_stored_event`). A value without a version is version 1,\n    as layers before ADR-0062 stored it: the plain JSON of `adapters/schema`.\n    A version this layer does not know is refused.\"\"\"\n") ++
-  "    if type(stored) is dict and type(stored.get(\"v\")) is int:\n" ++
-  "        if stored[\"v\"] != STORED_EVENT_VERSION or len(stored) != 2 or \"event\" not in stored:\n" ++
-  "            raise ValueError(\"a stored event has a version or shape this layer does not know: \" + json.dumps(stored)[:200])\n" ++
-  "        event: handler.Event = from_plain(schema.EVENT, stored[\"event\"])\n        return event\n" ++
-  (match eventCodec with
-   | some (_, d) => s!"    return domain.{d}(stored)\n"
-   | none => "    old: handler.Event = from_plain(schema.EVENT, stored)\n    return old\n") ++
+  let k := m.schemas.length
+  let v1doc := match eventCodec with
+    | some _ => "A value without a version is version 1,\n    as layers before ADR-0062 stored it: the value format of the fixtures (the\n    domain module's codec), where a constructor is stored by its position only.\n"
+    | none => "A value without a version is version 1,\n    as layers before ADR-0062 stored it: the plain JSON of `adapters/schema`.\n"
+  let readV1 := match eventCodec with
+    | some (_, d) => s!"    return domain.{d}(stored)\n"
+    | none => "    old: handler.Event = from_plain(schema.EVENT, stored)\n    return old\n"
+  let unknown := "        raise ValueError(\"a stored event has a version or shape this layer does not know: \" + json.dumps(stored)[:200])\n"
+  let codec :=
+    if k == 0 then
+      "\n\nSTORED_EVENT_VERSION = 2\n\"\"\"The version of the stored shape of events written now (ADR-0062).\"\"\"\n\n\n" ++
+      "def encode_stored_event(event: handler.Event) -> Any:\n" ++
+      "    \"\"\"Events are stored with the version of their stored shape (ADR-0062).\n" ++
+      "    Version 2 (written now): {\"v\": 2, \"event\": ...}, the event as the plain JSON\n    of `adapters/schema`: constructors and fields by name. Use it (and\n    `decode_stored_event`) in your own event store adapter too, so that a changed\n    event type does not read your events as other ones.\"\"\"\n" ++
+      "    return {\"v\": STORED_EVENT_VERSION, \"event\": to_plain(schema.EVENT, event)}\n\n\n" ++
+      "def decode_stored_event(stored: Any) -> handler.Event:\n" ++
+      "    \"\"\"A stored event (see `encode_stored_event`). " ++ v1doc ++
+      "    A version this layer does not know is refused (version 3 is written by\n    layers of domains that declare their event schemas).\"\"\"\n" ++
+      "    if type(stored) is dict and type(stored.get(\"v\")) is int:\n" ++
+      "        if stored[\"v\"] != STORED_EVENT_VERSION or len(stored) != 2 or \"event\" not in stored:\n    " ++ unknown ++
+      "        event: handler.Event = from_plain(schema.EVENT, stored[\"event\"])\n        return event\n" ++ readV1
+    else
+      let steps := String.join ((List.range (k - 1)).map fun i =>
+        s!"    if version <= {i + 1}:\n        value = domain.{nm m.upcastIds[i]!}(value)\n")
+      "\n\nSTORED_EVENT_VERSION = 3\n\"\"\"The version of the stored shape of events written now (ADR-0062).\"\"\"\n\n" ++
+      s!"EVENT_SCHEMA = {k}\n\"\"\"The position of this layer's event type in the event schemas (`event_schemas`,\nfrom 1): the schema of the events written now.\"\"\"\n\n\n" ++
+      "def encode_stored_event(event: handler.Event) -> Any:\n" ++
+      "    \"\"\"Events are stored with the version of their stored shape (ADR-0062).\n" ++
+      "    Version 3 (written now): {\"v\": 3, \"schema\": EVENT_SCHEMA, \"event\": ...}, the\n    event as the plain JSON of `adapters/schema` (constructors and fields by\n    name) and the event schema it was written in. Use it (and\n    `decode_stored_event`) in your own event store adapter too, so that a changed\n    event type does not read your events as other ones.\"\"\"\n" ++
+      "    return {\"v\": STORED_EVENT_VERSION, \"schema\": EVENT_SCHEMA, \"event\": to_plain(schema.EVENT, event)}\n\n\n" ++
+      "def decode_stored_event(stored: Any) -> handler.Event:\n" ++
+      "    \"\"\"A stored event (see `encode_stored_event`). An event of an earlier schema is\n    read with that schema's shape and upcast to this layer's (the upcasts of the\n    spec, whose compatibility is proved there); a later schema is refused.\n    Version 2 ({\"v\": 2, \"event\": ...}, layers that did not know the event\n    schemas) is read as this layer's event type. " ++ v1doc ++
+      "    A version this layer does not know is refused.\"\"\"\n" ++
+      "    if type(stored) is dict and type(stored.get(\"v\")) is int:\n" ++
+      "        n = stored.get(\"schema\")\n" ++
+      "        if stored[\"v\"] == STORED_EVENT_VERSION and len(stored) == 3 and \"event\" in stored and type(n) is int and 1 <= n <= EVENT_SCHEMA:\n" ++
+      (if k == 1 then "            same: handler.Event = from_plain(schema.EVENT, stored[\"event\"])\n            return same\n"
+       else "            return _upcast_stored_event(n, from_plain(schema.EVENT_SCHEMAS[n - 1], stored[\"event\"]))\n") ++
+      "        if stored[\"v\"] == 2 and len(stored) == 2 and \"event\" in stored:\n" ++
+      "            event: handler.Event = from_plain(schema.EVENT, stored[\"event\"])\n            return event\n" ++ unknown ++ readV1 ++
+      (if k == 1 then "" else
+        "\n\ndef _upcast_stored_event(version: int, value: Any) -> handler.Event:\n" ++
+        "    \"\"\"An event of schema `version` upcast to this layer's (ADR-0062).\"\"\"\n" ++ steps ++
+        "    upcast: handler.Event = value\n    return upcast\n")
+  codec ++
   "\n\n@dataclass(frozen=True)\nclass SqliteStores:\n    events: SqliteEventStore[handler.Event]\n" ++
   (if hasQ then "    read_models: ReadModelStores\n    checkpoints: SqliteCheckpointStore\n" else "") ++
   "\n\ndef sqlite_stores(connection: Connection) -> SqliteStores:\n" ++
@@ -1918,7 +2000,7 @@ def sqliteWiring (m : Model) (eventCodec : Option (String × String)) : String :
     "        ),\n        checkpoints=SqliteCheckpointStore(connection),\n" else "") ++
   "    )\n"
 
-def main (m : Model) (eventCodec : Option (String × String)) : String :=
+def main (m : Model) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
   header m "Composition root: the only module that knows every layer." ++ future ++ "import json\nfrom dataclasses import dataclass\nfrom typing import Any, Optional\n\n" ++
@@ -1936,7 +2018,7 @@ def main (m : Model) (eventCodec : Option (String × String)) : String :=
   String.join (m.queries.map fun (_, x) => s!"from .application.queries.{ident x.name} import {capFirst x.name}Interactor\n") ++
   (if hasQ then "from .application.read_models import Deferred, Projector, ReadModelStores, ReadModelUpdater\n" else "") ++
   String.join (m.useCases.map fun u => s!"from .application.usecases.{ident u.name} import {capFirst u.name}Interactor\n") ++
-  (if eventCodec.isSome then s!"from .domain import {m.stem} as domain\n" else "") ++ "\n\n" ++
+  (if eventCodec.isSome || m.schemas.length > 1 then s!"from .domain import {m.stem} as domain\n" else "") ++ "\n\n" ++
   (if hasQ then "def in_memory_read_models() -> ReadModelStores:\n    \"\"\"A fresh in-memory store for every read model.\"\"\"\n    return ReadModelStores(\n" ++
     String.join (m.readModels.map fun r => s!"        {snake r.name}=InMemoryReadModelStore(),\n") ++ "    )\n\n\n" ++
     "def create_dispatcher(\n    store: EventStore[handler.Event], read_models: ReadModelStores, checkpoints: Optional[CheckpointStore] = None\n) -> Dispatcher:\n" ++
@@ -1954,7 +2036,7 @@ def main (m : Model) (eventCodec : Option (String × String)) : String :=
   s!"    return {S}Controller(\n        UseCases(\n" ++
   String.join (m.useCases.map fun u => s!"            {ident u.name}=lambda output: {capFirst u.name}Interactor(events, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"            {ident x.name}=lambda output: {capFirst x.name}Interactor(models.{snake r.name}, output),\n") ++
-  "        )\n    )\n" ++ sqliteWiring m eventCodec
+  "        )\n    )\n" ++ sqliteWiring m nm eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++
@@ -2045,7 +2127,7 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
     ⟨"adapters/gateways/in_memory_event_store.py", inMemoryEventStore m⟩,
     ⟨"adapters/gateways/sqlite.py", sqliteCommon m⟩,
     ⟨"adapters/gateways/sqlite_event_store.py", sqliteEventStore m⟩,
-    ⟨"main.py", main m eventCodec⟩,
+    ⟨"main.py", main m nm eventCodec⟩,
     ⟨"conformance/__init__.py", pkgInit m "Conformance kit: checks adapters against the runtime model. Knows every layer; nothing depends on it."⟩,
     ⟨"conformance/adapter_conformance.py", conformance m⟩]
 
