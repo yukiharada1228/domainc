@@ -259,6 +259,51 @@ def lowerEntryDefs (e : Entry) : IO (Except (Array Diagnostic) (List IR.Def)) :=
     let dg : Diagnostic := { code := "E_UNSUPPORTED_SYNTAX", message := d.render, file := d.module.map toString, line := d.line, column := d.column }
     return .error #[dg]
 
+/-- The `(α, β, f)` of every `List.map f` (with `f : α → β` a constant, up to
+eta) in an expression. -/
+partial def listMapFns (e : Expr) : List (Name × Name × Name) :=
+  let here : List (Name × Name × Name) :=
+    match e.getAppFn, e.getAppArgs with
+    | .const ``List.map _, args =>
+      if args.size ≥ 3 then
+        match args[0]!.constName?, args[1]!.constName?, args[2]!.eta.constName? with
+        | some a, some b, some f => [(a, b, f)]
+        | _, _, _ => []
+      else []
+    | _, _ => []
+  here ++ match e with
+    | .app f a => listMapFns f ++ listMapFns a
+    | .lam _ t b _ | .forallE _ t b _ => listMapFns t ++ listMapFns b
+    | .letE _ t v b _ => listMapFns t ++ listMapFns v ++ listMapFns b
+    | .mdata _ b | .proj _ _ b => listMapFns b
+    | _ => []
+
+/-- ADR-0062: the IR types of the event schemas, and the upcast function of
+each upcast theorem (version i to i+1): the `f` of the `List.map f` with
+`f : version i → version i+1` in the theorem's statement. -/
+def eventSchemaInfo (e : Entry) : IO (Except String (List IR.Ty × List String)) := do
+  if e.eventSchemas.isEmpty then return .ok ([], [])
+  unless e.upcasts.length + 1 == e.eventSchemas.length do
+    return .error s!"{e.eventSchemas.length} event schema versions need {e.eventSchemas.length - 1} upcast theorems, got {e.upcasts.length}"
+  let env ← Verification.loadEnv #[e.module]
+  let ctx : Core.Context := { fileName := "<domainc-worker>", fileMap := default }
+  let mut tys : List IR.Ty := []
+  for n in e.eventSchemas do
+    let (ty, _, _) ← (Frontend.lowerTypeOf n).toIO ctx { env }
+    match ty with
+    | .error d => return .error d.render
+    | .ok t => tys := tys ++ [t]
+  let mut fns : List String := []
+  for (th, i) in e.upcasts.zip (List.range e.upcasts.length) do
+    let src := e.eventSchemas[i]!
+    let dst := e.eventSchemas[i + 1]!
+    let some ci := env.find? th | return .error s!"the upcast theorem {th} is not found"
+    match ((listMapFns ci.type).filter (fun (a, b, _) => a == src && b == dst)).map (·.2.2) |>.eraseDups with
+    | [f] => fns := fns ++ [f.toString]
+    | [] => return .error s!"the statement of the upcast theorem {th} has no `List.map f` with a function `f : {src} → {dst}` (the upcast from version {i + 1} to {i + 2})"
+    | fs => return .error s!"the statement of the upcast theorem {th} maps with several functions {src} → {dst}: {fs}"
+  return .ok (tys, fns)
+
 /-- Lowering with the Lean signatures (for translation validation). -/
 def lowerEntryWithSigs (e : Entry) : IO (Except String (List IR.Def × List Frontend.LeanSig)) := do
   let env ← Verification.loadEnv #[e.module]
@@ -686,12 +731,16 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           | .ok v => pure v
           | .error m => return { base with status := .proofFailed, diagnostics := diags.push { code := "E_GATE", message := m } }
         if arch == "clean" then
+          let (schemaTys, upcastFns) ← match ← eventSchemaInfo e with
+            | .ok r => pure r
+            | .error m => return errResp req.id .inputError "E_SCHEMA" m
           let laid : Except String (List Backend.CleanArch.File) := do
             for n in e.projections.flatMap (fun (_, a, b) => [a, b]) ++ e.queries.map (·.2) do
               unless e.irDecls.contains n do
                 throw s!"--arch clean: {n} is registered as a projection or query but is not among the IR definitions (ir_decls)"
             let m ← Backend.CleanArch.analyze e.name e.fileStem v.defs
               (e.projections.map fun (n, a, b) => (n, a.toString, b.toString)) (e.queries.map fun (n, f) => (n, f.toString))
+              schemaTys upcastFns
             let _ ← Backend.Native.pkgName e.fileStem
             if target == "python" then
               let (src, f) ← Backend.PythonIR.emitModuleWithFacade v
