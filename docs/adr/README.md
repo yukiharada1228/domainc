@@ -64,3 +64,4 @@
 | [0060](0060-e2e-dealing-by-duration.md) | e2e テストを、所要時間に基づいてプロセスへ配る | Accepted |
 | [0061](0061-gmp-dynamic-link.md) | GMP を動的リンクにして、共有ライブラリをパッケージに同梱する | Accepted |
 | [0062](0062-event-schema-migration.md) | イベントの形の移行（保存済みのイベントを、形が変わった仕様でどう読むか） | Proposed |
+| [0063](0063-ci-gmp-cache.md) | CI で GMP のビルド結果をキャッシュする | Accepted |
