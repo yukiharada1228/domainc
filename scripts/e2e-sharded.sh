@@ -45,9 +45,11 @@ pids=()
 for ((s = 0; s < n; s++)); do
   [ -s "$work/shard-$s.list" ] || continue
   re="^($(paste -sd'|' "$work/shard-$s.list"))\$"
+  # #316: the limit follows the expected durations of the process's tests
+  "$root/scripts/e2e-shards.sh" --timeout < "$work/shard-$s.list" > "$work/shard-$s.limit"
   ( t0=$(date +%s)
     rc=0
-    "$work/e2e.test" -test.run "$re" -test.count=1 -test.timeout=10m -test.v > "$work/shard-$s.log" 2>&1 || rc=$?
+    "$work/e2e.test" -test.run "$re" -test.count=1 -test.timeout="$(cat "$work/shard-$s.limit")s" -test.v > "$work/shard-$s.log" 2>&1 || rc=$?
     echo $(( $(date +%s) - t0 )) > "$work/shard-$s.secs"
     exit "$rc" ) &
   pids+=("$s:$!")
@@ -60,8 +62,9 @@ done
 # then the exclusive tests, alone
 if [ "$fail" -eq 0 ]; then
   re="^($(paste -sd'|' "$work/exclusive.list"))\$"
+  "$root/scripts/e2e-shards.sh" --timeout < "$work/exclusive.list" > "$work/shard-exclusive.limit"
   t0=$(date +%s)
-  if ! "$work/e2e.test" -test.run "$re" -test.count=1 -test.timeout=10m -test.v > "$work/shard-exclusive.log" 2>&1; then
+  if ! "$work/e2e.test" -test.run "$re" -test.count=1 -test.timeout="$(cat "$work/shard-exclusive.limit")s" -test.v > "$work/shard-exclusive.log" 2>&1; then
     fail=1; echo "== e2e exclusive tests FAILED"; cat "$work/shard-exclusive.log"
   fi
   echo $(( $(date +%s) - t0 )) > "$work/shard-exclusive.secs"
@@ -71,7 +74,7 @@ fi
 for f in "$work"/shard-*.list "$work/exclusive.list"; do
   b="$(basename "$f" .list)"; [ "$b" = exclusive ] && b=shard-exclusive
   [ -f "$work/$b.secs" ] || continue
-  echo "e2e ${b#shard-}: $(cat "$work/$b.secs")s of 600s, $(wc -l < "$f" | tr -d ' ') tests"
+  echo "e2e ${b#shard-}: $(cat "$work/$b.secs")s of $(cat "$work/$b.limit")s, $(wc -l < "$f" | tr -d ' ') tests"
   grep -E '^--- (PASS|FAIL): Test' "$work/$b.log" | sed -E 's/^--- (PASS|FAIL): (Test[^ ]*) \(([0-9.]+)s\)$/  \3s\t\2/' | sort -t "$(printf '\t')" -k1,1gr || true
 done
 # every listed test reported PASS once

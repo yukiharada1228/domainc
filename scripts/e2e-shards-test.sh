@@ -60,11 +60,29 @@ for n in 2 3 4; do
     hs="$(grep -Fxf "$work/heavy" <(cut -f2 "$work/out") | wc -l | tr -d ' ')"
     procs="$(awk -F'\t' 'NR == FNR {h[$1]; next} ($2 in h) {print $1}' "$work/heavy" "$work/out" | sort -u | wc -l | tr -d ' ')"
     if [ "$hs" -gt "$n" ]; then
-      bad "$n processes, $name: $hs heavy tests cannot be in different processes"
+      bad "$n processes, $name: $hs heavy tests cannot be in different processes; time limits 3 x expected, at least 600s"
     elif [ "$procs" -ne "$hs" ]; then
       bad "$n processes, $name: two heavy tests in one process"; cat "$work/out"
     fi
   done
 done
+# #316: the time limit of a process: 3 times the expected durations added
+# up, at least 600 seconds
+lim() { "$root/scripts/e2e-shards.sh" --timeout; }
+expected() { awk -F'\t' 'NR == FNR { if ($0 ~ /^#/ || NF < 2) next; w[$1] = $2; next } $0 != "" { s += (($0 in w) ? w[$0] : w["default"]) } END { printf "%.2f\n", s }' "$durations" -; }
+got="$(printf '' | lim)"; [ "$got" = 600 ] || bad "no tests: limit $got, want 600"
+got="$(printf 'NoSuchTestA\n' | lim)"; [ "$got" = 600 ] || bad "one light test: limit $got, want 600"
+heavy2="$(head -2 "$work/heavy")"
+want="$(printf '%s\n' "$heavy2" | expected | awk '{t = int(3 * $1 + 0.999); if (t < 600) t = 600; print t}')"
+got="$(printf '%s\n' "$heavy2" | lim)"
+[ "$got" = "$want" ] && [ "$got" -gt 600 ] || bad "two heavy tests: limit $got, want $want (above 600)"
+for n in 2 3 4; do
+  "$root/scripts/e2e-shards.sh" "$n" < "$work/base" > "$work/out"
+  for ((s = 0; s < n; s++)); do
+    awk -F'\t' -v s="$s" '$1 == s {print $2}' "$work/out" > "$work/p"
+    l="$(lim < "$work/p")"; e="$(expected < "$work/p")"
+    awk -v l="$l" -v e="$e" 'BEGIN { exit !(l >= 600 && l >= 3 * e) }' || bad "$n processes, process $s: limit ${l}s is below 600s or 3 x ${e}s"
+  done
+done
 [ "$fail" -eq 0 ] || exit 1
-echo "ok  e2e dealing: 2, 3 and 4 processes x $variants lists ($count tests as given; one added at each of the $(( count + 1 )) places in name order, first, middle and last among them; each light test removed); every test once, $(wc -l < "$work/heavy" | tr -d ' ') heavy tests ($(paste -sd, "$work/heavy")) in different processes"
+echo "ok  e2e dealing: 2, 3 and 4 processes x $variants lists ($count tests as given; one added at each of the $(( count + 1 )) places in name order, first, middle and last among them; each light test removed); every test once, $(wc -l < "$work/heavy" | tr -d ' ') heavy tests ($(paste -sd, "$work/heavy")) in different processes; time limits 3 x expected, at least 600s"
