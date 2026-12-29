@@ -4,7 +4,7 @@
 name: ci-runner
 on:
   workflow_run:
-    workflows: [ci]
+    workflows: [ci, ci-macos]
     types: [completed]
 permissions:
   contents: read
@@ -21,7 +21,11 @@ jobs:
       RUN_ID: ${{ github.event.workflow_run.id }}
       ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
       SHA: ${{ github.event.workflow_run.head_sha }}
-      MAX_ATTEMPT: "3"
+      # #313: 5 (was 3). A job that never got a runner ran no step and used no
+      # runner time; 6 of 30 runs still had none at attempt 3.
+      MAX_ATTEMPT: "5"
+      # one status per workflow: ci/runner (Ubuntu), ci/runner-macos (macOS)
+      CONTEXT: ${{ github.event.workflow_run.name == 'ci-macos' && 'ci/runner-macos' || 'ci/runner' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -31,7 +35,7 @@ jobs:
           scripts/ci-outcome.sh collect "$RUN_ID" "$ATTEMPT" > doc.json
           scripts/ci-outcome.sh classify < doc.json > outcome.tsv
           {
-            echo "### ci run $RUN_ID attempt $ATTEMPT"
+            echo "### ${{ github.event.workflow_run.name }} run $RUN_ID attempt $ATTEMPT"
             echo
             echo "| job | outcome |"
             echo "|---|---|"
@@ -41,7 +45,7 @@ jobs:
           decision=$(scripts/ci-outcome.sh decide "$ATTEMPT" "$MAX_ATTEMPT" < doc.json)
           echo "decision: $decision" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "DECISION=$decision" >> "$GITHUB_ENV"
-      - name: Commit status ci/runner
+      - name: Commit status ci/runner or ci/runner-macos
         run: |
           names() { awk -F'\t' -v o="$1" '$3 == o {print $2}' outcome.tsv | paste -sd, -; }
           failed=$(names test_failure)
@@ -64,7 +68,7 @@ jobs:
           fi
           echo "$state: $desc"
           gh api "repos/$GH_REPO/statuses/$SHA" \
-            -f state="$state" -f context=ci/runner \
+            -f state="$state" -f context="$CONTEXT" \
             -f description="${desc:0:140}" \
             -f target_url="${{ github.server_url }}/$GH_REPO/actions/runs/$RUN_ID" >/dev/null
       - name: Re-run only when every unfinished job never got a runner

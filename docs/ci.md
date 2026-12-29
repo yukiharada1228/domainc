@@ -1,9 +1,9 @@
 # CI の結果の読み方
 
-CI（`.github/workflows/ci.yml`）は、Ubuntu と macOS で `scripts/check.sh` を実行します。macOS のジョブは、runner が割り当てられないまま約 15 分で打ち切られることがあります（ADR-0044）。打ち切られたジョブは、テストを 1 つも実行していません。
+CI は、Ubuntu（workflow `ci`、`.github/workflows/ci.yml`）と macOS（workflow `ci-macos`、`.github/workflows/ci-macos.yml`）で、`scripts/check.sh` を実行します。手順は両方とも `.github/workflows/check.yml` にあります（#313）。macOS のジョブは、runner が割り当てられないまま約 15 分で打ち切られることがあります（ADR-0044）。打ち切られたジョブは、テストを 1 つも実行していません。
 
-## まず commit status `ci/runner` を見る
-ci の完了後に、workflow `ci-runner` がジョブを分類し、commit status `ci/runner` を付けます。
+## まず commit status `ci/runner` と `ci/runner-macos` を見る
+workflow `ci` と `ci-macos` のそれぞれの完了後に、workflow `ci-runner` がジョブを分類し、commit status を付けます。Ubuntu は `ci/runner`、macOS は `ci/runner-macos` です。
 
 | 状態 | 意味 | すること |
 |---|---|---|
@@ -15,7 +15,7 @@ ci の完了後に、workflow `ci-runner` がジョブを分類し、commit stat
 `ci-runner` の run の job summary に、ジョブごとの分類が出ます。
 
 ## 自動の再実行
-失敗・取り消しのジョブがすべて runner 未割当のときだけ、`ci-runner` が失敗したジョブを再実行します。上限は attempt 3 までです。テストの失敗が 1 つでもあれば、再実行しません。
+失敗・取り消しのジョブがすべて runner 未割当のときだけ、`ci-runner` が失敗したジョブを再実行します。上限は attempt 5 までです（#313 で 3 から変えた）。テストの失敗が 1 つでもあれば、再実行しません。macOS は別の workflow なので、GitHub が macOS のジョブを打ち切った直後に再実行が始まり、Ubuntu のジョブの終わりを待ちません。
 
 上限に達しても runner が割り当てられないときは、手で確認します。
 1. ジョブの annotation に「The job was not acquired by Runner of type hosted even after multiple attempts」があること、ステップが 1 つも実行されていないことを確かめる
@@ -32,5 +32,5 @@ gh run rerun <run-id> --failed        # 失敗・取り消しのジョブだけ�
 ```sh
 scripts/ci-outcome.sh collect <run-id> <attempt> > doc.json   # gh で取得する
 scripts/ci-outcome.sh classify < doc.json
-scripts/ci-outcome.sh decide <attempt> 3 < doc.json
+scripts/ci-outcome.sh decide <attempt> 5 < doc.json
 ```

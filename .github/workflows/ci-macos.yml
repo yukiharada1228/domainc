@@ -1,0 +1,15 @@
+# macOS checks (the steps: check.yml), a workflow of its own so that a job
+# that never got a runner is re-run without waiting for Ubuntu (#313,
+# ADR-0044).
+name: ci-macos
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+    with:
+      os: macos-latest

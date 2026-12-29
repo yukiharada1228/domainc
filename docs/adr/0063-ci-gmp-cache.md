@@ -7,7 +7,7 @@
 CI の macOS の job では、`scripts/gmp-build.sh`（GMP 6.3.0 のダウンロード・ビルド・`make check`）に約 3.5 分かかる（run 52440070635）。GMP の入力（版・tarball の SHA-256・ビルドの設定）は、ほとんど変わらない。#307 から、同じ入力・同じツールなら、ビルドする場所によらず同じ libgmp になる。
 
 ## 決定
-- `.github/workflows/ci.yml` で、`actions/cache@v6` を使って `compiler/.lake/gmp`（gmp-build.sh の install 先）だけをキャッシュする。新しく使う外部の action はこれだけで、オーナーが許可した。
+- `.github/workflows/ci.yml`（#313 から `check.yml`）で、`actions/cache@v6` を使って `compiler/.lake/gmp`（gmp-build.sh の install 先）だけをキャッシュする。新しく使う外部の action はこれだけで、オーナーが許可した。
 - キーには、OS・アーキテクチャ・C コンパイラの版（`cc --version` の 1 行目のハッシュ）・`scripts/gmp-build.sh`（GMP の版と tarball の SHA-256 を含む）と `scripts/gmp/glibc-compat.h` のハッシュを入れる。restore-keys は使わず、完全に一致したときだけ戻す。
 - 戻した後も、gmp-build.sh は stamp（設定の文字列）と、ライブラリ・BUILD-INFO があることを確かめる。合わなければビルドし直す。
 
