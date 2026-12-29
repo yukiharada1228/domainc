@@ -132,6 +132,16 @@ theorem upcast_compatible (h : List Event) : replayV2 (h.map upcast) = replay h 
     (fun s e => by simp [decider, deciderV2, evolve, evolveV2, upcast]) h
   simpa [replayV2, replay, DataDecider.replay, DataDecider.evolveAll, decider, deciderV2] using this
 
+/-- Upcast validity (ADR-0062): a valid v1 history, upcast, is a valid v2
+history, so the v2 model's theorems about valid histories cover v1 events read
+through the upcast. -/
+theorem upcast_valid (h : List Event) (hv : decider.Valid h) : deciderV2.Valid (h.map upcast) :=
+  DataDecider.upcast_valid_of_commute decider deciderV2 upcast id rfl
+    (fun s e => by simp [decider, deciderV2, evolve, evolveV2, upcast])
+    (fun s c evs hd => by
+      have hd' : decide s c = .ok evs := hd
+      simp [deciderV2, hd', Except.map]) hv
+
 /-! ## Abstraction for the abstract state graph (D21) -/
 
 inductive AbsState where | frozen | empty | funded

@@ -478,6 +478,20 @@ dispatcher = create_dispatcher(stores.events, stores.read_models, stores.checkpo
     upcasts = ["Acct.upcast_compatible"]
     ```
     層は、スキーマ 1 で保存したイベントを `Event` の形で読み、`upcast` を適用して `EventV2` にします。名前を変えたコンストラクタも、upcast が対応づけていれば読めます。upcast の関数は、定理の主張にある `List.map f` から取り出します。`ir_decls` にないとき、decider のイベントの型が `event_schemas` にないときは、`generate --arch clean` がエラーにします。upcast は 1 対 1（イベント 1 つを 1 つに）に限ります。読み替えたあとは、Read Model を作り直してください（「Read Model を作り直す」）。
+  - **読み替えた履歴が正当であることも証明する**（任意。ADR-0062）: 互換性の定理は「読み替えた古い履歴を新しい仕様で replay した状態が、古い仕様の状態と同じ」ことしか言いません。新しい仕様の、正当な履歴（`DataDecider.Valid`）についての定理（`replay_safe` を使った安全性など）を、読み替えた古いイベントにも当てはめるには、**古い仕様で正当な履歴を読み替えると、新しい仕様で正当になる**ことを証明します。古い decider（例: `deciderV1`。古い `decide` と `evolve`）を残し、汎用の定理 `DomainC.DataDecider.upcast_valid_of_commute` を使います。
+    ```lean
+    theorem upcast_valid (h : List Event) (hv : deciderV1.Valid h) : decider.Valid (h.map upcast) :=
+      DataDecider.upcast_valid_of_commute deciderV1 decider upcast id rfl
+        (fun s e => by cases e <;> rfl)                      -- evolve が upcast と可換
+        (fun s c evs hd => decide_upcast s c evs hd) hv      -- 新しい decide が、古い decide の決定を読み替えて返す
+    ```
+    ```toml
+    upcast_validity = ["Acct.upcast_valid"]   # upcasts と同じ数（隣り合う版ごとに 1 つ）
+    ```
+    - 条件は、「新しい `decide` が、対応する状態で、古い `decide` の結果を読み替えたものを返す」ことです（`upcast_valid` は、正当な古い履歴で到達する状態だけについて求めます）。コンストラクタの並べ替えや名前の変更なら、コマンドごとの場合分けで証明できます。新しい仕様が、古い仕様の受理していた決定を拒むなら、条件は偽で、証明できません（そのとき、読み替えた古い履歴は新しい仕様の正当な履歴ではありません）。
+    - `verify` は、登録した定理を義務 `schema.upcastValid.<定理>` として監査します（汎用の定理 `generic.dataDecider.upcast_valid`・`upcast_safe` も）。定理の主張に `DataDecider.Valid` と、その upcast の `List.map` が現れない定理は、`E_UNRELATED_STATEMENT` で拒否します。数が `upcasts` と違えば `E_SCHEMA` です。
+    - 登録しないと、`W_UPCAST_VALIDITY_MISSING` の警告が出ます（エラーにはしません）。
+    - 互換性の定理だけでは足りないことは、反例で示しています（`DomainC.DataDecider.upcast_compatible_not_valid`: replay は一致するが、読み替えた履歴は正当でない）。
   - **後のスキーマで書いたイベント**（新しい版の層が書いたもの）は、前の版の層では読めずに失敗します。版 3 は、`event_schemas` を宣言しないドメインの層と、以前の版の層でも、読めずに失敗します。
   - **以前の版の層が書いたファイル**: 版の印のないイベントは版 1（fixture と同じ値の形式。コンストラクタを位置だけで表す）として、版 2 のイベントはそのままの形として、どちらも decider のいまのイベントの型で読みます（upcast は適用しません。どのスキーマで書かれたかが、値に残っていないため）。そのまま開けて、追記もできます（1 つのストリームに版が混ざってよい）。ただし、**版 1 のイベントは、イベントの型を変えると、いまも別のコンストラクタとして黙って読まれることがあります**（コンストラクタの並べ替え・途中への追加・分割）。版 2 のイベントは、名前が合わなければ失敗します。版 1・版 2 のイベントが残っているあいだは、イベントの型を変えないでください（変えるなら、コンストラクタの名前と並びを保ってください）。
   - **スキーマの指紋**（ADR-0062）: 開いたとき（`sqliteStores` / `sqlite_stores`）に、データベースに記録されたイベントのスキーマの指紋を確かめます。指紋は、`event_schemas` の各版の IR 型の JSON の SHA-256 で、`domainc-manifest.json` の `eventSchemas[].sha256` と同じ値です（`main` の `EVENT_SCHEMA_FINGERPRINTS` に埋め込まれています）。

@@ -56,6 +56,7 @@ def entries : List DomainC.Worker.Entry := [
     abstractDomain := some ``Domain.Bank.isValid,
     eventSchemas := [``Domain.Bank.Event, ``Domain.Bank.EventV2],
     upcasts := [``Domain.Bank.upcast_compatible],
+    upcastValidity := [``Domain.Bank.upcast_valid],
     fileStem := "bank", source := some "../examples/bank/Bank.lean" },
   { name := "Domain.Subscription", module := `Subscription, dataDecider := true,
     safety := [``Domain.Subscription.step_preserves, ``Domain.Subscription.replay_safe,
