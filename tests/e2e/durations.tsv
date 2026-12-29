@@ -4,8 +4,9 @@
 # Measured: GitHub Actions macos-latest, 3 processes (E2E_SHARDS unset), CI run
 # 52222803701 (PR #282), 2026-12-28; TestPythonLayersStrictTypes from CI run
 # 52231241165 (PR #285), TestPythonModulesStrictTypes from CI run 52270674501
-# (PR #297), TestStoredEventShapeChanges and TestStoredEventSchemas from CI
-# run 52476260178 (PR #310), same environment. macOS is the environment with the
+# (PR #297), TestStoredEventShapeChanges from CI run 52476260178 (PR #310),
+# TestSqliteAdapters and TestStoredEventSchemas from CI run 52513710328
+# (PR #315), same environment. macOS is the environment with the
 # least room: ubuntu-latest runs 4 processes. The same runner type can be
 # about 1.5 times slower from one run to another; the shares still hold.
 # Taken from the "e2e <process>:" lines scripts/e2e-sharded.sh prints.
@@ -54,8 +55,8 @@ TestRustFacadeErgonomics	6.41
 TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
 TestSarifDiagnostics	0.46
-TestSqliteAdapters	212.75
-TestStoredEventSchemas	53.27
+TestSqliteAdapters	271.93
+TestStoredEventSchemas	72.16
 TestStoredEventShapeChanges	102.66
 TestSubscriptionApp	16.90
 TestTSFacadeJSON	34.63
