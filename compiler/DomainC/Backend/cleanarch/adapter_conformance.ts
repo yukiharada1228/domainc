@@ -614,6 +614,14 @@ async function directChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pr
   });
 }
 
+/** Only the check of the event schema fingerprints (ADR-0062; also part of
+`checkAdapters`), without the traces. */
+export async function checkEventSchemaFingerprints(subject: Subject = inMemory): Promise<Check> {
+  const checks: Check[] = [];
+  await fingerprintCheck(subject, checks);
+  return checks[0]!;
+}
+
 /** ADR-0062 (optional): the event schema fingerprints of the storage. Starts
 from the layer's own (which the storage may have recorded when opened). */
 async function fingerprintCheck(subject: Subject, checks: Check[]): Promise<void> {

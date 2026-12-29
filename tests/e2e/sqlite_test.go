@@ -94,16 +94,21 @@ func TestSqliteAdapters(t *testing.T) {
 			// compiled bytecode of an earlier (mutated) source must not be reused
 			exec.Command("find", filepath.Join(ws, pkg), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
 		}
-		kit := map[string]func() result{
-			"typescript": func() result {
-				out, _ := exec.Command("node", filepath.Join(diff, "runtime_conformance.mjs"), dist, fixtures, filepath.Join(diff, "sqlite_subjects.mjs"), "sqlite").Output()
+		// only: "" for the whole kit, "fingerprints" for that check alone (ADR-0062)
+		kitOnly := map[string]func(only string) result{
+			"typescript": func(only string) result {
+				out, _ := exec.Command("node", filepath.Join(diff, "runtime_conformance.mjs"), dist, fixtures, filepath.Join(diff, "sqlite_subjects.mjs"), "sqlite", only).Output()
 				return parse(out)
 			},
-			"python": func() result {
+			"python": func(only string) result {
 				clean()
-				out, _ := exec.Command("python3", "-I", filepath.Join(diff, "runtime_conformance.py"), ws, pkg, fixtures, filepath.Join(diff, "sqlite_subjects.py"), "sqlite").Output()
+				out, _ := exec.Command("python3", "-I", filepath.Join(diff, "runtime_conformance.py"), ws, pkg, fixtures, filepath.Join(diff, "sqlite_subjects.py"), "sqlite", only).Output()
 				return parse(out)
 			},
+		}
+		kit := map[string]func() result{
+			"typescript": func() result { return kitOnly["typescript"]("") },
+			"python":     func() result { return kitOnly["python"]("") },
 		}
 		processes := func(lang, mode string) result {
 			var out []byte
@@ -185,15 +190,15 @@ func TestSqliteAdapters(t *testing.T) {
 		for _, mu := range []struct {
 			lang, file string
 			edits      [][2]string
-			by         string // "kit:<check>", or a mode of sqlite_processes
+			by         string // "kit:<check>", "fingerprints:<check>" (that check of the kit alone), or a mode of sqlite_processes
 			on         bool   // whether it is tried on this domain
 		}{
 			// an append without the version check (the primary key then refuses the second writer: an error, not a conflict)
 			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "kit:eventStore.conditionalAppend", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "kit:eventStore.conditionalAppend", d.mutate},
 			// ADR-0062: a check that does not compare the recorded fingerprints
-			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{"if (mine.sha256 !== recorded)", "if (false)"}}, "kit:eventSchemas.fingerprints", d.mutate},
-			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{"if mine.sha256 != recorded:", "if False:"}}, "kit:eventSchemas.fingerprints", d.mutate},
+			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{"if (mine.sha256 !== recorded)", "if (false)"}}, "fingerprints:eventSchemas.fingerprints", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{"if mine.sha256 != recorded:", "if False:"}}, "fingerprints:eventSchemas.fingerprints", d.mutate},
 			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "race", d.races && len(d.models) == 2},
 			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "race", d.races && len(d.models) == 2},
 			// a save without the position check
@@ -242,6 +247,10 @@ func TestSqliteAdapters(t *testing.T) {
 			detected := false
 			if check, ok := strings.CutPrefix(mu.by, "kit:"); ok {
 				r := kit[mu.lang]()
+				detected = !r.Ok && r.Checks[check] == "failed"
+			} else if check, ok := strings.CutPrefix(mu.by, "fingerprints:"); ok {
+				// the kit's check alone (the whole kit takes long: ADR-0060)
+				r := kitOnly[mu.lang]("fingerprints")
 				detected = !r.Ok && r.Checks[check] == "failed"
 			} else {
 				r := processes(mu.lang, mu.by)

@@ -4,7 +4,8 @@ model (ADR-0050): on the layout's own in-memory stores, or on a subject of a
 module of adapters (the mutants of adapter_mutants.py, the SQLite adapters).
 What the kit replays and checks is described in the kit.
 
-usage: runtime_conformance.py <parent dir of the package> <package name> <stem>.runtime.fixtures.json [<module of subjects> <subject>]
+usage: runtime_conformance.py <parent dir of the package> <package name> <stem>.runtime.fixtures.json [<module of subjects> <subject> [fingerprints]]
+  fingerprints: only the check of the event schema fingerprints (ADR-0062)
 """
 import importlib
 import importlib.util
@@ -26,6 +27,12 @@ def main() -> int:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         subject = module.subjects(kit, mod)[sys.argv[5]]
+    if len(sys.argv) > 6 and sys.argv[6] == "fingerprints":
+        c = kit.check_event_schema_fingerprints(subject)
+        if c.status == "failed":
+            print(c.detail, file=sys.stderr)
+        print(json.dumps({"ok": c.status == "passed", "checks": {c.id: c.status}}, sort_keys=True, separators=(",", ":")))
+        return 0
     report = kit.check_adapters(fx, subject)
     for m in report.messages:
         print(m, file=sys.stderr)

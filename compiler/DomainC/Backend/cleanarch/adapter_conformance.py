@@ -656,6 +656,14 @@ class _Guarded:
         return bool(self._inner.save(aggregate_id, expected_generation, expected_position, snapshot))
 
 
+def check_event_schema_fingerprints(subject: Subject = in_memory) -> Check:
+    """Only the check of the event schema fingerprints (ADR-0062; also part of
+    `check_adapters`), without the traces."""
+    checks: List[Check] = []
+    _fingerprint_check(subject, checks)
+    return checks[0]
+
+
 def _fingerprint_check(subject: Subject, checks: List[Check]) -> None:
     """ADR-0062 (optional): the event schema fingerprints of the storage. Starts
     from the layer's own (which the storage may have recorded when opened)."""
