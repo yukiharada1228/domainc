@@ -60,5 +60,30 @@ expect "decide both not acquired" rerun \
   "$(jq --arg n "$ubu" '(.jobs[]|select(.name==$n)) |= (.conclusion="cancelled"|.runner_name=""|.step_count=0|.annotations=["The job was not acquired by Runner of type hosted even after multiple attempts"])' $D/not-acquired.json | "$O" decide 1 3)"
 expect "decide no jobs" none:no-jobs "$(echo '{"jobs":[]}' | "$O" decide 1 3)"
 
+# #313: limit 5 (ci-runner's MAX_ATTEMPT), and each OS in its own workflow
+expect "limit 5: not-acquired attempt 4"   rerun                "$("$O" decide 4 5 < $D/not-acquired.json)"
+expect "limit 5: not-acquired attempt 5"   none:limit           "$("$O" decide 5 5 < $D/not-acquired.json)"
+expect "limit 5: test-failure attempt 1"   none:not-only-runner "$("$O" decide 1 5 < $D/test-failure.json)"
+expect "limit 5: test-failure attempt 4"   none:not-only-runner "$("$O" decide 4 5 < $D/test-failure.json)"
+expect "limit 5: fail-fast"                none:not-only-runner "$("$O" decide 1 5 < $D/fail-fast.json)"
+expect "limit 5: manual-cancel"            none:not-only-runner "$("$O" decide 1 5 < $D/manual-cancel.json)"
+# a job that ran out of time ran its tests: a test failure, never re-run
+to() { jq --arg n "$mac" '(.jobs[]|select(.name==$n)) |= (.conclusion="timed_out"|.runner_name="GitHub Actions 1"|.step_count=12)' $D/test-failure.json; }
+expect "timed_out -> test_failure"         test_failure         "$(to | outcome "$mac")"
+expect "decide timed_out"                  none:not-only-runner "$(to | "$O" decide 1 5)"
+# timed out with the not-acquired text and no runner: still not not_acquired
+expect "timed_out with not-acquired text -> test_failure" test_failure \
+  "$(na '(.jobs[]|select(.name==$n)|.conclusion)="timed_out"' | outcome "$mac")"
+# macOS alone (ci-macos.yml has only the macOS job)
+mo() { jq --arg n "$mac" '.jobs |= map(select(.name==$n))' "$1"; }
+expect "macOS only: not acquired"          rerun                "$(mo $D/not-acquired.json | "$O" decide 1 5)"
+expect "macOS only: not acquired at limit" none:limit           "$(mo $D/not-acquired.json | "$O" decide 5 5)"
+expect "macOS only: test failure"          none:not-only-runner "$(mo $D/test-failure.json | "$O" decide 1 5)"
+expect "macOS only: success"               none:passed          "$(mo $D/success.json | "$O" decide 1 5)"
+# Ubuntu alone (ci.yml has only the Ubuntu job)
+uo() { jq --arg n "$ubu" '.jobs |= map(select(.name==$n))' "$1"; }
+expect "Ubuntu only: failure"              none:not-only-runner "$(uo $D/fail-fast.json | "$O" decide 1 5)"
+expect "Ubuntu only: success"              none:passed          "$(uo $D/not-acquired.json | "$O" decide 1 5)"
+
 if [ $fail -ne 0 ]; then echo "ci-outcome tests FAILED"; exit 1; fi
 echo "ci-outcome tests passed"

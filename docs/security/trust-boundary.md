@@ -58,10 +58,10 @@ Lean のマクロ・エラボレータ・ビルド処理は任意のコードを
 - tag からのリリースでは、アーカイブを GitHub artifact attestation で署名する（長期の鍵なし。`gh attestation verify` で確かめる。ADR-0007、#279）。release workflow と、それが使う action（`actions/attest-build-provenance` など）と GitHub・Sigstore の基盤は信頼する。
 
 ## CI
-- `ci.yml`: `permissions: contents: read`、`persist-credentials: false`、secret を使わない。
+- `ci.yml`・`ci-macos.yml`・`check.yml`（#313）: `permissions: contents: read`、`persist-credentials: false`、secret を使わない。
 - `ci-runner.yml`（ADR-0044）: `workflow_run` で動き、`github.token` に次の権限だけを与える。secret は使わない。
   - `contents: read`、`checks: read`（ジョブの annotation を読む）
-  - `statuses: write`（commit status `ci/runner` を付ける）
+  - `statuses: write`（commit status `ci/runner`・`ci/runner-macos` を付ける）
   - `actions: write`（runner が割り当てられなかったジョブだけを、試行 3 回目まで再実行する。テストの失敗は再実行しない）
 - `release.yml`（ADR-0007、#279）: secret は使わない。既定は `contents: read`。attest の job だけ `id-token: write`・`attestations: write`、draft の Release を作る job だけ `contents: write`。tag の push か手動の実行でだけ動き、PR では動かない。
 - `ci-runner.yml` は `workflow_run` で動くので、checkout するのは既定のブランチのコードで、PR のコードは実行しない。PR について読むのは、API が返すジョブの情報だけ。

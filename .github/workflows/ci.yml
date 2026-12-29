@@ -1,3 +1,4 @@
+# Ubuntu checks (the steps: check.yml). macOS: ci-macos.yml (#313).
 name: ci
 on:
   push:
@@ -7,47 +8,6 @@ permissions:
   contents: read
 jobs:
   check:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.4"
-          cache: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "24"
-      - name: Install elan (toolchain pinned by compiler/lean-toolchain)
-        run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -o elan-init.sh
-          sh elan-init.sh -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Rust toolchain (for the Rust backend test)
-        run: rustc --version
-      - name: Python (for the Python backend and clean architecture tests; standard library only)
-        run: python3 --version
-      - name: mypy for the type check of the generated Python layers (pinned in tests/mypy-requirements.txt; test only)
-        run: |
-          python3 -m venv "$RUNNER_TEMP/mypy"
-          "$RUNNER_TEMP/mypy/bin/pip" install --no-deps -r tests/mypy-requirements.txt
-          "$RUNNER_TEMP/mypy/bin/pip" check
-          echo "DOMAINC_MYPY=$RUNNER_TEMP/mypy/bin/mypy" >> "$GITHUB_ENV"
-      # ADR-0063 (#312): only GMP's install directory is cached, restored on an
-      # exact key (no restore-keys). compiler/.lake/build is never cached: the
-      # package must be built from nothing (#239). Everything restored is
-      # checked again (gmp-check, license-check), and release.yml never uses it.
-      - name: Key of the GMP build (OS, arch, C compiler, gmp-build inputs)
-        id: gmpkey
-        run: echo "cc=$(cc --version | head -1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-      - name: GMP build cache
-        uses: actions/cache@v6
-        with:
-          path: compiler/.lake/gmp
-          key: gmp-${{ runner.os }}-${{ runner.arch }}-${{ steps.gmpkey.outputs.cc }}-${{ hashFiles('scripts/gmp-build.sh', 'scripts/gmp/glibc-compat.h') }}
-      - name: Run all checks
-        run: scripts/check.sh
+    uses: ./.github/workflows/check.yml
+    with:
+      os: ubuntu-latest

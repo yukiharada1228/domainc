@@ -66,3 +66,19 @@ c と a を組み合わせる。b と d は採らない。
 - `ci` のジョブ、OS、テストは減らさない。`ci` が失敗した事実はそのまま残る（再実行は新しい attempt になる）
 - `workflow_run` の workflow は既定ブランチにあるものだけが動くので、この PR の中では実行されない。動作は、develop にマージした後の run で確かめる
 - `ci/runner` は情報の表示で、branch protection の必須チェックにはしない
+
+## 追記（#313）：macOS を別の workflow にし、再実行の上限を 5 にする
+- **経緯：** 直近 30 回の ci の run（macOS のジョブ）を集計した。
+  - 1 回目の試行で runner が割り当てられなかった run：18/30
+  - attempt 3 でも割り当てられず、手で再実行することになった run：6/30
+  - 割り当てられた回の待ち：平均 280 秒で、5 分ちょうど・10 分ちょうどが多い
+  - 打ち切り（約 15 分）は GitHub が決めていて、こちらからは短くできない。一方、ci-runner は workflow 全体の完了で動くので、macOS が打ち切られても、Ubuntu のジョブが終わるまで再実行が始まらなかった（例：run 52313610655 は 17 分、run 52356418945 は 9 分待った）。
+- **決定：**
+  1. macOS のジョブを、別の workflow `ci-macos`（`.github/workflows/ci-macos.yml`）にする。手順は、両方から呼ぶ再利用 workflow `.github/workflows/check.yml`（`workflow_call`）にまとめる。ci-runner は `ci` と `ci-macos` の両方の完了で動くので、macOS の打ち切りの直後に再実行が始まる。
+  2. commit status は workflow ごとに付ける。Ubuntu は `ci/runner`、macOS は `ci/runner-macos`。
+  3. 再実行の上限を attempt 3 から 5 にする。打ち切られた試行はステップを 1 つも実行しておらず、runner の時間も使わない。
+- **判定の規則は変えない：** 4 つの条件がすべてそろったときだけ未割当とし、テストの失敗・fail-fast・手動の取り消しは再実行しない。`scripts/ci-outcome-test.sh` に、次の負のテストを足した。
+  - 上限 5 でも、テストの失敗・fail-fast・手動の取り消しは再実行しない（attempt 1 と 4）
+  - timed_out はテストの失敗で、未割当の文があっても再実行しない
+  - macOS だけ・Ubuntu だけの run（workflow を分けた後の形）でも、同じ判定になる
+- **fail-fast：** OS が別の workflow になったので、Ubuntu が失敗しても macOS は取り消されない（その逆も同じ）。
