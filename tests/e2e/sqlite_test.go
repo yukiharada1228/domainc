@@ -131,7 +131,7 @@ func TestSqliteAdapters(t *testing.T) {
 					t.Errorf("%s %s: check %s is %s, want %s", d.name, lang, id, status, want)
 				}
 			}
-			for _, id := range []string{"traces", "eventStore.allOrNothing", "eventStore.conditionalAppend", "eventStore.versionCountsEvents", "eventStore.durable", "eventStore.commandIds", "eventStore.changes"} {
+			for _, id := range []string{"traces", "eventSchemas.fingerprints", "eventStore.allOrNothing", "eventStore.conditionalAppend", "eventStore.versionCountsEvents", "eventStore.durable", "eventStore.commandIds", "eventStore.changes"} {
 				if r.Checks[id] != "passed" {
 					t.Errorf("%s %s: check %s did not run: %v", d.name, lang, id, r.Checks)
 				}
@@ -191,6 +191,9 @@ func TestSqliteAdapters(t *testing.T) {
 			// an append without the version check (the primary key then refuses the second writer: an error, not a conflict)
 			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "kit:eventStore.conditionalAppend", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "kit:eventStore.conditionalAppend", d.mutate},
+			// ADR-0062: a check that does not compare the recorded fingerprints
+			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{"if (mine.sha256 !== recorded)", "if (false)"}}, "kit:eventSchemas.fingerprints", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{"if mine.sha256 != recorded:", "if False:"}}, "kit:eventSchemas.fingerprints", d.mutate},
 			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "race", d.races && len(d.models) == 2},
 			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "race", d.races && len(d.models) == 2},
 			// a save without the position check

@@ -650,6 +650,8 @@ def legacy():
     before = {a: read_models_of(stores.read_models, a) if names else {} for a in ("x", "y")}
     version = stores.events.load("x").version
     connection.execute("DROP TABLE domainc_read_model_generations")
+    # nor of event schema fingerprints (ADR-0062: also later than the file)
+    connection.execute("DROP TABLE domainc_event_schemas")
     if tables() != ["domainc_appends", "domainc_checkpoints", "domainc_events", "domainc_read_models"]:
         problems.append("the file of before has the tables %r" % (tables(),))
     connection.close()
@@ -658,6 +660,8 @@ def legacy():
     stores = app.sqlite_stores(connection)
     if "domainc_read_model_generations" not in tables():
         problems.append("opening the file did not add the table of generations")
+    if "domainc_event_schemas" not in tables():
+        problems.append("opening the file did not add the table of event schema fingerprints")
     if stores.events.load("x").version != version or version == 0:
         problems.append("the events of the file are not read")
     for i in range(half, len(script)):

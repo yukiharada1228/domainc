@@ -618,10 +618,12 @@ func TestRuntimeConformance(t *testing.T) {
 		}
 		// ADR-0056: the kit's checks of the requirements on adapters. On the
 		// in-memory stores every check passes, except those that need a
-		// storage to reopen and the one no outside check can make.
+		// storage to reopen, the one no outside check can make, and the
+		// optional one of event schema fingerprints (ADR-0062: the in-memory
+		// stores keep none).
 		wantChecks := map[string]string{"traces": "passed", "eventStore.allOrNothing": "passed", "eventStore.conditionalAppend": "passed",
 			"eventStore.versionCountsEvents": "passed", "eventStore.durable": "skipped", "eventStore.commandIds": "passed", "eventStore.changes": "passed",
-			"checkpointStore.roundTrip": "passed", "layers.commandIdNeedsSupport": "passed"}
+			"checkpointStore.roundTrip": "passed", "layers.commandIdNeedsSupport": "passed", "eventSchemas.fingerprints": "skipped"}
 		if d.models > 0 {
 			wantChecks["layers.dispatcher"] = "passed"
 			wantChecks["layers.rebuild"] = "passed"

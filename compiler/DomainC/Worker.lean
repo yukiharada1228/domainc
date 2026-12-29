@@ -1,4 +1,5 @@
 import DomainC.Model.Spec
+import DomainC.Sha256
 import DomainC.Verification.Audit
 import DomainC.Verification.Elab
 import DomainC.Verification.Extract
@@ -740,7 +741,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
                 throw s!"--arch clean: {n} is registered as a projection or query but is not among the IR definitions (ir_decls)"
             let m ← Backend.CleanArch.analyze e.name e.fileStem v.defs
               (e.projections.map fun (n, a, b) => (n, a.toString, b.toString)) (e.queries.map fun (n, f) => (n, f.toString))
-              schemaTys upcastFns
+              schemaTys upcastFns (e.eventSchemas.map toString)
             let _ ← Backend.Native.pkgName e.fileStem
             if target == "python" then
               let (src, f) ← Backend.PythonIR.emitModuleWithFacade v

@@ -33,7 +33,9 @@ export interface Codec<T> {
 - domainc_read_model_generations: how many times the read model of an
   aggregate was discarded (no row: never). Kept when the read model's row is
   removed, so that the generation never goes back (ADR-0059).
-- domainc_checkpoints: how far a dispatcher got. */
+- domainc_checkpoints: how far a dispatcher got.
+- domainc_event_schemas: the fingerprint of every event schema version a
+  layer that used the database knew (ADR-0062; see `checkEventSchemas`). */
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS domainc_appends (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -66,6 +68,10 @@ CREATE TABLE IF NOT EXISTS domainc_checkpoints (
   name TEXT PRIMARY KEY,
   sequence INTEGER NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS domainc_event_schemas (
+  version INTEGER PRIMARY KEY,
+  sha256 TEXT NOT NULL
+) WITHOUT ROWID;
 `;
 
 /** Creates the tables that do not exist yet. */
@@ -88,6 +94,43 @@ export function transaction<T>(db: SqliteDatabase, body: () => T): T {
   }
   db.exec("COMMIT");
   return result;
+}
+
+/** An event schema version a layer knows (ADR-0062): its place in the
+domain's `event_schemas` (from 1), its Lean name, and its fingerprint (the
+SHA-256 of the JSON of its IR type, as in `domainc-manifest.json`). */
+export interface EventSchemaFingerprint {
+  readonly version: number;
+  readonly type: string;
+  readonly sha256: string;
+}
+
+/** Checks the event schemas recorded in the database against those of the
+layer (`fingerprints`: versions 1 to k, in order; empty for a domain that
+declares no event schemas), and records those not recorded yet. In one
+transaction; throws, recording nothing, when a version is recorded with
+another fingerprint (its type has changed since a layer used the database),
+or a version the layer does not know is recorded (a layer of a later schema
+used the database). A database without records (made before ADR-0062's
+fingerprints, or new) is accepted. */
+export function checkEventSchemas(db: SqliteDatabase, fingerprints: ReadonlyArray<EventSchemaFingerprint>): void {
+  transaction(db, () => {
+    for (const row of db.prepare("SELECT version, sha256 FROM domainc_event_schemas ORDER BY version").all()) {
+      const version = integer(row, "version");
+      const recorded = text(row, "sha256");
+      const mine = fingerprints[version - 1];
+      if (mine === undefined) {
+        throw new Error(
+          `the database records event schema version ${version}, which this layer does not know (${fingerprints.length === 0 ? "it declares no event schemas" : `it knows versions 1 to ${fingerprints.length}`}): a layer of a later schema used it`,
+        );
+      }
+      if (mine.sha256 !== recorded) {
+        throw new Error(`event schema version ${version} (${mine.type}) is not the one recorded in the database: its type has changed (recorded ${recorded}, this layer ${mine.sha256})`);
+      }
+    }
+    const insert = db.prepare("INSERT OR IGNORE INTO domainc_event_schemas (version, sha256) VALUES (?, ?)");
+    for (const f of fingerprints) insert.run(f.version, f.sha256);
+  });
 }
 
 /** An integer column of a row (a driver may return it as a bigint). */

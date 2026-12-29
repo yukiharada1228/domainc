@@ -1,5 +1,6 @@
 import DomainC.Backend.TSApi
 import DomainC.Backend.PythonIR
+import DomainC.Sha256
 /-!
 # Clean-architecture layout around a decider (ADR-0047)
 
@@ -82,6 +83,10 @@ structure Model where
   schemas : List Ty := []
   /-- The upcast from each version to the next (`schemas.length - 1` of them). -/
   upcastIds : List String := []
+  /-- The Lean names of the versions in `schemas`, and their fingerprints: the
+  SHA-256 of the JSON of each IR type, as in `domainc-manifest.json`. -/
+  schemaNames : List String := []
+  schemaFingerprints : List String := []
   deriving Inhabited
 
 def Model.queries (m : Model) : List (ReadModel × Query) :=
@@ -100,8 +105,8 @@ def need (what : String) : String :=
   s!"and `replay : List Event → State` ({what}). See docs/guide.md."
 
 def analyze (entry stem : String) (defs : List Def) (projections : List (String × String × String) := [])
-    (queries : List (String × String) := []) (eventSchemas : List Ty := []) (upcastFns : List String := []) :
-    Except String Model := do
+    (queries : List (String × String) := []) (eventSchemas : List Ty := []) (upcastFns : List String := [])
+    (schemaNames : List String := []) : Except String Model := do
   let exported := defs.filter (·.export_)
   let one (n : String) : Except String Def :=
     match exported.filter (fun d => TSApi.lastComp d.id == n) with
@@ -197,7 +202,8 @@ def analyze (entry stem : String) (defs : List Def) (projections : List (String 
         throw s!"--arch clean: the upcast {id} must take an event of version {i + 1} of the event schemas and return one of version {i + 2}"
       upcastIds := upcastIds ++ [id]
   return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey, cmdIdKey, readModels,
-           schemas, upcastIds }
+           schemas, upcastIds, schemaNames := schemaNames.take schemas.length,
+           schemaFingerprints := schemas.map fun t => Sha256.hex t.toJson.compress }
 
 /-- Whether the plain JSON of a type can be `null` (an option around it then
 needs the `{"some": …}` form). -/
@@ -1021,10 +1027,15 @@ def sqliteWiring (m : Model) (info : TSApi.Info) (nm : String → String) (event
   codec ++
   "\nfunction plainCodec<T>(desc: PlainDesc): Codec<T> {\n  return {\n    encode: (value) => toPlain(desc, value),\n" ++
   "    decode: (json) => {\n      const parsed = fromPlain(desc, json);\n      if (!parsed.ok) throw new Error(`a stored value does not have the expected shape: ${parsed.message}`);\n      return parsed.value as T;\n    },\n  };\n}\n\n" ++
+  "/** The event schema versions this layer knows (ADR-0062): versions 1 to\n" ++
+  "`EVENT_SCHEMA` of the domain's `event_schemas`, with their fingerprints (the\nSHA-256 of the JSON of each IR type, as in `domainc-manifest.json`). Empty: the\ndomain declares no event schemas. `sqliteStores` records them in the database\nand refuses a database recorded with others (`checkEventSchemas`). */\n" ++
+  "export const EVENT_SCHEMA_FINGERPRINTS: ReadonlyArray<EventSchemaFingerprint> = [" ++
+  (if m.schemas.isEmpty then "];\n\n" else "\n" ++ String.join ((m.schemaNames.zip m.schemaFingerprints).zipIdx.map fun ((n, h), i) =>
+    s!"  \{ version: {i + 1}, type: {q n}, sha256: {q h} },\n") ++ "];\n\n") ++
   "export interface SqliteStores {\n  readonly events: SqliteEventStore<handler.Event>;\n" ++
   (if hasQ then "  readonly readModels: ReadModelStores;\n  readonly checkpoints: SqliteCheckpointStore;\n" else "") ++ "}\n\n" ++
-  "/** The stores over a SQLite database (ADR-0057): pass them to `createController`" ++ (if hasQ then "\nand `createDispatcher`" else "") ++ ". Creates the tables that do not exist yet. `db` is a\n`DatabaseSync` of `node:sqlite` or anything of that shape; open it with a busy\ntimeout." ++ (if hasQ then " Read models are stored as the plain JSON of `adapters/schema`." else "") ++ " */\n" ++
-  "export function sqliteStores(db: SqliteDatabase): SqliteStores {\n  createSchema(db);\n  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodec),\n" ++
+  "/** The stores over a SQLite database (ADR-0057): pass them to `createController`" ++ (if hasQ then "\nand `createDispatcher`" else "") ++ ". Creates the tables that do not exist yet, and\nchecks the event schemas recorded in the database (`EVENT_SCHEMA_FINGERPRINTS`;\nthrows when they are not this layer's). `db` is a `DatabaseSync` of\n`node:sqlite` or anything of that shape; open it with a busy timeout." ++ (if hasQ then " Read models are stored as the plain JSON of `adapters/schema`." else "") ++ " */\n" ++
+  "export function sqliteStores(db: SqliteDatabase): SqliteStores {\n  createSchema(db);\n  checkEventSchemas(db, EVENT_SCHEMA_FINGERPRINTS);\n  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodec),\n" ++
   (if hasQ then "    readModels: {\n" ++
     String.join (m.readModels.map fun r => s!"      {r.name}: new SqliteReadModelStore(db, {q r.name}, plainCodec(schema.readModels[{q r.name}] as PlainDesc)),\n") ++
     "    },\n    checkpoints: new SqliteCheckpointStore(db),\n" else "") ++
@@ -1043,7 +1054,7 @@ def main (m : Model) (info : TSApi.Info) (nm : String → String) (eventCodec : 
   s!"import \{ {S}Controller } from \"./adapters/controllers/{m.stem}_controller.js\";\n" ++
   "import { InMemoryEventStore } from \"./adapters/gateways/in_memory_event_store.js\";\n" ++
   "import { fromPlain, toPlain, type PlainDesc } from \"./adapters/plain_json.js\";\nimport * as schema from \"./adapters/schema.js\";\n" ++
-  "import { createSchema, type Codec, type SqliteDatabase } from \"./adapters/gateways/sqlite.js\";\n" ++
+  "import { checkEventSchemas, createSchema, type Codec, type EventSchemaFingerprint, type SqliteDatabase } from \"./adapters/gateways/sqlite.js\";\n" ++
   "import { SqliteEventStore } from \"./adapters/gateways/sqlite_event_store.js\";\n" ++
   (if hasQ then "import { SqliteCheckpointStore } from \"./adapters/gateways/sqlite_checkpoint_store.js\";\nimport { SqliteReadModelStore } from \"./adapters/gateways/sqlite_read_model_store.js\";\n" else "") ++
   (if hasQ then "import { InMemoryCheckpointStore } from \"./adapters/gateways/in_memory_checkpoint_store.js\";\nimport { InMemoryReadModelStore } from \"./adapters/gateways/in_memory_read_model_store.js\";\n\n" ++
@@ -1989,11 +2000,15 @@ def sqliteWiring (m : Model) (nm : String → String) (eventCodec : Option (Stri
         "    \"\"\"An event of schema `version` upcast to this layer's (ADR-0062).\"\"\"\n" ++ steps ++
         "    upcast: handler.Event = value\n    return upcast\n")
   codec ++
+  "\n\nEVENT_SCHEMA_FINGERPRINTS: Tuple[EventSchemaFingerprint, ...] = (" ++
+  (if m.schemas.isEmpty then ")\n" else "\n" ++ String.join ((m.schemaNames.zip m.schemaFingerprints).zipIdx.map fun ((n, h), i) =>
+    s!"    EventSchemaFingerprint({i + 1}, {q n}, {q h}),\n") ++ ")\n") ++
+  "\"\"\"The event schema versions this layer knows (ADR-0062): versions 1 to\n`EVENT_SCHEMA` of the domain's `event_schemas`, with their fingerprints (the\nSHA-256 of the JSON of each IR type, as in `domainc-manifest.json`). Empty: the\ndomain declares no event schemas. `sqlite_stores` records them in the database\nand refuses a database recorded with others (`check_event_schemas`).\"\"\"\n" ++
   "\n\n@dataclass(frozen=True)\nclass SqliteStores:\n    events: SqliteEventStore[handler.Event]\n" ++
   (if hasQ then "    read_models: ReadModelStores\n    checkpoints: SqliteCheckpointStore\n" else "") ++
   "\n\ndef sqlite_stores(connection: Connection) -> SqliteStores:\n" ++
-  "    \"\"\"The stores over a SQLite database (ADR-0057): pass them to `create_controller`" ++ (if hasQ then "\n    and `create_dispatcher`" else "") ++ ". Creates the tables that do not exist yet. Open\n    `connection` with `adapters.gateways.sqlite.connect`. Events are stored\n    with the version of their stored shape (ADR-0062; see `encode_stored_event`)" ++ (if hasQ then ";\n    read models as the plain JSON of `adapters/schema`" else "") ++ ".\"\"\"\n" ++
-  "    create_schema(connection)\n    return SqliteStores(\n" ++
+  "    \"\"\"The stores over a SQLite database (ADR-0057): pass them to `create_controller`" ++ (if hasQ then "\n    and `create_dispatcher`" else "") ++ ". Creates the tables that do not exist yet, and\n    checks the event schemas recorded in the database (`EVENT_SCHEMA_FINGERPRINTS`;\n    raises ValueError when they are not this layer's). Open\n    `connection` with `adapters.gateways.sqlite.connect`. Events are stored\n    with the version of their stored shape (ADR-0062; see `encode_stored_event`)" ++ (if hasQ then ";\n    read models as the plain JSON of `adapters/schema`" else "") ++ ".\"\"\"\n" ++
+  "    create_schema(connection)\n    check_event_schemas(connection, EVENT_SCHEMA_FINGERPRINTS)\n    return SqliteStores(\n" ++
   "        events=SqliteEventStore(connection, " ++ enc ++ ", " ++ dec ++ "),\n" ++
   (if hasQ then "        read_models=ReadModelStores(\n" ++
     String.join (m.readModels.map fun r => s!"            {snake r.name}=SqliteReadModelStore(\n                connection,\n                {q r.name},\n                lambda model: to_plain(schema.READ_MODELS[{q r.name}], model),\n                lambda stored: from_plain(schema.READ_MODELS[{q r.name}], stored),\n            ),\n") ++
@@ -2003,11 +2018,11 @@ def sqliteWiring (m : Model) (nm : String → String) (eventCodec : Option (Stri
 def main (m : Model) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
-  header m "Composition root: the only module that knows every layer." ++ future ++ "import json\nfrom dataclasses import dataclass\nfrom typing import Any, Optional\n\n" ++
+  header m "Composition root: the only module that knows every layer." ++ future ++ "import json\nfrom dataclasses import dataclass\nfrom typing import Any, Optional, Tuple\n\n" ++
   "from .adapters import schema\n" ++
   s!"from .adapters.controllers.{m.stem}_controller import {S}Controller, UseCases\nfrom .adapters.gateways.in_memory_event_store import InMemoryEventStore\n" ++
   (if hasQ then "from .adapters.gateways.in_memory_checkpoint_store import InMemoryCheckpointStore\nfrom .adapters.gateways.in_memory_read_model_store import InMemoryReadModelStore\n" else "") ++
-  "from .adapters.gateways.sqlite import Connection, create_schema\n" ++
+  "from .adapters.gateways.sqlite import Connection, EventSchemaFingerprint, check_event_schemas, create_schema\n" ++
   (if hasQ then "from .adapters.gateways.sqlite_checkpoint_store import SqliteCheckpointStore\n" else "") ++
   "from .adapters.gateways.sqlite_event_store import SqliteEventStore\n" ++
   (if hasQ then "from .adapters.gateways.sqlite_read_model_store import SqliteReadModelStore\n" else "") ++
@@ -2049,10 +2064,10 @@ def conformance (m : Model) : String :=
   "import json\nimport threading\nfrom dataclasses import dataclass\nfrom typing import Any, Callable, Dict, List, Optional, Sequence, Tuple\n\n" ++
   "from ..adapters import schema\n" ++
   (if hasQ then "from ..adapters.gateways.in_memory_checkpoint_store import InMemoryCheckpointStore\n" else "") ++
-  "from ..adapters.gateways.in_memory_event_store import InMemoryEventStore\nfrom ..adapters.plain_json import from_plain, to_plain\n" ++
+  "from ..adapters.gateways.in_memory_event_store import InMemoryEventStore\nfrom ..adapters.gateways.sqlite import EventSchemaFingerprint\nfrom ..adapters.plain_json import from_plain, to_plain\n" ++
   "from ..application.ports import event_store as ports\n" ++
   (if hasQ then "from ..application.ports import read_model_store as read_model_ports\nfrom ..application.read_models import Projector, ReadModelStores\n" ++
-    "from ..main import create_controller, create_dispatcher, in_memory_read_models\n" else "from ..main import create_controller\n") ++
+    "from ..main import EVENT_SCHEMA_FINGERPRINTS, create_controller, create_dispatcher, in_memory_read_models\n" else "from ..main import EVENT_SCHEMA_FINGERPRINTS, create_controller\n") ++
   s!"\nENTRY = {q m.entry}\n# (name in the traces, attribute of ReadModelStores)\n" ++
   s!"READ_MODELS: Tuple[Tuple[str, str], ...] = ({String.join (m.readModels.map fun r => s!"({q r.name}, {q (snake r.name)}),")})\n" ++
   (if hasQ then

@@ -364,6 +364,7 @@ theorem runtime_money_safe {Pid : Type} [DecidableEq Pid] {s : Runtime.Sys Pid E
 | Read Model のストア | 保存は、position が期待どおりのときだけ行う。モデルと position は一緒に保存する | 古い Projection が新しいものを上書きする | `readModelStore.<名前>.conditionalSave` |
 | Read Model のストア | 保存は、世代が読んだときのままのときだけ行う。`discard` は世代を 1 つ進める。世代は戻らない（取り除いても、保存先を開き直しても） | 作り直しの前に読んだ処理が、作り直しのあとに壊れた値を保存する | `readModelStore.<名前>.generation`（**`load` が世代とスナップショットを同じ時点で読むことは検査できない**） |
 | Read Model のストア | 壊れたら（保存が途中で止まった、など）、検出して作り直す | 追いつきでは直らない（position を信じるため）。**作り直せば直る**（下の「Read Model を作り直す」） | 検出は**検査できない**。作り直しに使う `discard` は `readModelStore.<名前>.discard` |
+| 保存先（任意） | イベントのスキーマの指紋を記録し、合わない層を開いた時点で拒否する（ADR-0062） | 拒否されないだけで、版 2・版 3 のイベントは読むときに失敗する（黙って誤って読まない） | `eventSchemas.fingerprints`（`checkEventSchemas` を渡したとき） |
 
 Read Model のストアがどう壊れても、書き込み側（イベント列と、その不変条件）は影響を受けません。
 
@@ -479,8 +480,14 @@ dispatcher = create_dispatcher(stores.events, stores.read_models, stores.checkpo
     層は、スキーマ 1 で保存したイベントを `Event` の形で読み、`upcast` を適用して `EventV2` にします。名前を変えたコンストラクタも、upcast が対応づけていれば読めます。upcast の関数は、定理の主張にある `List.map f` から取り出します。`ir_decls` にないとき、decider のイベントの型が `event_schemas` にないときは、`generate --arch clean` がエラーにします。upcast は 1 対 1（イベント 1 つを 1 つに）に限ります。読み替えたあとは、Read Model を作り直してください（「Read Model を作り直す」）。
   - **後のスキーマで書いたイベント**（新しい版の層が書いたもの）は、前の版の層では読めずに失敗します。版 3 は、`event_schemas` を宣言しないドメインの層と、以前の版の層でも、読めずに失敗します。
   - **以前の版の層が書いたファイル**: 版の印のないイベントは版 1（fixture と同じ値の形式。コンストラクタを位置だけで表す）として、版 2 のイベントはそのままの形として、どちらも decider のいまのイベントの型で読みます（upcast は適用しません。どのスキーマで書かれたかが、値に残っていないため）。そのまま開けて、追記もできます（1 つのストリームに版が混ざってよい）。ただし、**版 1 のイベントは、イベントの型を変えると、いまも別のコンストラクタとして黙って読まれることがあります**（コンストラクタの並べ替え・途中への追加・分割）。版 2 のイベントは、名前が合わなければ失敗します。版 1・版 2 のイベントが残っているあいだは、イベントの型を変えないでください（変えるなら、コンストラクタの名前と並びを保ってください）。
-  - Read Model は、リクエストや ViewModel と同じプレーンな JSON で保存します（イベントから作り直せるので、消しても構いません）。表は、TypeScript と Python で同じ定義です（`domainc_events`、`domainc_appends`、`domainc_read_models`、`domainc_read_model_generations`、`domainc_checkpoints`）。
-- **以前の版で作ったデータベースファイル**: そのまま使えます。開いたときに、世代の表（`domainc_read_model_generations`）が足されます（ADR-0059）。ほかの表と、保存済みのイベントや Read Model は変わりません。世代の記録がない集約は、世代 0 です。以前の版の層と、いまの版の層を、同じファイルに対して同時に動かさないでください（以前の版は世代を確かめずに保存します）。
+  - **スキーマの指紋**（ADR-0062）: 開いたとき（`sqliteStores` / `sqlite_stores`）に、データベースに記録されたイベントのスキーマの指紋を確かめます。指紋は、`event_schemas` の各版の IR 型の JSON の SHA-256 で、`domainc-manifest.json` の `eventSchemas[].sha256` と同じ値です（`main` の `EVENT_SCHEMA_FINGERPRINTS` に埋め込まれています）。
+    - 記録のない版は、記録します（表 `domainc_event_schemas` に、版と指紋を 1 行ずつ。例: examples/approval の層は `version` 1、`sha256` `07f51b873a7571d34c6c2ba11c5cf4c7d77550af0482b6481c8039a9c3c98e5e`（`Approval.Event`）を記録します）。
+    - 記録と指紋が違う版があれば、どの版の型が変わったかを示して拒否します（例外。層を動かさないでください）。型を変えるときは、版を加えて upcast を書きます（上の「upcast で読み替える」）。
+    - 層の知らない後の版が記録されていれば、拒否します（新しい版の層が使ったファイル）。`event_schemas` を宣言しないドメインの層は、指紋の記録があるファイルを拒否します。
+    - 記録のないファイル（指紋を記録する前の版の層が作ったもの）は、そのまま開けて、記録します。
+    - 自分でアダプタを書くときは任意です。同じ検査をするなら、`adapters/gateways/sqlite` の `checkEventSchemas` / `check_event_schemas` と同じことを、保存先を開くときに行ってください（検査の道具の `eventSchemas.fingerprints` で確かめられます）。しなくても、版 2・版 3 のイベントは読むときに失敗します（黙って誤って読みません）。
+  - Read Model は、リクエストや ViewModel と同じプレーンな JSON で保存します（イベントから作り直せるので、消しても構いません）。表は、TypeScript と Python で同じ定義です（`domainc_events`、`domainc_appends`、`domainc_read_models`、`domainc_read_model_generations`、`domainc_checkpoints`、`domainc_event_schemas`）。
+- **以前の版で作ったデータベースファイル**: そのまま使えます。開いたときに、世代の表（`domainc_read_model_generations`。ADR-0059）と、スキーマの指紋の表（`domainc_event_schemas`。ADR-0062）が足されます。ほかの表と、保存済みのイベントや Read Model は変わりません。世代の記録がない集約は、世代 0 です。以前の版の層と、いまの版の層を、同じファイルに対して同時に動かさないでください（以前の版は世代を確かめずに保存します）。
 - **確かめてあること**（domainc の CI。検査で、証明ではありません）: 検査の道具のすべてのトレースと検査に合格すること。4 つのプロセスが同時に書いても、イベント列が受理されたコマンドの列にちょうど一致すること。プロセスを、すべての SQL 文の直前で強制終了しても、データベースがモデルの到達できる状態にあり、新しいプロセスが同じコマンド ID で送り直せば、止めなかった場合と同じ結果になること（作り直しの途中で止めた場合を含みます。Read Model が取り除かれていれば、世代は進んでいます）。別のプロセスが壊れた Read Model を読んだあとで作り直しても、そのプロセスの保存は拒否され、Read Model が正しいままであること。以前の版で作ったファイルを開いて、そのまま使えること。
 - **TypeScript と Python で同じファイルを使えます。** 片方の言語の層が書いたデータベースを、もう片方の層が開いて、コマンドの実行・クエリ・作り直しを続けられます。結果は、片方の言語だけで実行したときと一致します（domainc の CI で、4 つのドメインについて両方向を確かめています）。保存される値は同じですが、JSON の文字列としての書き方（区切りの空白）は言語で違います。行の文字列をそのまま比べる処理は書かないでください。
 - **確かめていないこと**: 電源断や OS のクラッシュ。ネットワーク上のファイルシステム。仕様を変えたあとの、保存済みのイベントの読み方は、1 つの例のドメインで、変更の種類ごとに確かめています（`TestStoredEventShapeChanges`・`TestStoredEventSchemas`）。古い版と新しい版の層を、同じファイルに対して同時に動かす場合は確かめていません。
@@ -567,6 +574,7 @@ domainc testgen --entry Domain.Subscription --runtime          # fixtures/subscr
 3. 結果（`Report`）を見ます。`ok` は、トレースの差分がなく、失敗した検査がないことです。`checks` に、検査ごとの `passed` / `failed` / `skipped` と理由が入ります。`skipped` は合格ではありません。何が検査されなかったかを確かめてください。
 
 - **検査すること**: トレースの再生（`traces`。生成した層を自分のストアの上で動かし、各手のあとのストアの中身をモデルと照合する）と、上の表の要件ごとの検査（ストアを直接呼ぶ。同時の書き込みは、6 つの書き手で起こす）。コマンド ID（`eventStore.commandIds`）、追記の一覧（`eventStore.changes`）、チェックポイント（`checkpointStore.roundTrip`）も検査します。
+- **`checkEventSchemas` / `check_event_schemas` を渡すと**（任意。ADR-0062）: 保存先がイベントのスキーマの指紋を記録し、合わない指紋（型の変わった版、知らない後の版）を、何も記録せずに拒否することを検査します（`eventSchemas.fingerprints`）。層の指紋（`main` の `EVENT_SCHEMA_FINGERPRINTS`）から始め、開き直したあとも記録が残ることを確かめます（開き直しそのものが拒否されてもよい）。渡さないと `skipped` です。
 - **`reopen` を渡すと**: 耐久性の検査を行います。同時の書き込みの検査は、書き手ごとに開き直したストア（別の接続）で行います。データベースのアダプタでは、渡してください。渡さないと、1 つの接続の中の排他しか検査されません。
 - **トレースに必要なもの**: イベントストアの `findCommand`、Read Model があれば `changesSince` と、Read Model のストアの `discard`（トレースが Read Model を消し、壊して作り直すため）。以前の版で渡していた `clearReadModels` / `clear_read_models` は要らなくなりました（Read Model を消す手は、道具が `discard` を呼んで行います）。ないと、トレースは再生されず、`traces` が `failed` になります（要件ごとの検査は行います）。
 - **検査できないこと**: 書き込みの途中で処理が止まったときに何が残るか（`discard` が途中で止まった場合を含みます）。`load` が、世代とスナップショットを同じ時点で読んでいるか。壊れた Read Model を検出できるか。`changesSince` が、あとから小さい番号を見せないか（並行するトランザクションの確定の順）。電源断のあとに残るか。これらは、アダプタごとに確かめてください。
