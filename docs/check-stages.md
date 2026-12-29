@@ -15,7 +15,7 @@ clean な実行（CI、または `compiler/.lake/build` を消した後）では
 | # | 段 | 種類 | 作るもの | 読むもの・前の段に頼る箇所 | 判断 |
 |---|---|---|---|---|---|
 | 1 | go vet / go test | 開発者 | Go のビルドキャッシュ | Go のソース | 前の段なし |
-| 2 | package（#239） | 再現の準備 | `dist/domainc-*.tar.gz`、`bin/domainc`、`compiler/.lake/build`（worker とライブラリ `DomainC` 全体）、`compiler/.lake/gmp`（GMP の共有ライブラリ。ADR-0061） | Lean と Go のソース、GMP の tarball（版と SHA-256 を固定） | ほかの Lean のビルドより先に実行するので、clean な実行では package.sh が自分でビルドしたものだけがパッケージに入る。`package-check.sh` が、DomainC のソースそれぞれの `.olean` を確かめる。`.olean` を 1 つ消したパッケージが拒否されることも、ここで確かめる。#291 から、`scripts/gmp-build.sh` が先に GMP を共有ライブラリとしてビルドし（`make check` を含む）、worker はそれに動的にリンクする。同じ tarball と設定のビルドは作り直さない（clean な実行では `compiler/.lake/gmp` も消す） |
+| 2 | package（#239） | 再現の準備 | `dist/domainc-*.tar.gz`、`bin/domainc`、`compiler/.lake/build`（worker とライブラリ `DomainC` 全体）、`compiler/.lake/gmp`（GMP の共有ライブラリ。ADR-0061） | Lean と Go のソース、GMP の tarball（版と SHA-256 を固定） | ほかの Lean のビルドより先に実行するので、clean な実行では package.sh が自分でビルドしたものだけがパッケージに入る。`package-check.sh` が、DomainC のソースそれぞれの `.olean` を確かめる。`.olean` を 1 つ消したパッケージが拒否されることも、ここで確かめる。#291 から、`scripts/gmp-build.sh` が先に GMP を共有ライブラリとしてビルドし（`make check` を含む）、worker はそれに動的にリンクする。同じ tarball と設定のビルドは作り直さない（clean な実行では `compiler/.lake/gmp` も消す）。CI は `compiler/.lake/gmp` だけを、入力とコンパイラの版が完全に一致したときにキャッシュから戻す（ADR-0063）。`compiler/.lake/build` は戻さない |
 | 3 | lean build | 開発者 | worker、自己テストの実行ファイル、テストの `.olean` | 段 2 のビルドを再利用する（`scripts/gmp-build.sh` は段 2 のビルドをそのまま使う） | パッケージは段 2 で作り終えているので、ここで作るテストの `.olean` はパッケージに入らない |
 | 4 | module boundaries | 開発者 | なし | `compiler/DomainC/IR/*.lean` | ソースだけを見る |
 | 5 | proof audit self-test | 開発者 | なし | 段 3 の `audit-selftest` | 段 3 がなければ、実行ファイルがなく失敗する（見逃しではない） |

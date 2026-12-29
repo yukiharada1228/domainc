@@ -37,5 +37,17 @@ jobs:
           "$RUNNER_TEMP/mypy/bin/pip" install --no-deps -r tests/mypy-requirements.txt
           "$RUNNER_TEMP/mypy/bin/pip" check
           echo "DOMAINC_MYPY=$RUNNER_TEMP/mypy/bin/mypy" >> "$GITHUB_ENV"
+      # ADR-0063 (#312): only GMP's install directory is cached, restored on an
+      # exact key (no restore-keys). compiler/.lake/build is never cached: the
+      # package must be built from nothing (#239). Everything restored is
+      # checked again (gmp-check, license-check), and release.yml never uses it.
+      - name: Key of the GMP build (OS, arch, C compiler, gmp-build inputs)
+        id: gmpkey
+        run: echo "cc=$(cc --version | head -1 | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: GMP build cache
+        uses: actions/cache@v6
+        with:
+          path: compiler/.lake/gmp
+          key: gmp-${{ runner.os }}-${{ runner.arch }}-${{ steps.gmpkey.outputs.cc }}-${{ hashFiles('scripts/gmp-build.sh', 'scripts/gmp/glibc-compat.h') }}
       - name: Run all checks
         run: scripts/check.sh
