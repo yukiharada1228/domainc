@@ -6,7 +6,8 @@
 # 52231241165 (PR #285), TestPythonModulesStrictTypes from CI run 52270674501
 # (PR #297), TestStoredEventShapeChanges from CI run 52476260178 (PR #310),
 # TestSqliteAdapters and TestStoredEventSchemas from CI run 52513710328
-# (PR #315), same environment. macOS is the environment with the
+# (PR #315), TestUpcastValidity from CI run 52547192382 (PR #318), same
+# environment. macOS is the environment with the
 # least room: ubuntu-latest runs 4 processes. The same runner type can be
 # about 1.5 times slower from one run to another; the shares still hold.
 # Taken from the "e2e <process>:" lines scripts/e2e-sharded.sh prints.
@@ -66,6 +67,7 @@ TestTestgenFixtures	21.15
 TestTestgenMachineWithLogic	3.84
 TestTwoLanguagesOneSqliteFile	38.46
 TestUnknownEntryAndTarget	0.69
+TestUpcastValidity	10.69
 TestVariants	9.46
 TestVerifiedBackendAccount	7.37
 TestVerifyReportsObligationAndGoal	3.02
