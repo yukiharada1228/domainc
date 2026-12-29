@@ -140,6 +140,20 @@ gmp_reject "an SBOM saying GMP is linked statically" "linked dynamically" 'gmp_s
 gmp_reject "an SBOM with another GMP license" "gives GMP the license" 'gmp_sbom "$n" "c.licenses=[{license:{id:\"MIT\"}}]"'
 gmp_reject "an SBOM with another GMP version" "gives GMP version" 'gmp_sbom "$n" "c.version=\"6.2.1\""'
 gmp_reject "an SBOM without the GMP source tarball" "source tarball" 'gmp_sbom "$n" "c.externalReferences=[]"'
+# #304: the SBOM is written by node (JSON.stringify), so values with quotes,
+# backslashes, "$" and backquotes stay valid JSON and are kept as they are
+odd='1.0"x\y$HOME`id`'
+SBOM_VERSION="$odd" SBOM_LEAN_VER="$odd" SBOM_LEAN_PIN="$odd" SBOM_GMP_VER="$odd" SBOM_GMP_LIB="$odd" \
+  SBOM_GMP_LIB_SHA="$odd" SBOM_GMP_SRC_SHA="$odd" SBOM_GOVER="$odd" node scripts/sbom.js > "$lc_tmp/odd.json"
+node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")),v=process.argv[2],g=s.components.find(c=>c.name.startsWith("GNU MP"));
+const ok=s.metadata.component.version===v&&g.version===v&&g.hashes[0].content===v&&g.externalReferences[0].hashes[0].content===v
+  &&g.properties.find(p=>p.name==="domainc:bundled-file").value==="compiler/.lake/gmp/lib/"+v
+  &&s.components.find(c=>c.name==="go standard library").purl==="pkg:golang/std@"+v
+  &&s.properties.find(p=>p.name==="domainc:runtime-requirement").value==="Lean toolchain "+v+" via elan (not bundled)";
+if(!ok){console.error("sbom.js changed a value with quotes, backslashes or $");process.exit(1)}' "$lc_tmp/odd.json" "$odd"
+echo "sbom.js keeps values with quotes, backslashes, \$ and backquotes as they are"
+if SBOM_VERSION=1 node scripts/sbom.js > /dev/null 2>&1; then echo "sbom.js wrote an SBOM with values missing"; exit 1; fi
+echo "sbom.js refuses to write an SBOM with values missing"
 rm -rf "$lc_tmp"
 
 echo "== install smoke (relocated install, no repo paths; the package built first)"

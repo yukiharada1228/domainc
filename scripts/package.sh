@@ -51,46 +51,12 @@ git ls-files -co --exclude-standard -- docs | while read -r f; do mkdir -p "$sta
 
 # SBOM (CycloneDX 1.5, no timestamps)
 gover="$(go env GOVERSION)"
-cat > "$stage/sbom.cdx.json" <<JSON
-{
-  "bomFormat": "CycloneDX",
-  "specVersion": "1.5",
-  "version": 1,
-  "metadata": {
-    "component": { "type": "application", "name": "domainc", "version": "$version",
-                   "licenses": [ { "license": { "id": "Apache-2.0" } } ] }
-  },
-  "components": [
-    { "type": "library", "name": "lean4 (runtime statically linked into domainc-worker; .olean libraries)",
-      "version": "$lean_ver", "purl": "pkg:github/leanprover/lean4@v$lean_ver",
-      "licenses": [ { "license": { "id": "Apache-2.0" } } ] },
-    { "type": "library", "name": "GNU MP (GMP), dynamically linked, bundled in compiler/.lake/gmp/lib (ADR-0061)",
-      "version": "$gmp_ver", "purl": "pkg:generic/gmp@$gmp_ver?download_url=https://gmplib.org/download/gmp/gmp-$gmp_ver.tar.xz",
-      "licenses": [ { "expression": "LGPL-3.0-or-later OR GPL-2.0-or-later" } ],
-      "hashes": [ { "alg": "SHA-256", "content": "$gmp_lib_sha" } ],
-      "externalReferences": [
-        { "type": "distribution", "url": "https://gmplib.org/download/gmp/gmp-$gmp_ver.tar.xz",
-          "hashes": [ { "alg": "SHA-256", "content": "$gmp_src_sha" } ] },
-        { "type": "license", "url": "third_party/gmp/COPYING.LESSERv3" } ],
-      "properties": [
-        { "name": "domainc:linking", "value": "dynamic" },
-        { "name": "domainc:bundled-file", "value": "compiler/.lake/gmp/lib/$gmp_lib" },
-        { "name": "domainc:notice", "value": "third_party/gmp/NOTICE.md" },
-        { "name": "domainc:source-modified", "value": "no" } ] },
-    { "type": "library", "name": "libuv, statically linked via the Lean runtime",
-      "licenses": [ { "license": { "id": "MIT" } } ] },
-    { "type": "library", "name": "mimalloc, statically linked via the Lean runtime",
-      "licenses": [ { "license": { "id": "MIT" } } ] },
-    { "type": "library", "name": "go standard library", "version": "$gover",
-      "purl": "pkg:golang/std@$gover", "licenses": [ { "license": { "id": "BSD-3-Clause" } } ] }
-  ],
-  "properties": [
-    { "name": "domainc:go-module-dependencies", "value": "none" },
-    { "name": "domainc:runtime-requirement", "value": "Lean toolchain $lean_pin via elan (not bundled)" },
-    { "name": "domainc:generated-code-dependencies", "value": "none" }
-  ]
-}
-JSON
+# #304: values are passed as environment variables and written by node
+# (JSON.stringify), not expanded into a here-document
+SBOM_VERSION="$version" SBOM_LEAN_VER="$lean_ver" SBOM_LEAN_PIN="$lean_pin" \
+SBOM_GMP_VER="$gmp_ver" SBOM_GMP_LIB="$gmp_lib" SBOM_GMP_LIB_SHA="$gmp_lib_sha" \
+SBOM_GMP_SRC_SHA="$gmp_src_sha" SBOM_GOVER="$gover" \
+  node scripts/sbom.js > "$stage/sbom.cdx.json"
 # #239: refuse a package whose DomainC library is incomplete
 scripts/package-check.sh "$stage" >&2
 (cd dist && tar -czf "$name.tar.gz" "$name" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
