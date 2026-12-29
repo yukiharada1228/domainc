@@ -23,7 +23,12 @@ case "$prefix" in *" "*) echo "gmp-build: GMP's libtool cannot install into a pa
 # GMP 6.3.0's configure tests are not valid C23 (the default of GCC 15):
 # compile GMP as C17 with GNU extensions on every OS
 cc="${CC:-cc} -std=gnu17"
-settings="gmp $version build-info[1] sha256 $sha256 os $os shared-only generic-cpu cc[$cc] macos-min[${MACOSX_DEPLOYMENT_TARGET:-}] cppflags[$(sed "s|$root|ROOT|g" <<<"$cppflags")] compat[$(shasum -a 256 "$root/scripts/gmp/glibc-compat.h" | cut -d' ' -f1)]"
+# #307: reproducible library: GMP is configured for a fixed prefix (the
+# install name the linker hashes into the macOS LC_UUID) and installed into
+# $prefix with DESTDIR; paths under $root are mapped away from the objects
+fixed_prefix="/domainc-gmp"
+cppflags="-ffile-prefix-map=$root=. $cppflags"
+settings="gmp $version build-info[1] repro[1] sha256 $sha256 os $os shared-only generic-cpu cc[$cc] macos-min[${MACOSX_DEPLOYMENT_TARGET:-}] cppflags[$(sed "s|$root|ROOT|g" <<<"$cppflags")] compat[$(shasum -a 256 "$root/scripts/gmp/glibc-compat.h" | cut -d' ' -f1)]"
 if [ -f "$prefix/stamp" ] && [ "$(cat "$prefix/stamp")" = "$settings" ] && [ -f "$prefix/lib/$lib" ] && [ -f "$prefix/share/gmp/BUILD-INFO" ]; then
   echo "gmp-build: up to date ($prefix/lib/$lib)"; exit 0
 fi
@@ -47,9 +52,10 @@ host="$(sh configfsf.guess)"
 jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 log="$src/build.log"
 {
-  ./configure --host="$host" --build="$host" --prefix="$prefix" --enable-shared --disable-static CC="$cc" CPPFLAGS="$cppflags" &&
-  make -j"$jobs" && make -j"$jobs" check && make install
+  ./configure --host="$host" --build="$host" --prefix="$fixed_prefix" --enable-shared --disable-static CC="$cc" CPPFLAGS="$cppflags" &&
+  make -j"$jobs" && make -j"$jobs" check && make install DESTDIR="$src/destdir"
 } >"$log" 2>&1 || { tail -40 "$log" >&2; [ -f config.log ] && { echo "--- config.log (errors)" >&2; grep -n -B3 -A8 "error:" config.log | tail -80 >&2; }; echo "gmp-build: GMP build failed (log: $log)" >&2; exit 1; }
+mkdir -p "$prefix" && cp -R "$src/destdir$fixed_prefix/." "$prefix/"
 if [ "$os" = Darwin ]; then
   install_name_tool -id "@rpath/$lib" "$prefix/lib/$lib"
 fi
@@ -71,7 +77,7 @@ cp COPYING.LESSERv3 COPYINGv3 COPYINGv2 "$prefix/share/gmp/"
   printf 'library=%s\n' "$lib"
   printf 'linking=dynamic\n'
   [ "$os" = Darwin ] && printf 'macos-deployment-target=%s\n' "$MACOSX_DEPLOYMENT_TARGET"
-  printf 'configure=--host=%s --build=%s --enable-shared --disable-static CC="%s" CPPFLAGS="%s"\n' "$host" "$host" "$cc" "$(sed "s|$root/||g" <<<"$cppflags")"
+  printf 'configure=--host=%s --build=%s --enable-shared --disable-static CC="%s" CPPFLAGS="%s"\n' "$host" "$host" "$cc" "$(sed -e "s|=$root=|=ROOT=|g" -e "s|$root/||g" <<<"$cppflags")"
 } > "$prefix/share/gmp/BUILD-INFO"
 printf '%s\n' "$settings" > "$prefix/stamp"
 echo "gmp-build: built $prefix/lib/$lib (GMP $version, from $ok)"
