@@ -60,6 +60,14 @@ else:
         for i in ids:
             r = attempt(lambda: cmd(i, "deposit", 1))
             out({"step": "deposit", "id": i, "r": r if r.get("thrown") else {"status": r["status"]}})
+        for i in ids:
+            stored = stores.read_models.acct.load(i)
+            snap = stored.snapshot
+            if snap is not None and not stores.read_models.acct.save(i, stored.generation, snap.position, rm.ReadModelSnapshot(snap.model, snap.position + 100)):
+                raise RuntimeError("could not damage the read model of " + i)
+        for i in ids:
+            r = attempt(lambda: c.dispatch("balanceOf", {"aggregateId": i}))
+            out({"step": "held", "id": i, "r": r if r.get("thrown") else {"status": r["status"], "position": r["position"], "result": r["result"]}})
         rb = attempt(lambda: rm.Projector(stores.events, stores.read_models).rebuild_all())
         out({"step": "rebuild", "r": rb if isinstance(rb, dict) else {"aggregates": rb[0], "current": rb[1]}})
         for i in ids:

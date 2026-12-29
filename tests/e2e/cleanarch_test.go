@@ -678,8 +678,8 @@ func TestRuntimeConformance(t *testing.T) {
 			{"ts/dist/adapters/gateways/in_memory_read_model_store.js", "?.position ?? 0) !== expectedPosition", "?.position ?? 1) !== expectedPosition", "typescript"},
 			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "(0 if current is None else current.position)", "(1 if current is None else current.position)", "python"},
 			// ADR-0058: a rebuild that does not discard what is stored is a catch-up: the damage stays
-			{"ts/dist/application/read_models.js", "await store.discard?.(aggregateId);", ";", "typescript"},
-			{pkg + "/application/read_models.py", "                discard(aggregate_id)", "                pass", "python"},
+			{"ts/dist/application/read_models.js", "await discard(aggregateId);", ";", "typescript"},
+			{pkg + "/application/read_models.py", "            discard(aggregate_id)", "            pass", "python"},
 			// ADR-0059: a store that does not compare the generation saves what was read before a rebuild
 			{"ts/dist/adapters/gateways/in_memory_read_model_store.js", "!== expectedGeneration", "!== expectedGeneration && false", "typescript"},
 			{pkg + "/adapters/gateways/in_memory_read_model_store.py", "!= expected_generation:", "!= expected_generation and False:", "python"},
