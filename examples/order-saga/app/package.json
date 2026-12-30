@@ -1,0 +1,6 @@
+{
+  "name": "domainc-order-saga-app-example",
+  "private": true,
+  "type": "module",
+  "description": "Example application: a saga orchestrator from domainc-generated code, a relay that reads the event store (the outbox), and simulated participants. No dependencies."
+}

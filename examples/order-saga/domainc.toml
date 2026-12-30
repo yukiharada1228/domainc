@@ -1,0 +1,24 @@
+# A saga orchestrator written as a Decider (ADR-0066): one stream per order,
+# the participants' replies are commands, the requests to them are events.
+# A project-side domain (ADR-0033); domainc finds the compiler beside its
+# executable (ADR-0039).
+schema_version = 1
+
+[project]
+root = "."
+entry = "Saga"
+
+# This repository's Lean files are compiled and run by domainc.
+[trust]
+run_project_lean = true
+
+[[domain]]
+name = "Saga"
+module = "Saga"
+source = "spec/Saga.lean"
+data_decider = true
+safety = ["Saga.step_preserves", "Saga.replay_safe", "Saga.replay_eq", "Saga.hist_inv", "Saga.sent_is_plan", "Saga.requests_unique", "Saga.release_matches_reservation", "Saga.release_only_after_decline", "Saga.ship_only_after_payment", "Saga.charge_only_after_reservation", "Saga.ship_or_release", "Saga.finished_settled", "Saga.finished_frozen", "Saga.redelivery_emits_nothing", "Saga.progress", "Saga.replay_isValid"]
+ir_decls = ["Saga.initial", "Saga.decide", "Saga.evolve", "Saga.replay", "Saga.outgoing"]
+abstraction = ["Saga.absState", "Saga.decide", "Saga.evolve"]
+abstract_domain = "Saga.isValid"
+event_schemas = ["Saga.Event"]

@@ -1917,6 +1917,76 @@ func TestBookingApp(t *testing.T) {
 	}
 }
 
+// ADR-0066: a saga orchestrator written as a Decider (examples/order-saga, a
+// user project). It is verified (the requests sent are the phase's plan,
+// compensation releases what was reserved, redelivered replies emit nothing),
+// generated (ir=verified), and its app (orchestrator, a relay reading the
+// event store, idempotent participants) passes under strict tsc; the Go,
+// Rust and Python outputs are generated and the Go and Rust ones compile.
+func TestOrderSagaApp(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	if err := exec.Command("cp", "-R", filepath.Join(root, "examples", "order-saga")+"/.", ws).Run(); err != nil {
+		t.Fatal(err)
+	}
+	os.RemoveAll(filepath.Join(ws, ".domainc"))
+	os.RemoveAll(filepath.Join(ws, "app", "generated"))
+	os.RemoveAll(filepath.Join(ws, "app", "dist"))
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	var o, e bytes.Buffer
+	a := &cli.App{Stdout: &o, Stderr: &e, Locate: toolchain.Locate}
+	for _, c := range [][]string{
+		{"verify", "--entry", "Saga"},
+		{"generate", "--entry", "Saga", "--out", "app/generated/default"},
+		{"generate", "--entry", "Saga", "--backend", "verified", "--out", "app/generated/verified"},
+		{"generate", "--entry", "Saga", "--target", "go", "--out", "gogen"},
+		{"generate", "--entry", "Saga", "--target", "rust", "--out", "rsgen"},
+		{"generate", "--entry", "Saga", "--target", "python", "--out", "pygen"},
+		{"testgen", "--entry", "Saga", "--out", "fixtures"},
+	} {
+		if code := a.Run(context.Background(), c); code != 0 {
+			t.Fatalf("%v: %d\n%s%s", c, code, o.String(), e.String())
+		}
+	}
+	for _, ob := range []string{"sent_is_plan", "release_matches_reservation", "ship_or_release", "finished_settled", "redelivery_emits_nothing", "progress"} {
+		if !strings.Contains(o.String(), "safety.Saga."+ob) {
+			t.Errorf("obligation %s not reported:\n%s", ob, o.String())
+		}
+	}
+	var vm struct {
+		Verification protocol.Verification `json:"verification"`
+	}
+	vb, _ := os.ReadFile(filepath.Join(ws, "app", "generated", "verified", "domainc-manifest.json"))
+	json.Unmarshal(vb, &vm)
+	if vm.Verification.Model != "verified" || vm.Verification.IR != "verified" ||
+		vm.Verification.Backend != "verified" || vm.Verification.Emission != "not_verified" {
+		t.Errorf("Saga verified backend: %+v", vm.Verification)
+	}
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	run(t, ws, tsc, "-p", filepath.Join(ws, "app", "tsconfig.json"))
+	out := string(run(t, ws, "node", filepath.Join(ws, "app", "dist", "test", "app.test.js")))
+	if !strings.Contains(out, `"failures":[]`) {
+		t.Errorf("app tests: %s", out)
+	}
+	gm := filepath.Join(ws, "gogen")
+	os.WriteFile(filepath.Join(gm, "go.mod"), []byte("module saga\n\ngo 1.26\n"), 0o644)
+	run(t, gm, "go", "vet", "./...")
+	if _, err := exec.LookPath("rustc"); err == nil {
+		run(t, ws, "rustc", "--edition", "2021", "--crate-type", "lib", "-D", "warnings",
+			filepath.Join(ws, "rsgen", "saga.rs"), "-o", filepath.Join(ws, "libsaga.rlib"))
+	}
+	// the abstract graph is the saga's state machine: both ends of the
+	// failure paths and the happy path are reached from sampled states
+	code, g := runCLIHere(t, "graph", "--entry", "Saga", "--abstract")
+	for _, edge := range []string{"idle --> reserving : start", "reserving --> failed : stockRejected",
+		"charging --> releasing : paymentFailed", "releasing --> compensated : stockReleased", "shipping --> completed : shipped"} {
+		if code != 0 || !strings.Contains(g, edge) {
+			t.Errorf("abstract graph lacks %q: %d\n%s", edge, code, g)
+		}
+	}
+}
+
 // #174: a command needing four earlier commands (open → pack → weigh →
 // label → ship, each checking a token no sampled state has) gets accepted
 // decide fixtures although another command (bump) makes a new state for

@@ -16,6 +16,7 @@ examples/*/app/dist/
 examples/*/fixtures/
 examples/*/gogen/
 examples/*/rsgen/
+examples/*/pygen/
 examples/approval/goapp/approval/
 examples/reservation/goapp/reservation/
 examples/*/rsapp/gen/
