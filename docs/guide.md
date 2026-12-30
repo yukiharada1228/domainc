@@ -93,10 +93,33 @@ def decide (s : User) (c : Command) : Except Error (List Event) :=
 - 証明の範囲外: 依頼と返事が届くこと、参加サービスが依頼どおりに動くこと、時間切れ。中継は少なくとも 1 回送るので、参加サービスは同じ依頼の重複に耐えるように作ってください（依頼のイベントの位置を ID にして、同じ ID には同じ返事を返す、など）。
 - 参加する側も domainc の集約として書く場合は、次の節の Saga（ADR-0067）も使えます。結果の記録・コマンドの ID・補償の出し忘れの検査を、生成した層と証明が受け持ちます。
 
-### 複数の集約の連携（Saga。ADR-0067 の段階 1・2）
+### 複数の集約の連携（Saga。ADR-0067）
 複数の集約を順に動かし、途中で失敗したら前の手を取り消す処理は、Saga として仕様に書けます（`import DomainC.Model.Saga`）。Saga も純粋関数で、外部には問い合わせません。動く例は `examples/fulfillment/Fulfillment.lean` です（注文が提出されたら在庫を引き当て、注文を承認する。失敗したら注文を取り消すか、引当を戻す）。
 
-**段階 1 では、仕様と証明だけです。** Saga から生成するものはまだなく、Saga を駆動するコード（参加する集約のイベントを読み、コマンドを送り、結果を Saga に戻す）は自分で書きます。
+`compiler/Registry.lean` で `saga := true` を付けたエントリ（例: `Domain.Fulfillment`）は、`domainc generate --arch clean` で、Saga を駆動する層を生成できます（ADR-0067 の段階 3b。TypeScript と Python）。プロジェクト側のドメイン（`[[domain]]`）を Saga にする方法はまだありません。
+
+```ts
+import { createSagaRunner } from "./gen/main.js";
+import { fromPlain } from "./gen/adapters/plain_json.js";
+import * as schema from "./gen/adapters/schema.js";
+import type { Input } from "./gen/application/saga_runner.js";
+
+const runner = createSagaRunner({
+  // 参加する集約へコマンドを届ける。--arch clean の参加する集約なら、
+  // commandId と "recordRefusal": true を付けてコントローラを呼び、
+  // accepted / duplicate なら "accepted"、rejected（recorded）/ duplicateRejected なら "refused"、
+  // それ以外は "retry" を返す
+  async send(sagaId, command, commandId) { /* ... */ return "retry"; },
+});
+// 事実は、プレーンな JSON から作れる（Nat は 10 進の文字列）
+const submitted = fromPlain(schema.input, { kind: "submitted", order: "1", sku: "10", qty: "2" });
+if (submitted.ok) await runner.recordFact("saga-1", "order-1", submitted.value as Input);
+const round = await runner.runOnce("saga-1"); // 結果の未着のコマンドを送り、記録された結果を Saga に戻す
+```
+
+- 事実（注文の提出、期限切れなど）は、出どころで決まる ID を付けて `recordFact` で記録します。同じ ID は二度記録されません。
+- `runOnce` は、何度呼んでも、どのプロセスから呼んでもかまいません。コマンドは決定的な ID で送られ、参加する集約が記録した結果だけが Saga に戻ります。`retry` の答えがあれば、そこで止まります。呼び続ける仕組み（定期実行など）は自分で用意します。
+- Saga の入力のストアは、メモリ上のものだけを生成します。データベースのアダプタは、`application/ports/saga_store` のポートを実装して渡します（版と入力の ID の確認と記録を、同じ不可分な書き込みで行うこと）。
 
 ```lean
 def saga : Saga State In Cmd where
@@ -118,12 +141,12 @@ def saga : Saga State In Cmd where
 - 「到達可能」は、入力がどんな順に届いてもよい、という意味です。結果は、送ったコマンドについて 1 回だけ届きますが、期限切れのあとに届くこともあります。例の `naive_misses_late_reservation` は、期限切れのあとに届いた引当を無視する Saga が `saga.compensates` を満たさないことを示しています。
 - `Allowed` は干渉についての前提で、主張の一部です（例: ほかの処理はこの注文の引当を戻さず、出荷しない）。Saga の途中の状態はほかの処理からも見えるので（分離性はない）、この前提が成り立つように、集約の仕様に「確定前」の状態を設けるなどして守ります。
 - 状態についての性質から `CompensationAccepted` を示す補題 `compensationAccepted_of` と、到達可能な構成についての帰納法 `Saga.Reachable.induct` があります。
-- 証明は Saga の仕様についてのものです。自分で書いた駆動のコードが次の規則を守れば、駆動のモデル（ADR-0067 の段階 2）の定理が当てはまります。生成はまだしないので（段階 3）、規則を守ることはコードの側の責任です。
+- 証明は Saga の仕様と駆動のモデルについてのものです。生成した層はこのモデルに沿って書かれていますが、検証はしていません（not_verified）。駆動のコードを自分で書く場合は、次の規則を守れば、駆動のモデル（ADR-0067 の段階 2）の定理が当てはまります。
   - Saga の入力を、自分のストリームに ID つきで、版を条件に追記する。結果の ID はコマンドの ID、それ以外は出どころ（集約と版など）。記録済みの ID は拒否する。
   - コマンドの ID を決定的に作る（Saga の ID、入力の位置、出力の位置）。送り直しても同じ ID にする。
   - 参加する集約は、Saga のコマンドの ID を、受理ならイベントと、**拒否でも**、同じ不可分な書き込みで記録する。記録済みの ID は判定しない（拒否を記録しないと、あとで受理されうる。`refusal_not_stable`）。`--arch clean` で生成した参加する集約なら、リクエストに `commandId` と `"recordRefusal": true` を付けて送ると、この記録を行います（ADR-0067 の段階 3a）。結果は、受理なら `accepted`、拒否なら `rejected`（`recorded: true`）、送り直しなら `duplicate` か `duplicateRejected` です。イベントストアのアダプタを自分で書く場合は、`refuse` と `isRefused` を実装します（検査の道具の `eventStore.refusals`）。
   - 結果は、参加する集約が ID を記録したあとで、その記録のとおりに Saga に戻す。
-- `compiler/Registry.lean` で `saga := true` を付けたエントリ（例: `Domain.Fulfillment`）では、`domainc check` が駆動のモデルの定理（`runtime.saga.*`）も監査して表示します。これはモデルについての定理で、自分のコードについての主張ではありません。プロジェクト側のドメイン（`domainc.toml` の `[[domain]]`）でこれを指定する方法はまだありません（段階 3 の `[[saga]]`）。
+- Saga のエントリでは、`domainc check` が義務（`saga.terminates`、`saga.compensates`、`saga.compensation_accepted.<名前>`。どれかが欠けると検証に失敗）と、駆動のモデルの定理（`runtime.saga.*`）を監査して表示します。これはモデルについての定理で、自分のコードについての主張ではありません。プロジェクト側のドメイン（`domainc.toml` の `[[domain]]`）でこれを指定する方法はまだありません（段階 3 の `[[saga]]`）。
 
 ## 2. 不変条件を証明する
 

@@ -58,6 +58,8 @@ func TestPythonLayersStrictTypes(t *testing.T) {
 		{"tricky", []string{"--entry", "Tricky"}, shapes},
 		{"toggle", []string{"--entry", "Toggle"}, shapes},
 		{"meter", []string{"--entry", "Meter"}, shapes},
+		// ADR-0067 stage 3b: the layers that drive a saga
+		{"fulfillment", []string{"--entry", "Domain.Fulfillment"}, ""},
 	} {
 		ws := t.TempDir()
 		if d.project != "" {

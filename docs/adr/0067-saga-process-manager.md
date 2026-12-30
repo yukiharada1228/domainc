@@ -176,6 +176,28 @@ ADR-0064 §1 は純粋性を譲らないと決めた。この ADR は、その�
 - 段階 2 のモデルの `accept` / `refuse` は、記録済みの ID を判定しない。生成した層は、判定の前に `findCommand` と `isRefused` で確かめ、確かめてから書くまでの間に記録された場合は、`refuse` / `append` が記録済みとして拒否する。
 - 検証: e2e `TestCleanArchitecture`（Subscription のシナリオに、拒否の記録、拒否済みの送り直し、フラグのない送り直し、不正なフラグを加えた。TypeScript の 2 つのバックエンドと Python で同じ結果）、`TestRuntimeConformance`（メモリ上のストアが `eventStore.refusals` に合格する）、`TestSqliteAdapters`（SQLite のストアが合格する。拒否を記録しない変異を検出する。以前の版のファイルに表が加わる）、`mypy --strict`。
 
+## 段階 3b の実装（2026-12-30）: Saga を駆動する層の生成
+`saga := true` のエントリを `generate --arch clean` で生成すると、Saga の純粋関数をドメイン層に置き、その外側に、段階 2 のモデルに沿って Saga を駆動する層を生成する（TypeScript と Python）。
+
+| 層 | ファイル | 内容 |
+|---|---|---|
+| domain | `domain/<stem>` | Saga の純粋関数（`--arch` なしの出力と同じ） |
+| application | `application/saga_runner` | `view`（保存された入力の `react` による畳み込み。状態、`terminal`、`completed`、出したコマンド、結果の未着のコマンド）、`SagaRunner`（`recordFact` / `record_fact`、`runOnce` / `run_once`） |
+| | `application/ports/saga_store` | Saga の入力のストアのポート。`record` は、版と入力の ID の確認と記録を同じ不可分な書き込みで行う |
+| | `application/ports/command_gateway` | コマンドを参加する集約に届けるポート。答えは `accepted`（ID が適用として記録された）・`refused`（拒否として記録された）・`retry`（記録が分からない） |
+| adapters | `adapters/gateways/in_memory_saga_store`、`adapters/plain_json`、`adapters/schema` | メモリ上のストア、状態・入力・コマンドのプレーンな JSON の記述子 |
+| main | `main` | `createSagaRunner` / `create_saga_runner` |
+
+- **エントリが持つべき IR の定義**: `initial`、`react`、`terminal`、`completed`、`replyTo`、`reply`（コマンドの結果を表す入力を作る `Cmd → Bool → In`）。型が合わなければ `E_ARCH` で拒否する。例の `react` は、IR に下ろせる形（`Bool` へのパターンマッチを `if` にした入れ子の `match`）に書き直した。証明はそのまま通る。
+- **モデルとの対応**: 入力の ID は `fact:<id>`（事実）と `reply:<入力の位置>/<出力の位置>`（結果）。コマンドの ID は `<Saga の ID>/<入力の位置>/<出力の位置>`（段階 2 の `CmdId`）。`runOnce` は、結果の未着のコマンドを順に送り、ゲートウェイが `accepted` / `refused` と答えたときだけ、読んだ版を条件に結果を記録する（モデルの `accept` / `refuse` のあとの `recordReply`）。`retry` なら何も記録せずに止まる。記録が版の不一致や ID の重複で拒否されたら、読み直して続ける。`recordFact` は、結果を表す入力（`replyTo` が None でないもの）を拒否する（モデルの `recordFact` の条件）。
+- **manifest**: エントリの `sagaObligations` に登録した定理を、その ID（`saga.terminates`、`saga.compensates`、`saga.compensation_accepted.<名前>`、任意の `saga.net_effect.<名前>`）で載せる。最初の 3 種がない Saga は `E_SAGA_OBLIGATIONS` で検証に失敗する（「所有者が追認した既定案」の必須化）。Saga には集約の実行規則の定理（`runtime.model.*`）を載せず、`runtime.saga.*` を載せる。
+- 検証: e2e `TestSagaRunner`（TypeScript の 2 つのバックエンドと Python で、事実の記録と重複、2 つのコマンドの受理で完了、`retry`、期限切れのあとに届いた引当とその戻し、拒否と取り消し、参加する集約が記録したあとのクラッシュと同じ ID での送り直し、結果を事実として記録する誤り、不正な入力のシナリオが、記録した結果と一致する。strict な tsc、依存の向き、manifest の義務）、`TestPythonLayersStrictTypes`（`mypy --strict`、Python 3.9 を含む）。
+
+### 段階 3b でしていないこと（3c）
+- 参加する集約のイベントを `changesSince` と相関で Saga に届けること。いまは、利用者が `recordFact` で事実を記録する（例: 注文の提出を受けた処理が、`order-<ID>` を ID にして記録する）。
+- プロジェクト側の `[[saga]]`。組み込みのエントリ（`compiler/Registry.lean`）だけが Saga になれる。
+- Saga のストアの SQLite のアダプタ、生成した層とモデルのトレースによる対応の検査。
+
 ## 主張の範囲（重要）
 - **分離性（Isolation）はない**。Saga の途中の状態（引当は済んだが注文は未確定）は、ほかの処理とクエリから見える。集約をまたぐ不変条件は、途中では成り立たない。成り立たせたい場合は、利用者が「確定前」を表す状態（セマンティックロック）を集約の仕様に書く。
 - 集約をまたぐ規則について保証するのは、§3 で利用者が仕様に書いて証明した性質だけである。ADR-0064 の「仕様の外に書いた規則は何も保証しない」は変わらない。

@@ -1,0 +1,17 @@
+[
+  {"op": "record", "saga": "s1", "id": "order-1", "input": {"kind": "submitted", "order": "1", "sku": "10", "qty": "2"}},
+  {"op": "record", "saga": "s1", "id": "order-1", "input": {"kind": "submitted", "order": "1", "sku": "10", "qty": "2"}},
+  {"op": "run", "saga": "s1", "outcomes": ["accepted", "accepted"]},
+  {"op": "run", "saga": "s1"},
+  {"op": "record", "saga": "s2", "id": "order-2", "input": {"kind": "submitted", "order": "2", "sku": "10", "qty": "1"}},
+  {"op": "run", "saga": "s2", "outcomes": ["retry"]},
+  {"op": "record", "saga": "s2", "id": "timeout-2", "input": {"kind": "timedOut"}},
+  {"op": "run", "saga": "s2", "outcomes": ["accepted", "accepted", "accepted"]},
+  {"op": "record", "saga": "s3", "id": "order-3", "input": {"kind": "submitted", "order": "3", "sku": "11", "qty": "5"}},
+  {"op": "run", "saga": "s3", "outcomes": ["refused", "accepted"]},
+  {"op": "record", "saga": "s4", "id": "order-4", "input": {"kind": "submitted", "order": "4", "sku": "10", "qty": "1"}},
+  {"op": "run", "saga": "s4", "outcomes": ["accepted"], "crash": true},
+  {"op": "run", "saga": "s4", "outcomes": ["refused", "accepted"]},
+  {"op": "record", "saga": "s5", "id": "bad", "input": {"kind": "replied", "c": {"kind": "order", "id": "5", "c": "approve"}, "ok": true}},
+  {"op": "record", "saga": "s5", "id": "bad", "input": {"kind": "nonsense"}}
+]
