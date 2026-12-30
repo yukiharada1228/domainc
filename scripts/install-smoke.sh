@@ -7,6 +7,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 (cd "$(dirname "$archive")" && shasum -a 256 -c "$(basename "$archive").sha256")
+# the same file with sha256sum, which docs/distribution.md gives for Linux
+# (a minimal Linux has no shasum, which comes with perl); CI's Ubuntu has it
+if command -v sha256sum >/dev/null; then
+  (cd "$(dirname "$archive")" && sha256sum -c "$(basename "$archive").sha256")
+elif [ "$(uname -s)" = Linux ]; then
+  echo "install-smoke: no sha256sum on Linux"; exit 1
+fi
 tar -xzf "$archive" -C "$tmp"
 inst="$(echo "$tmp"/domainc-*)"
 unset DOMAINC_COMPILER_DIR DOMAINC_WORKER_NAME
