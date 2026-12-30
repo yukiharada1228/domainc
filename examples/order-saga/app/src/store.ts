@@ -1,6 +1,6 @@
 // In-memory event store: one stream per order, optimistic concurrency, and a
 // global position so a relay can read every stream in append order (the
-// event store is the outbox, ADR-0065). Persistence is the application's
+// event store is the outbox, ADR-0066). Persistence is the application's
 // concern (domainc returns events as values only).
 
 export class ConcurrencyError extends Error {

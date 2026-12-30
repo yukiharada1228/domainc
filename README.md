@@ -12,7 +12,7 @@ Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の T
 - `examples/inventory/` — 在庫引当（コレクションを持つ集約）
 - `examples/booking/` — 会議室予約（プロジェクト側でのドメイン登録。ADR-0033）
 - `examples/approval/` — 承認ワークフロー（パッケージを展開した domainc だけで書いた利用者のプロジェクト）
-- `examples/order-saga/` — 注文の Saga（在庫・決済・出荷にまたがる手順の進行役を Decider として書き、補償の正しさと返事の重複への耐性を証明。イベントストアを Outbox として読む中継の例つき。ADR-0065）
+- `examples/order-saga/` — 注文の Saga（在庫・決済・出荷にまたがる手順の進行役を Decider として書き、補償の正しさと返事の重複への耐性を証明。イベントストアを Outbox として読む中継の例つき。ADR-0066）
 - `protocol/v1.schema.json` — worker プロトコル（正本）
 
 Go バイナリだけでは動作しません。ビルド済みの Lean worker が必要です。

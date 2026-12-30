@@ -1,4 +1,4 @@
-# Order saga app（Saga の進行役を Decider として書いた例。ADR-0065）
+# Order saga app（Saga の進行役を Decider として書いた例。ADR-0066）
 
 注文 → 在庫の確保 → 決済 → 出荷を、データを別々に持つサービスにまたがって進め、決済が断られたら確保した在庫を戻す（補償）Saga です。進行役の判断（`decide` / `evolve` / `replay`）と、イベントから参加サービスへの依頼への対応（`outgoing`）は生成コードで、このディレクトリのコードは読む・追記する・送るだけです。
 
@@ -20,4 +20,4 @@ domainc graph    --entry Saga --abstract        # Saga の状態機械（Mermaid
 node app/dist/test/app.test.js
 ```
 
-配信（依頼と返事が届くこと）、参加サービスの正しさ、時間切れは証明の範囲外です（ADR-0065 §3）。CI では e2e テスト `TestOrderSagaApp` が、このディレクトリを一時ディレクトリにコピーして同じ手順を実行します。
+配信（依頼と返事が届くこと）、参加サービスの正しさ、時間切れは証明の範囲外です（ADR-0066 §3）。CI では e2e テスト `TestOrderSagaApp` が、このディレクトリを一時ディレクトリにコピーして同じ手順を実行します。

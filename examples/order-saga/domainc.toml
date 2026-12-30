@@ -1,4 +1,4 @@
-# A saga orchestrator written as a Decider (ADR-0065): one stream per order,
+# A saga orchestrator written as a Decider (ADR-0066): one stream per order,
 # the participants' replies are commands, the requests to them are events.
 # A project-side domain (ADR-0033); domainc finds the compiler beside its
 # executable (ADR-0039).

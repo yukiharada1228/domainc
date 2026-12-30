@@ -1,6 +1,6 @@
 import DomainC.Model.DataDecider
 /-!
-# Order saga (orchestrator as a Decider, ADR-0065)
+# Order saga (orchestrator as a Decider, ADR-0066)
 
 One stream per order. The orchestrator coordinates three participants that
 own their own data (inventory, payment, shipping):

@@ -1,4 +1,4 @@
-// Scenario and property tests for the order saga (ADR-0065). Self-contained
+// Scenario and property tests for the order saga (ADR-0066). Self-contained
 // (no test framework, no Node type definitions): failures throw, so `node`
 // exits non-zero.
 import * as D from "../generated/default/saga.js";

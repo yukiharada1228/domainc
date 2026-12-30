@@ -1917,7 +1917,7 @@ func TestBookingApp(t *testing.T) {
 	}
 }
 
-// ADR-0065: a saga orchestrator written as a Decider (examples/order-saga, a
+// ADR-0066: a saga orchestrator written as a Decider (examples/order-saga, a
 // user project). It is verified (the requests sent are the phase's plan,
 // compensation releases what was reserved, redelivered replies emit nothing),
 // generated (ir=verified), and its app (orchestrator, a relay reading the
