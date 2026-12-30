@@ -175,9 +175,9 @@ ADR-0028 の検出は、ドメインが `event_schemas` を宣言している場
 - 例: `examples/bank` に `upcast_valid` を証明して登録した。e2e `TestUpcastValidity` で、コンストラクタの名前の変更と並べ替えを含む upcast について、条件を証明できることを確かめた（新しい decider を独自に書き、古い decider を残す）。新しい decider が閉鎖を拒む場合は、主張が偽であることを Lean で証明し（`upcast_valid_false`）、`sorry` で登録した定理が監査で拒否されることを確かめた。
 - 証明できないこと: 生成した upcast のコードが Lean の upcast と一致すること（emission は not_verified）。条件が業務の意図に合っていること。
 
-### 実装（#323、#324）
+### 実装（#323、#327）
 - #323: 生成する `main` に `checkStoredEvents(store)` / `check_stored_events(store)` を加えた。イベントストアの `changesSince(0)` で集約を列挙し、集約ごとに層の読み方（保存の形の版、upcast）で読み、読めない集約を最初の理由とともに返す（`{ aggregates, unreadable: [{ aggregateId, reason }] }`）。何も書き込まない。`changesSince` のないストアでは例外にする。e2e（`TestStoredEventShapeChanges`・`TestStoredEventSchemas`、両言語）で、全部読める場合・一部読めない場合・upcast で読める場合に、一覧が読めなかった集約とちょうど一致することを確かめた。
-- #324: `generate --arch clean` で、データ decider のエントリが `event_schemas` を宣言していなければ、警告 `W_EVENT_SCHEMAS_MISSING` を出す（エラーにしない）。宣言がないと、版 3 の保存（スキーマの番号）・指紋・upcast がどれも働かないことを示す。`--arch clean` で生成する例（e2e の `cleanarch-shapes` の Tricky・Toggle・Meter）に宣言を足した。e2e の Acct の宣言しない版（`v1` など）は、宣言しない場合の挙動（版 2）を確かめるためのものなので、警告が出るままにした。
+- #327: `generate --arch clean` で、データ decider のエントリが `event_schemas` を宣言していなければ、警告 `W_EVENT_SCHEMAS_MISSING` を出す（エラーにしない）。宣言がないと、版 3 の保存（スキーマの番号）・指紋・upcast がどれも働かないことを示す。`--arch clean` で生成する例（e2e の `cleanarch-shapes` の Tricky・Toggle・Meter）に宣言を足した。e2e の Acct の宣言しない版（`v1` など）は、宣言しない場合の挙動（版 2）を確かめるためのものなので、警告が出るままにした。
 - これで、実装の分け方の 1〜5 はすべて実装した。
 
 ### 残ること（この設計で）
@@ -276,7 +276,7 @@ ADR-0028 の検出は、ドメインが `event_schemas` を宣言している場
    - 完了条件: 「勧めどおりにした場合」が、両言語で**正しく読む**（残高 12 のまま）。upcast の生成物を fixture で照合する。読み替えたあとに作り直した Read Model が、新しい仕様の Projection と一致する。
 4. **正当性の定理**（項目 4）— **実装済み（#318）**。結果は「決定の記録（2026-12-29）」の「実装（#318）」
    - 読み替えた履歴が正当である条件の汎用定理と、義務の追加。例のドメインに 1 つ適用する。
-5. **作り直しの前の検査と、`event_schemas` の必須化**（項目 5 の B、項目 7）— **実装済み（#323、#324）**。結果は「決定の記録（2026-12-29）」の「実装（#323、#324）」。必須化はせず、警告にした（決定どおり）
+5. **作り直しの前の検査と、`event_schemas` の必須化**（項目 5 の B、項目 7）— **実装済み（#323、#327）**。結果は「決定の記録（2026-12-29）」の「実装（#323、#327）」。必須化はせず、警告にした（決定どおり）
    - 完了条件: 保存済みのイベントをすべて読み替えられるかを確かめる操作が、両言語の生成物にある。`--arch clean` で `event_schemas` がないと、警告または拒否する（どちらにするかは、そのときに決める）。
 
 ## 決めないこと（範囲外）
