@@ -58,16 +58,33 @@ def cancelCmd (s : State) : Cmd := .order s.order .cancel
 def releaseCmd (s : State) : Cmd := .inventory (.release s.order)
 
 def react (s : State) (i : In) : State × List Cmd :=
-  match s.phase, i with
-  | .idle, .submitted o sku q => (⟨.reserving, o, sku, q⟩, [.inventory (.reserve o sku q)])
-  | .reserving, .replied (.inventory (.reserve _ _ _)) true => ({ s with phase := .approving }, [approveCmd s])
-  | .reserving, .replied (.inventory (.reserve _ _ _)) false => ({ s with phase := .cancelled }, [cancelCmd s])
-  | .reserving, .timedOut => ({ s with phase := .cancelled }, [cancelCmd s])
-  | .approving, .replied (.order _ .approve) true => ({ s with phase := .completed }, [])
-  | .approving, .replied (.order _ .approve) false => ({ s with phase := .cancelled }, [releaseCmd s])
-  -- the reservation arrived after giving up: release it
-  | .cancelled, .replied (.inventory (.reserve _ _ _)) true => (s, [releaseCmd s])
-  | _, _ => (s, [])
+  match i with
+  | .submitted o sku q =>
+    match s.phase with
+    | .idle => (⟨.reserving, o, sku, q⟩, [.inventory (.reserve o sku q)])
+    | _ => (s, [])
+  | .timedOut =>
+    match s.phase with
+    | .reserving => ({ s with phase := .cancelled }, [cancelCmd s])
+    | _ => (s, [])
+  | .replied c ok =>
+    match c with
+    | .inventory ic =>
+      match ic with
+      | .reserve _ _ _ =>
+        match s.phase with
+        | .reserving => if ok then ({ s with phase := .approving }, [approveCmd s]) else ({ s with phase := .cancelled }, [cancelCmd s])
+        -- the reservation arrived after giving up: release it
+        | .cancelled => if ok then (s, [releaseCmd s]) else (s, [])
+        | _ => (s, [])
+      | _ => (s, [])
+    | .order _ oc =>
+      match oc with
+      | .approve =>
+        match s.phase with
+        | .approving => if ok then ({ s with phase := .completed }, []) else ({ s with phase := .cancelled }, [releaseCmd s])
+        | _ => (s, [])
+      | _ => (s, [])
 
 def replyTo : In → Option (Cmd × Bool)
   | .replied c ok => some (c, ok)
@@ -77,11 +94,28 @@ def compensation : Cmd → Option Cmd
   | .inventory (.reserve o _ _) => some (.inventory (.release o))
   | _ => none
 
+/-- The outcome is decided: completed, or given up. -/
+def terminal (s : State) : Bool :=
+  match s.phase with
+  | .completed => true
+  | .cancelled => true
+  | _ => false
+
+def completed (s : State) : Bool :=
+  match s.phase with
+  | .completed => true
+  | _ => false
+
+/-- The input that reports the result of a command (the runner builds it, ADR-0067 stage 3b). -/
+def reply (c : Cmd) (ok : Bool) : In := .replied c ok
+
+theorem replyTo_reply (c : Cmd) (ok : Bool) : replyTo (reply c ok) = some (c, ok) := rfl
+
 def sagaOf (react : State → In → State × List Cmd) : Saga State In Cmd where
   initial := initial
   react := react
-  terminal := fun s => decide (s.phase = .completed) || decide (s.phase = .cancelled)
-  completed := fun s => decide (s.phase = .completed)
+  terminal := terminal
+  completed := completed
   replyTo := replyTo
   compensation := compensation
 
@@ -143,7 +177,9 @@ theorem inv_feed (cfg : Saga.Config State Cmd) (i : In) (h : Inv cfg) (ha : saga
       simp only [Inv] at h
       obtain ⟨hacc, hout, hform⟩ := h
       have hreact : react ⟨.completed, o, sku, q⟩ (.replied c ok) = (⟨.completed, o, sku, q⟩, []) := by
-        simp [react]
+        cases c with
+        | inventory ic => cases ic <;> simp [react]
+        | order _ oc => cases oc <;> simp [react]
       simp only [Inv, Saga.feed, saga, sagaOf, replyTo, hreact, List.append_nil]
       refine ⟨?_, fun x hx => hout x (List.mem_of_mem_erase hx), hform⟩
       intro x hx
@@ -177,8 +213,14 @@ theorem inv_feed (cfg : Saga.Config State Cmd) (i : In) (h : Inv cfg) (ha : saga
           · simp only [List.mem_singleton] at hx; subst hx; simp [Form]
         · intro _; exact List.mem_append_right _ (by simp)
       · have hreact : react ⟨.cancelled, o, sku, q⟩ (.replied c ok) = (⟨.cancelled, o, sku, q⟩, []) := by
-          unfold react
-          split <;> simp_all
+          cases c with
+          | inventory ic =>
+            cases ic <;> simp [react]
+            rename_i o' sku' q'
+            cases ok
+            · rfl
+            · exact absurd ⟨⟨o', sku', q', rfl⟩, rfl⟩ hlate
+          | order _ oc => cases oc <;> simp [react]
         simp only [Inv, Saga.feed, saga, sagaOf, replyTo, hreact, List.append_nil]
         refine ⟨?_, fun x hx => hout x (List.mem_of_mem_erase hx), hform, ?_⟩
         · intro x hx
@@ -205,7 +247,7 @@ theorem compensates : saga.Compensates := by
   intro cfg r hterm hcomp c hc k hk
   have h := reachable_inv r
   obtain ⟨⟨ph, o, sku, q⟩, out, iss, acc⟩ := cfg
-  cases ph <;> simp_all [saga, sagaOf, Inv]
+  cases ph <;> simp_all [saga, sagaOf, Inv, terminal, completed]
   obtain ⟨hacc, -, hform, hrel⟩ := h
   have hf := hform c (hacc c hc)
   rcases hf with rfl | rfl | rfl | rfl <;>
@@ -221,18 +263,18 @@ theorem terminates : saga.Terminates := by
   | idle =>
     refine ⟨[.submitted 0 0 0, .timedOut], _,
       .cons (by simp [Saga.Admissible, saga, sagaOf, replyTo]) (.cons (by simp [Saga.Admissible, saga, sagaOf, replyTo]) (.nil _)), ?_⟩
-    simp [Saga.feed, saga, sagaOf, react, replyTo]
+    simp [Saga.feed, saga, sagaOf, react, replyTo, terminal]
   | reserving =>
     exact ⟨[.timedOut], _, .cons (by simp [Saga.Admissible, saga, sagaOf, replyTo]) (.nil _),
-      by simp [Saga.feed, saga, sagaOf, react, replyTo]⟩
+      by simp [Saga.feed, saga, sagaOf, react, replyTo, terminal]⟩
   | approving =>
     simp only [Inv] at h
     obtain ⟨rfl, -, -⟩ := h
     exact ⟨[.replied (.order o .approve) true], _,
       .cons (by simp [Saga.Admissible, saga, sagaOf, replyTo, approveCmd]) (.nil _),
-      by simp [Saga.feed, saga, sagaOf, react, replyTo]⟩
-  | completed => exact ⟨[], _, .nil _, by simp [saga, sagaOf]⟩
-  | cancelled => exact ⟨[], _, .nil _, by simp [saga, sagaOf]⟩
+      by simp [Saga.feed, saga, sagaOf, react, replyTo, terminal]⟩
+  | completed => exact ⟨[], _, .nil _, by simp [saga, sagaOf, terminal]⟩
+  | cancelled => exact ⟨[], _, .nil _, by simp [saga, sagaOf, terminal]⟩
 
 /-! ## Driven by runners (ADR-0067, stage 2)
 
@@ -335,10 +377,10 @@ theorem naive_misses_late_reservation : ¬ (sagaOf naiveReact).Compensates := by
   have r1 := Saga.Reachable.feed (G := G) (.submitted 1 1 1) .start trivial
   have r2 := Saga.Reachable.feed (G := G) .timedOut r1 trivial
   have r3 := Saga.Reachable.feed (G := G) (.replied (.inventory (.reserve 1 1 1)) true) r2
-    (by simp [Saga.Admissible, Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial])
-  have := h _ r3 (by simp [Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial])
-    (by simp [Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial])
-    (.inventory (.reserve 1 1 1)) (by simp [Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial])
+    (by simp [Saga.Admissible, Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial, terminal, completed])
+  have := h _ r3 (by simp [Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial, terminal, completed])
+    (by simp [Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial, terminal, completed])
+    (.inventory (.reserve 1 1 1)) (by simp [Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial, terminal, completed])
     (.inventory (.release 1)) rfl
   simp [Saga.feed, Saga.start, G, sagaOf, naiveReact, react, replyTo, initial, cancelCmd] at this
 

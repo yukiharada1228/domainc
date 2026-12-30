@@ -19,6 +19,7 @@ import DomainC.Backend.GoIR
 import DomainC.Backend.RustIR
 import DomainC.Backend.PythonIR
 import DomainC.Backend.CleanArch
+import DomainC.Backend.SagaArch
 import DomainC.RuntimeGen
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
@@ -63,6 +64,11 @@ structure Entry where
   /-- ADR-0067: the entry is a saga. Adds the theorems of the model of driving
   a saga (`runtime.saga.*`); its module must import `DomainC.Model.SagaRuntime`. -/
   saga : Bool := false
+  /-- ADR-0067: the saga's obligations, with their ids: `saga.terminates`,
+  `saga.compensates` and at least one `saga.compensation_accepted.<name>`
+  (one per participant and compensated command) are required for a saga;
+  `saga.net_effect.<name>` are optional. -/
+  sagaObligations : List (String × Name) := []
   /-- Abstract state graph (D21): (abstraction, decide, evolve) IR
   definitions; the graph is built from observed sample transitions. -/
   abstraction : Option (Name × Name × Name) := none
@@ -212,6 +218,7 @@ def dataDeciderObligations : List (String × Name) := [
 
 /-- Named-theorem obligations (spec fields are audited separately). -/
 def obligationChecks (e : Entry) : List (String × Name) :=
+  e.sagaObligations ++
   e.safety.map (fun n => ("safety." ++ n.toString, n)) ++
   (if e.machine.isSome then genericObligations else []) ++
   (if e.decider.isSome then deciderObligations else []) ++
@@ -242,9 +249,24 @@ partial def listMapFns (e : Expr) : List (Name × Name × Name) :=
     | .mdata _ b | .proj _ _ b => listMapFns b
     | _ => []
 
+/-- ADR-0067: what a saga must prove, by obligation id. -/
+def sagaObligationProblem (e : Entry) : Option String :=
+  let ids := e.sagaObligations.map (·.1)
+  let missing := ["saga.terminates", "saga.compensates"].filter (!ids.contains ·) ++
+    (if ids.any (·.startsWith "saga.compensation_accepted.") then [] else ["saga.compensation_accepted.<name>"])
+  let unknown := ids.filter fun i => !(["saga.terminates", "saga.compensates"].contains i ||
+    i.startsWith "saga.compensation_accepted." || i.startsWith "saga.net_effect.")
+  if !e.saga && !ids.isEmpty then some s!"{e.name}: saga obligations are registered but the entry is not a saga (saga := true)"
+  else if e.saga && !missing.isEmpty then some s!"{e.name}: a saga must register the obligations {missing} (ADR-0067)"
+  else if !unknown.isEmpty then some s!"{e.name}: unknown saga obligation ids {unknown}"
+  else if ids.eraseDups.length != ids.length then some s!"{e.name}: a saga obligation id is registered twice"
+  else none
+
 def auditIn (env : Environment) (e : Entry) : IO (Array Obligation × Array Diagnostic) := do
   let mut obs : Array Obligation := #[]
   let mut diags : Array Diagnostic := #[]
+  if let some m := sagaObligationProblem e then
+    diags := diags.push { code := "E_SAGA_OBLIGATIONS", message := m }
   -- Spec fields, audited one by one (not the whole spec constant).
   if let some specConst := e.machine then
     match Verification.specFields env specConst with
@@ -589,6 +611,8 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         | .error m => return errResp req.id .internalError "E_TESTGEN" m
         -- ADR-0050: traces of the runtime model, to compare the layers of `--arch clean` with
         if (req.params.getObjValAs? Bool "runtime").toOption.getD false then
+          if e.saga then
+            return errResp req.id .unsupported "E_ARCH" "traces of the runtime model are not generated for a saga yet (ADR-0067 stage 3c)"
           if mdata.isSome then
             return errResp req.id .unsupported "E_ARCH" (Backend.CleanArch.need "the entry is a finite state machine")
           let fx : Except String Json := do
@@ -749,7 +773,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
       | _ => return errResp req.id .internalError "E_BACKEND_PROOF" "DomainC.Verified.compile_correct failed the axiom audit"
     if backend == "verified" then tms := tms.push ("compile_correct (load, audit)", (← IO.monoMsNow) - tCC)
     -- ADR-0049: the layout follows the procedure modelled in DomainC.Runtime; audit its theorems
-    if arch == "clean" then
+    if arch == "clean" && !e.saga then
       let envR ← Verification.loadEnv #[`DomainC.Model.Runtime]
       for (oid, decl) in runtimeObligations ++ (if e.projections.isEmpty then [] else runtimeReadModelObligations) do
         match Verification.auditConst envR decl with
@@ -782,7 +806,17 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
           let (schemaTys, upcastFns) ← match ← eventSchemaInfo e with
             | .ok r => pure r
             | .error m => return errResp req.id .inputError "E_SCHEMA" m
-          let laid : Except String (List Backend.CleanArch.File) := do
+          let laid : Except String (List Backend.CleanArch.File) := if e.saga then do
+            -- ADR-0067 stage 3b: the layers that drive a saga
+            let m ← Backend.SagaArch.analyze e.name e.fileStem v.defs
+            let _ ← Backend.Native.pkgName e.fileStem
+            if target == "python" then
+              let (src, f) ← Backend.PythonIR.emitModuleWithFacade v
+              Backend.SagaArch.Py.files m f src
+            else
+              let (src, info) ← if backend == "verified" then Verified.emitModuleWithInfo v else Backend.IRTS.emitModuleWithInfo v
+              Backend.SagaArch.TS.files m info src
+          else do
             for n in e.projections.flatMap (fun (_, a, b) => [a, b]) ++ e.queries.map (·.2) do
               unless e.irDecls.contains n do
                 throw s!"--arch clean: {n} is registered as a projection or query but is not among the IR definitions (ir_decls)"

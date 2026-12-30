@@ -90,13 +90,18 @@ def entries : List DomainC.Worker.Entry := [
     abstractDomain := some ``Domain.Inventory.isValid,
     eventSchemas := [``Domain.Inventory.Event],
     fileStem := "inventory", source := some "../examples/inventory/Inventory.lean" },
-  -- ADR-0067: a saga's obligations (stage 1), audited like any safety theorem,
-  -- and the model of driving it (stage 2, `saga := true`). Nothing is
-  -- generated from a saga yet (stage 3).
+  -- ADR-0067: a saga. Its obligations (stage 1) under `saga.*`, the model of
+  -- driving it (stage 2, `saga := true`: `runtime.saga.*`), and the layers that
+  -- drive it from its pure functions (stage 3b, `generate --arch clean`).
   { name := "Domain.Fulfillment", module := `Fulfillment, saga := true,
-    safety := [``Domain.Fulfillment.compensates, ``Domain.Fulfillment.terminates,
-               ``Domain.Fulfillment.release_accepted, ``Domain.Fulfillment.compensation_reserve,
+    sagaObligations := [("saga.terminates", ``Domain.Fulfillment.terminates),
+                        ("saga.compensates", ``Domain.Fulfillment.compensates),
+                        ("saga.compensation_accepted.release", ``Domain.Fulfillment.release_accepted)],
+    safety := [``Domain.Fulfillment.compensation_reserve, ``Domain.Fulfillment.replyTo_reply,
                ``Domain.Fulfillment.naive_misses_late_reservation, ``Domain.Fulfillment.runtime_compensates],
+    irDecls := [``Domain.Fulfillment.initial, ``Domain.Fulfillment.react, ``Domain.Fulfillment.terminal,
+                ``Domain.Fulfillment.completed, ``Domain.Fulfillment.replyTo, ``Domain.Fulfillment.reply,
+                ``Domain.Fulfillment.compensation],
     fileStem := "fulfillment", source := some "../examples/fulfillment/Fulfillment.lean" } ]
 
 end DomainC.Registry
