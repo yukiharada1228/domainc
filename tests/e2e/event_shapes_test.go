@@ -173,7 +173,25 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 	// that cannot read the events of an aggregate leaves its read models as
 	// they were (it does not discard them first); the other aggregates are
 	// still rebuilt: their queries see every event read and the deposit.
+	// ADR-0062: checkStoredEvents lists exactly the aggregates whose events
+	// cannot be read, and refuses an event store without changesSince
+	checked := func(lang, name string, got []line) {
+		var want []any
+		for _, id := range ids {
+			if thrown(step(got, "events", id)) {
+				want = append(want, id)
+			}
+		}
+		c, ok := step(got, "check", "").(map[string]any)
+		if !ok || c["aggregates"] != float64(len(ids)) || !reflect.DeepEqual(c["unreadable"], any(want)) && !(len(want) == 0 && len(c["unreadable"].([]any)) == 0) {
+			t.Errorf("%s %s: checkStoredEvents: %v, want %d aggregates and unreadable %v", lang, name, step(got, "check", ""), len(ids), want)
+		}
+		if !thrown(step(got, "checkWithoutChanges", "")) {
+			t.Errorf("%s %s: checkStoredEvents on an event store without changesSince did not throw", lang, name)
+		}
+	}
 	rebuilt := func(lang, name string, got []line, fails string) {
+		checked(lang, name, got)
 		for _, id := range ids {
 			q := step(got, "query", id)
 			if strings.Contains(" "+fails+" ", " "+id+" ") {

@@ -15,7 +15,9 @@
 //           aggregate the events as read; a deposit of 1; the read
 //           model of every aggregate damaged (its position put 100 past the
 //           stream, so that a rebuild shows: rebuilt or left as it was) and
-//           queried; every read model rebuilt; the query per aggregate
+//           queried; every read model rebuilt; the query per aggregate. After
+//           the events: what checkStoredEvents finds, and that it refuses an
+//           event store without changesSince
 // Prints one JSON line per step; a step that throws prints {"thrown": true}
 // (the message goes to stderr: it differs between the languages).
 import { pathToFileURL } from "node:url";
@@ -72,6 +74,17 @@ if (phase === "legacy") {
       out({ step: "command", id, status: (await attempt(() => cmd(id, op, a))).status ?? "thrown" });
   } else {
     for (const id of ids) out({ step: "events", id, r: await attempt(async () => (await stores.events.load(id)).events.map((e) => toPlain(schema.event, e))) });
+    // ADR-0062: the check of every stored event (the reasons go to stderr: they differ between the languages)
+    out({
+      step: "check",
+      r: await attempt(async () => {
+        const c = await main.checkStoredEvents(stores.events);
+        for (const u of c.unreadable) console.error(`${u.aggregateId}: ${u.reason}`);
+        return { aggregates: c.aggregates, unreadable: c.unreadable.map((u) => u.aggregateId) };
+      }),
+    });
+    const withoutChanges = await attempt(async () => main.checkStoredEvents({ load: (id) => stores.events.load(id), append: async () => { throw new Error("not used"); } }));
+    out({ step: "checkWithoutChanges", r: withoutChanges.thrown ? withoutChanges : { thrown: false } });
     for (const id of ids) {
       const r = await attempt(() => cmd(id, "deposit", 1));
       out({ step: "deposit", id, r: r.thrown ? r : { status: r.status } });

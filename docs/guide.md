@@ -420,6 +420,14 @@ projector.rebuild_all()                # (12, True)
 - 作り直しのあいだ、クエリは「まだ何も適用されていない」状態か、途中の値を返すことがあります（結果の `position` で分かります）。
 - 壊れていることの検出は、生成しません。いつ作り直すかは、自分で決めます。
 - **イベントを読めない集約は、作り直しません（Read Model を捨てません）。** `rebuild` は、Read Model を捨てる前にイベント列を読みます。読めない（イベントストアが例外を送出する。たとえば、イベントの型を変えた層が、その型では読めない保存済みのイベントを読んだ。ADR-0062）ときは、Read Model を保存されていたまま残し、その例外を送出します。捨ててから失敗して、クエリが「まだ何も適用されていない」状態（`position` 0）を正常な結果として返すことはありません。残った Read Model は、作り直す前の値です（壊れていたなら、壊れたままです）。
+- **作り直す前に、イベントを読めるかを確かめられます**（ADR-0062）: `main` の `checkStoredEvents(store)`（Python は `check_stored_events(store)`）は、保存済みのイベントをこの層の読み方（保存の形の版、upcast）ですべて読み、読めない集約を返します。何も書き込みません。
+  ```ts
+  const check = await checkStoredEvents(stores.events);  // { aggregates: 3, unreadable: [{ aggregateId: "a1", reason: "..." }] }
+  ```
+  ```python
+  check = check_stored_events(stores.events)  # StoredEventCheck(aggregates=3, unreadable=(UnreadableAggregate(aggregate_id="a1", reason="..."),))
+  ```
+  `unreadable` に載った集約は、この層では作り直せず、コマンドも受け付けません（イベントを読めないため）。イベントストアの `changesSince` が要ります（ないと例外。集約を列挙できないため）。
 - **`rebuildAll` は、ある集約で失敗しても、ほかの集約を作り直します。** すべての集約を試したあと、失敗した集約があれば、その ID と最初の例外の内容を含む例外を送出します（Python では `RuntimeError`、最初の例外がその `__cause__`）。失敗した集約の Read Model は、上と同じく保存されていたまま残ります。戻り値（集約の数と、すべて最新になったか）は、失敗がなかったときだけ返ります。
 - **自分で Read Model のストアのアダプタを書くとき**: `discard(aggregateId)` / `discard(aggregate_id)` を実装します。その集約の Read Model を、中身を読まずに取り除き、世代を 1 つ進めます。`discard` のないストアでは、`rebuild` は例外を送出します（それ以外の動作は、これまでどおりです。世代はいつも 0 です）。
 - `rebuildAll` には、イベントストアの `changesSince` が要ります。
@@ -492,6 +500,7 @@ dispatcher = create_dispatcher(stores.events, stores.read_models, stores.checkpo
     - `verify` は、登録した定理を義務 `schema.upcastValid.<定理>` として監査します（汎用の定理 `generic.dataDecider.upcast_valid`・`upcast_safe` も）。定理の主張に `DataDecider.Valid` と、その upcast の `List.map` が現れない定理は、`E_UNRELATED_STATEMENT` で拒否します。数が `upcasts` と違えば `E_SCHEMA` です。
     - 登録しないと、`W_UPCAST_VALIDITY_MISSING` の警告が出ます（エラーにはしません）。
     - 互換性の定理だけでは足りないことは、反例で示しています（`DomainC.DataDecider.upcast_compatible_not_valid`: replay は一致するが、読み替えた履歴は正当でない）。
+  - **新しい版の層を動かし始める前に**: `checkStoredEvents` / `check_stored_events`（上の「Read Model を作り直す」）で、保存済みのイベントをすべて読めるかを確かめてください。読めない集約があれば、upcast を足すか、イベントの型の変え方を見直します。
   - **後のスキーマで書いたイベント**（新しい版の層が書いたもの）は、前の版の層では読めずに失敗します。版 3 は、`event_schemas` を宣言しないドメインの層と、以前の版の層でも、読めずに失敗します。
   - **以前の版の層が書いたファイル**: 版の印のないイベントは版 1（fixture と同じ値の形式。コンストラクタを位置だけで表す）として、版 2 のイベントはそのままの形として、どちらも decider のいまのイベントの型で読みます（upcast は適用しません。どのスキーマで書かれたかが、値に残っていないため）。そのまま開けて、追記もできます（1 つのストリームに版が混ざってよい）。ただし、**版 1 のイベントは、イベントの型を変えると、いまも別のコンストラクタとして黙って読まれることがあります**（コンストラクタの並べ替え・途中への追加・分割）。版 2 のイベントは、名前が合わなければ失敗します。版 1・版 2 のイベントが残っているあいだは、イベントの型を変えないでください（変えるなら、コンストラクタの名前と並びを保ってください）。
   - **スキーマの指紋**（ADR-0062）: 開いたとき（`sqliteStores` / `sqlite_stores`）に、データベースに記録されたイベントのスキーマの指紋を確かめます。指紋は、`event_schemas` の各版の IR 型の JSON の SHA-256 で、`domainc-manifest.json` の `eventSchemas[].sha256` と同じ値です（`main` の `EVENT_SCHEMA_FINGERPRINTS` に埋め込まれています）。
