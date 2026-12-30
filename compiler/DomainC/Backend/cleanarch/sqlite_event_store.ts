@@ -37,6 +37,7 @@ export class SqliteEventStore<E> implements EventStore<E> {
       if (commandId !== undefined) {
         const recorded = this.recorded(aggregateId, commandId);
         if (recorded !== undefined) return { ok: false, duplicate: true, events: recorded };
+        if (this.refused(aggregateId, commandId)) return { ok: false, refused: true };
       }
       const actual = integer(this.db.prepare("SELECT COUNT(*) AS n FROM domainc_events WHERE aggregate_id = ?").get(aggregateId), "n");
       if (actual !== expectedVersion) return { ok: false, actualVersion: actual };
@@ -51,6 +52,29 @@ export class SqliteEventStore<E> implements EventStore<E> {
 
   async findCommand(aggregateId: string, commandId: string): Promise<ReadonlyArray<E> | undefined> {
     return this.recorded(aggregateId, commandId);
+  }
+
+  private refused(aggregateId: string, commandId: string): boolean {
+    const row = this.db.prepare("SELECT 1 AS found FROM domainc_refusals WHERE aggregate_id = ? AND command_id = ?").get(aggregateId, commandId);
+    return row !== undefined && row !== null;
+  }
+
+  /** ADR-0067. One transaction: the command id is looked up (applied or
+  refused), the version is compared, the refusal is written. */
+  async refuse(aggregateId: string, expectedVersion: number, commandId: string): Promise<AppendResult<E>> {
+    return transaction(this.db, (): AppendResult<E> => {
+      const recorded = this.recorded(aggregateId, commandId);
+      if (recorded !== undefined) return { ok: false, duplicate: true, events: recorded };
+      if (this.refused(aggregateId, commandId)) return { ok: false, refused: true };
+      const actual = integer(this.db.prepare("SELECT COUNT(*) AS n FROM domainc_events WHERE aggregate_id = ?").get(aggregateId), "n");
+      if (actual !== expectedVersion) return { ok: false, actualVersion: actual };
+      this.db.prepare("INSERT INTO domainc_refusals (aggregate_id, command_id) VALUES (?, ?)").run(aggregateId, commandId);
+      return { ok: true, version: actual };
+    });
+  }
+
+  async isRefused(aggregateId: string, commandId: string): Promise<boolean> {
+    return this.refused(aggregateId, commandId);
   }
 
   /** SQLite has one writer at a time, and the sequence number is given inside

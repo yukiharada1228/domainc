@@ -652,6 +652,8 @@ def legacy():
     connection.execute("DROP TABLE domainc_read_model_generations")
     # nor of event schema fingerprints (ADR-0062: also later than the file)
     connection.execute("DROP TABLE domainc_event_schemas")
+    # nor of refusals (ADR-0067: also later than the file)
+    connection.execute("DROP TABLE domainc_refusals")
     if tables() != ["domainc_appends", "domainc_checkpoints", "domainc_events", "domainc_read_models"]:
         problems.append("the file of before has the tables %r" % (tables(),))
     connection.close()
@@ -662,6 +664,8 @@ def legacy():
         problems.append("opening the file did not add the table of generations")
     if "domainc_event_schemas" not in tables():
         problems.append("opening the file did not add the table of event schema fingerprints")
+    if "domainc_refusals" not in tables():
+        problems.append("opening the file did not add the table of refusals")
     if stores.events.load("x").version != version or version == 0:
         problems.append("the events of the file are not read")
     for i in range(half, len(script)):

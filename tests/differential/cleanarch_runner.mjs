@@ -30,6 +30,13 @@ class Store {
   findCommand(id, commandId) {
     return this.inner.findCommand(id, commandId);
   }
+  // ADR-0067: recording refusals (commands a saga sends)
+  refuse(id, expected, commandId) {
+    return this.inner.refuse(id, expected, commandId);
+  }
+  isRefused(id, commandId) {
+    return this.inner.isRefused(id, commandId);
+  }
 }
 
 function canonical(v) {

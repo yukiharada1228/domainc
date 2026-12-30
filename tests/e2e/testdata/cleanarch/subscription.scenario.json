@@ -48,5 +48,14 @@
   {"useCase": "startTrial", "request": {"aggregateId": "sub-7", "plan": "basic", "day": 1, "commandId": "cmd-1"}},
   {"useCase": "cancel", "request": {"aggregateId": "sub-6", "plan": "basic", "day": 3, "commandId": ""}},
   {"useCase": "cancel", "request": {"aggregateId": "sub-6", "plan": "basic", "day": 3, "commandId": 7}},
-  {"useCase": "billingNet", "request": {"aggregateId": "sub-6", "commandId": "q"}}
+  {"useCase": "billingNet", "request": {"aggregateId": "sub-6", "commandId": "q"}},
+  {"useCase": "startTrial", "request": {"aggregateId": "sub-8", "plan": "basic", "day": 1, "commandId": "saga-1", "recordRefusal": true}},
+  {"useCase": "startTrial", "request": {"aggregateId": "sub-8", "plan": "basic", "day": 1, "commandId": "saga-2", "recordRefusal": true}},
+  {"useCase": "startTrial", "request": {"aggregateId": "sub-8", "plan": "basic", "day": 1, "commandId": "saga-2", "recordRefusal": true}},
+  {"useCase": "startTrial", "request": {"aggregateId": "sub-8", "plan": "basic", "day": 1, "commandId": "saga-2"}},
+  {"useCase": "startTrial", "request": {"aggregateId": "sub-8", "plan": "basic", "day": 1, "commandId": "saga-3", "recordRefusal": false}},
+  {"useCase": "startTrial", "request": {"aggregateId": "sub-8", "plan": "basic", "day": 1, "commandId": "saga-3"}},
+  {"useCase": "startTrial", "request": {"aggregateId": "sub-8", "plan": "basic", "day": 1, "recordRefusal": true}},
+  {"useCase": "startTrial", "request": {"aggregateId": "sub-8", "plan": "basic", "day": 1, "commandId": "saga-4", "recordRefusal": "yes"}},
+  {"useCase": "billingNet", "request": {"aggregateId": "sub-8", "recordRefusal": true}}
 ]

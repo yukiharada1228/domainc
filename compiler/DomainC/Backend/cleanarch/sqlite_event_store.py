@@ -1,7 +1,7 @@
 import json
 from typing import Any, Callable, Generic, Optional, Sequence, Tuple, TypeVar
 
-from ...application.ports.event_store import Appended, AppendResult, Change, Duplicate, EventStream, VersionConflict
+from ...application.ports.event_store import Appended, AppendResult, Change, Duplicate, EventStream, Refused, VersionConflict
 from .sqlite import Connection, transaction
 
 E = TypeVar("E")
@@ -42,6 +42,8 @@ class SqliteEventStore(Generic[E]):
                 recorded = self._recorded(aggregate_id, command_id)
                 if recorded is not None:
                     return Duplicate(recorded)
+                if self._refused(aggregate_id, command_id):
+                    return Refused()
             actual = self._connection.execute("SELECT COUNT(*) FROM domainc_events WHERE aggregate_id = ?", (aggregate_id,)).fetchone()[0]
             if actual != expected_version:
                 return VersionConflict(actual)
@@ -60,6 +62,33 @@ class SqliteEventStore(Generic[E]):
 
     def find_command(self, aggregate_id: str, command_id: str) -> Optional[Sequence[E]]:
         return self._recorded(aggregate_id, command_id)
+
+    def _refused(self, aggregate_id: str, command_id: str) -> bool:
+        row = self._connection.execute(
+            "SELECT 1 FROM domainc_refusals WHERE aggregate_id = ? AND command_id = ?", (aggregate_id, command_id)
+        ).fetchone()
+        return row is not None
+
+    def refuse(self, aggregate_id: str, expected_version: int, command_id: str) -> AppendResult:
+        """ADR-0067. One transaction: the command id is looked up (applied or
+        refused), the version is compared, the refusal is written."""
+
+        def body() -> AppendResult:
+            recorded = self._recorded(aggregate_id, command_id)
+            if recorded is not None:
+                return Duplicate(recorded)
+            if self._refused(aggregate_id, command_id):
+                return Refused()
+            actual = self._connection.execute("SELECT COUNT(*) FROM domainc_events WHERE aggregate_id = ?", (aggregate_id,)).fetchone()[0]
+            if actual != expected_version:
+                return VersionConflict(actual)
+            self._connection.execute("INSERT INTO domainc_refusals (aggregate_id, command_id) VALUES (?, ?)", (aggregate_id, command_id))
+            return Appended(actual)
+
+        return transaction(self._connection, body)
+
+    def is_refused(self, aggregate_id: str, command_id: str) -> bool:
+        return self._refused(aggregate_id, command_id)
 
     def changes_since(self, sequence: int) -> Sequence[Change]:
         """SQLite has one writer at a time, and the sequence number is given inside

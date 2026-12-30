@@ -473,6 +473,31 @@ async function directChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pr
     return undefined;
   });
 
+  await run("eventStore.refusals", "event store: a refusal is recorded with its command id, at the expected version only; an id recorded as refused or applied is never recorded again, and a refused id is never applied (optional; ADR-0067)", async (set) => {
+    const es = set.events;
+    if (es.refuse === undefined || es.isRefused === undefined) return SKIP + "the store has no `refuse` / `isRefused` (usable only for commands that do not ask to record a refusal)";
+    expect((await es.append("a", 0, [ev(0)])).ok, "an append to an empty stream was refused");
+    expect(!(await es.isRefused("a", "r")), "an id never used is reported as refused");
+    const stale = await es.refuse("a", 0, "r");
+    expect(!stale.ok && "actualVersion" in stale && stale.actualVersion === 1, `a refusal expecting version 0 on a stream at 1 returned ${show(stale)}`);
+    expect(!(await es.isRefused("a", "r")), "a refusal at the wrong version was recorded");
+    const first = await es.refuse("a", 1, "r");
+    expect(first.ok && first.version === 1, `a refusal at the stream's version returned ${show(first)}`);
+    expect(await es.isRefused("a", "r"), "a recorded refusal is not reported");
+    expect((await es.load("a")).version === 1, "a refusal changed the stream");
+    const again = await es.refuse("a", 1, "r");
+    expect(!again.ok && "refused" in again, `the same refusal again returned ${show(again)}`);
+    const applied = await es.append("a", 1, [ev(1)], "r");
+    expect(!applied.ok && "refused" in applied, `an append with a refused id returned ${show(applied)}`);
+    expect((await es.load("a")).version === 1, "a refused id appended events");
+    expect(!(await es.isRefused("b", "r")), "a refusal of one aggregate is reported for another");
+    expect((await es.append("a", 1, [ev(2)], "k")).ok, "an append with another id was refused");
+    const late = await es.refuse("a", 2, "k");
+    expect(!late.ok && "duplicate" in late, `a refusal of an applied id returned ${show(late)}`);
+    expect(!(await es.isRefused("a", "k")), "an applied id is reported as refused");
+    return undefined;
+  });
+
   await run("eventStore.changes", "event store: changesSince lists every append once, in order, with increasing sequence numbers", async (set) => {
     const es = set.events;
     if (es.changesSince === undefined) return SKIP + "the store has no `changesSince` (usable only without a dispatcher)";
