@@ -58,3 +58,11 @@
 {"message":"recordRefusal: needs a command id","status":"invalid"}
 {"message":"recordRefusal: expected a boolean","status":"invalid"}
 {"message":"request: unknown field \"recordRefusal\"","status":"invalid"}
+{"aggregateId":"sub-9","events":[{"kind":"trialStarted","plan":"basic"}],"readModelsCurrent":true,"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"basic","refunded":"0","status":"trial"},"status":"accepted","version":1}
+{"aggregateId":"sub-9","events":[{"kind":"cancelled"}],"readModelsCurrent":true,"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"basic","refunded":"0","status":"cancelled"},"status":"accepted","version":2}
+{"aggregateId":"sub-9","events":[{"kind":"trialStarted","plan":"basic"}],"readModelsCurrent":true,"status":"duplicate"}
+{"aggregateId":"sub-10","events":[{"kind":"trialStarted","plan":"basic"}],"readModelsCurrent":true,"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"basic","refunded":"0","status":"trial"},"status":"accepted","version":1}
+{"message":"sagaId: expected a non-empty string","status":"invalid"}
+{"message":"sagaId: expected a non-empty string","status":"invalid"}
+{"message":"request: unknown field \"sagaId\"","status":"invalid"}
+{"sagaChanges":[{"aggregateId":"sub-9","events":1,"sagaId":"o1","sequence":16,"version":0},{"aggregateId":"sub-10","events":1,"sagaId":"o2","sequence":18,"version":0}]}

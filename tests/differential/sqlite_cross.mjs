@@ -22,7 +22,8 @@ const main = await load("main.js");
 const schema = await load("adapters", "schema.js");
 const { toPlain } = await load("adapters", "plain_json.js");
 const fx = JSON.parse(readFileSync(fixturesPath, "utf8"));
-const steps = JSON.parse(readFileSync(scenarioPath, "utf8"));
+// steps that are not requests (ADR-0067: { "sagaChanges": true }) are left out
+const steps = JSON.parse(readFileSync(scenarioPath, "utf8")).filter((step) => "useCase" in step);
 const names = fx.readModels;
 const commands = new Set(fx.traces.flatMap((t) => t.steps).filter((s) => s.op === "command").map((s) => s.useCase));
 const canonical = (v) =>

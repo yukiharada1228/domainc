@@ -154,23 +154,30 @@ def to_plain(d: Any, v: Any) -> Any:
     raise ValueError("bad descriptor")
 
 
-def parse_request(id_field: str, d: Any, j: Any, command_id_field: Optional[str] = None, refusal_field: Optional[str] = None) -> Any:
+def parse_request(
+    id_field: str, d: Any, j: Any, command_id_field: Optional[str] = None, refusal_field: Optional[str] = None, saga_field: Optional[str] = None
+) -> Any:
     """A request: an object with the aggregate id (a non-empty string) under
     `id_field` and the input fields of the "rec" descriptor `d`. With
     `command_id_field`, the request may also carry a command id (a non-empty
     string) under that name. With `refusal_field`, it may also carry a boolean
     under that name (ADR-0067: record a refusal), which needs the command id
-    when true. Returns the input data (`d`'s dataclass: the aggregate id, then
-    the fields, then the command id and the refusal flag if there are any)."""
+    when true. With `saga_field`, it may also carry a saga id (a non-empty
+    string, ADR-0067) under that name. Returns the input data (`d`'s dataclass:
+    the aggregate id, then the fields, then the command id, the refusal flag and
+    the saga id if there are any)."""
     if type(j) is not dict:
         raise _fail("", "expected an object")
     with_command_id = command_id_field is not None and command_id_field in j
     with_refusal = refusal_field is not None and refusal_field in j
+    with_saga = saga_field is not None and saga_field in j
     keys = (id_field,) + tuple(d[1])
     if with_command_id and command_id_field is not None:
         keys = keys + (command_id_field,)
     if with_refusal and refusal_field is not None:
         keys = keys + (refusal_field,)
+    if with_saga and saga_field is not None:
+        keys = keys + (saga_field,)
     _check_keys(j, keys, "")
     ident = j[id_field]
     if type(ident) is not str or ident == "":
@@ -188,7 +195,14 @@ def parse_request(id_field: str, d: Any, j: Any, command_id_field: Optional[str]
         if flag and command_id is None:
             raise _fail(refusal_field, "needs a command id")
         record_refusal = flag
+    saga_id: Optional[str] = None
+    if with_saga and saga_field is not None:
+        saga_id = j[saga_field]
+        if type(saga_id) is not str or saga_id == "":
+            raise _fail(saga_field, "expected a non-empty string")
     values = [from_plain(c, j[f], f) for f, c in zip(d[1], d[2])]
+    if saga_id is not None:
+        return d[3](ident, *values, command_id, record_refusal, saga_id)
     if record_refusal:
         return d[3](ident, *values, command_id, True)
     if command_id is not None:

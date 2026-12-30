@@ -612,7 +612,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         -- ADR-0050: traces of the runtime model, to compare the layers of `--arch clean` with
         if (req.params.getObjValAs? Bool "runtime").toOption.getD false then
           if e.saga then
-            return errResp req.id .unsupported "E_ARCH" "traces of the runtime model are not generated for a saga yet (ADR-0067 stage 3c)"
+            return errResp req.id .unsupported "E_ARCH" "traces of the runtime model are not generated for a saga yet (ADR-0067 stage 3d)"
           if mdata.isSome then
             return errResp req.id .unsupported "E_ARCH" (Backend.CleanArch.need "the entry is a finite state machine")
           let fx : Except String Json := do

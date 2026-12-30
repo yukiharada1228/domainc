@@ -1,7 +1,7 @@
 import json
 from typing import Any, Callable, Generic, Optional, Sequence, Tuple, TypeVar
 
-from ...application.ports.event_store import Appended, AppendResult, Change, Duplicate, EventStream, Refused, VersionConflict
+from ...application.ports.event_store import Appended, AppendResult, Change, Duplicate, EventStream, Refused, SagaChange, VersionConflict
 from .sqlite import Connection, transaction
 
 E = TypeVar("E")
@@ -33,9 +33,12 @@ class SqliteEventStore(Generic[E]):
         events = self._events(aggregate_id, 0, 2**62)
         return EventStream(events, len(events))
 
-    def append(self, aggregate_id: str, expected_version: int, events: Sequence[E], command_id: Optional[str] = None) -> AppendResult:
+    def append(
+        self, aggregate_id: str, expected_version: int, events: Sequence[E], command_id: Optional[str] = None, saga_id: Optional[str] = None
+    ) -> AppendResult:
         """One transaction: the command id is looked up, the version is compared,
-        the events and the row of the append (with the command id) are written."""
+        the events and the row of the append (with the command id, and the saga
+        id if there is one) are written."""
 
         def body() -> AppendResult:
             if command_id is not None:
@@ -52,10 +55,12 @@ class SqliteEventStore(Generic[E]):
                     "INSERT INTO domainc_events (aggregate_id, version, data) VALUES (?, ?, ?)",
                     (aggregate_id, expected_version + i + 1, json.dumps(self._encode(event))),
                 )
-            self._connection.execute(
+            cursor = self._connection.execute(
                 "INSERT INTO domainc_appends (aggregate_id, from_version, event_count, command_id) VALUES (?, ?, ?, ?)",
                 (aggregate_id, expected_version, len(events), command_id),
             )
+            if saga_id is not None:
+                self._connection.execute("INSERT INTO domainc_saga_appends (sequence, saga_id) VALUES (?, ?)", (cursor.lastrowid, saga_id))
             return Appended(expected_version + len(events))
 
         return transaction(self._connection, body)
@@ -96,3 +101,12 @@ class SqliteEventStore(Generic[E]):
         order of their numbers."""
         rows = self._connection.execute("SELECT sequence, aggregate_id FROM domainc_appends WHERE sequence > ? ORDER BY sequence", (sequence,)).fetchall()
         return tuple(Change(row[0], row[1]) for row in rows)
+
+    def saga_changes_since(self, sequence: int) -> Sequence[SagaChange[E]]:
+        """ADR-0067: the appends recorded with a saga id, with their events."""
+        rows = self._connection.execute(
+            "SELECT a.sequence, a.aggregate_id, a.from_version, a.event_count, s.saga_id FROM domainc_saga_appends s "
+            "JOIN domainc_appends a ON a.sequence = s.sequence WHERE s.sequence > ? ORDER BY s.sequence",
+            (sequence,),
+        ).fetchall()
+        return tuple(SagaChange(row[0], row[1], row[4], row[2], self._events(row[1], row[2], row[2] + row[3])) for row in rows)

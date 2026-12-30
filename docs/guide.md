@@ -96,7 +96,7 @@ def decide (s : User) (c : Command) : Except Error (List Event) :=
 ### 複数の集約の連携（Saga。ADR-0067）
 複数の集約を順に動かし、途中で失敗したら前の手を取り消す処理は、Saga として仕様に書けます（`import DomainC.Model.Saga`）。Saga も純粋関数で、外部には問い合わせません。動く例は `examples/fulfillment/Fulfillment.lean` です（注文が提出されたら在庫を引き当て、注文を承認する。失敗したら注文を取り消すか、引当を戻す）。
 
-`compiler/Registry.lean` で `saga := true` を付けたエントリ（例: `Domain.Fulfillment`）は、`domainc generate --arch clean` で、Saga を駆動する層を生成できます（ADR-0067 の段階 3b。TypeScript と Python）。プロジェクト側のドメイン（`[[domain]]`）を Saga にする方法はまだありません。
+`compiler/Registry.lean` で `saga := true` を付けたエントリ（例: `Domain.Fulfillment`）は、`domainc generate --arch clean` で、Saga を駆動する層を生成できます（ADR-0067 の段階 3b・3c。TypeScript と Python）。プロジェクト側のドメイン（`[[domain]]`）を Saga にする方法はまだありません。
 
 ```ts
 import { createSagaRunner } from "./gen/main.js";
@@ -119,7 +119,14 @@ const round = await runner.runOnce("saga-1"); // 結果の未着のコマンド�
 
 - 事実（注文の提出、期限切れなど）は、出どころで決まる ID を付けて `recordFact` で記録します。同じ ID は二度記録されません。
 - `runOnce` は、何度呼んでも、どのプロセスから呼んでもかまいません。コマンドは決定的な ID で送られ、参加する集約が記録した結果だけが Saga に戻ります。`retry` の答えがあれば、そこで止まります。呼び続ける仕組み（定期実行など）は自分で用意します。
-- Saga の入力のストアは、メモリ上のものだけを生成します。データベースのアダプタは、`application/ports/saga_store` のポートを実装して渡します（版と入力の ID の確認と記録を、同じ不可分な書き込みで行うこと）。
+- Saga の入力のストアと、`deliver` のチェックポイントは、メモリ上のものと SQLite のもの（`sqliteSagaStores(db)` / `sqlite_saga_stores(connection)`。ADR-0067 の段階 3c）を生成します。`createSagaRunner(gateway, stores.store, stores.checkpoints)` のように渡します。参加する集約と同じファイルに置けます。ほかのデータベースのアダプタは、`application/ports/saga_store` のポートを実装して渡します（版と入力の ID の確認と記録を、同じ不可分な書き込みで行うこと）。
+- 参加する集約のイベントを Saga に届けるには（段階 3c）、`--arch clean` で生成した参加する集約のリクエストに `"sagaId": "<Saga の ID>"` を付けます。イベントストアは、追記と一緒にその ID を記録します（`sagaChangesSince`）。Saga の側では、`runner.deliver("orders", ordersEventStore, (event, change) => /* 入力、または undefined */)` を呼びます。イベントは、事実 `orders/<集約の ID>/<イベントの版>` として、記録された ID の Saga に入ります。同じイベントを何度読んでも、記録されるのは 1 回です。結果（`replyTo` が None でない入力）には変換できません。戻り値の `sagas` に入った Saga について、`runOnce` を呼びます。
+  ```ts
+  const delivered = await runner.deliver("orders", orderStores.events, (event, change) =>
+    event.kind === "submitted" ? submittedInput(change.aggregateId) : undefined);
+  for (const sagaId of delivered.sagas) await runner.runOnce(sagaId);
+  ```
+  `translate` は利用者のコードで、検証しません。どの値の事実がいつ届いても、駆動のモデルの定理は成り立ちます（届くことは保証しません）。イベントストアのアダプタを自分で書く場合は、`append` の `sagaId` と `sagaChangesSince` を実装します（検査の道具の `eventStore.sagaIds`）。
 
 ```lean
 def saga : Saga State In Cmd where

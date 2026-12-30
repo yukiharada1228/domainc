@@ -68,10 +68,17 @@ func TestTwoLanguagesOneSqliteFile(t *testing.T) {
 		cfg, _ := os.ReadFile(filepath.Join(data, "tsconfig.json"))
 		os.WriteFile(filepath.Join(ws, "ts", "tsconfig.json"), cfg, 0o644)
 		run(t, filepath.Join(ws, "ts"), tsc, "-p", filepath.Join(ws, "ts", "tsconfig.json"))
-		var steps []json.RawMessage
+		var all []map[string]json.RawMessage
 		sb, _ := os.ReadFile(scenario)
-		if err := json.Unmarshal(sb, &steps); err != nil || len(steps) <= d.split {
-			t.Fatalf("%s: scenario: %v (%d steps)", d.name, err, len(steps))
+		if err := json.Unmarshal(sb, &all); err != nil || len(all) <= d.split {
+			t.Fatalf("%s: scenario: %v (%d steps)", d.name, err, len(all))
+		}
+		// the harnesses leave out steps that are not requests (ADR-0067: {"sagaChanges": true})
+		var steps []map[string]json.RawMessage
+		for _, st := range all {
+			if _, ok := st["useCase"]; ok {
+				steps = append(steps, st)
+			}
 		}
 		n, half := itoa(len(steps)), itoa(d.split)
 		// one part of the scenario, by one language, on one file

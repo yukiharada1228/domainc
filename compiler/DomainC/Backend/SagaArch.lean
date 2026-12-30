@@ -17,7 +17,12 @@ saga's pure functions, a runner that follows the model of
 * `runOnce` sends every command whose result is not recorded, through a
   command gateway, and records the result the participant recorded
   (`accepted`: applied; `refused`: refused, ADR-0067 stage 3a). Anything else
-  is `retry`: nothing is recorded.
+  is `retry`: nothing is recorded;
+* `deliver` (stage 3c) reads a participant's appends recorded with a saga id
+  (`sagaChangesSince`, the correlation of ADR-0067) and records the inputs a
+  translation gives for their events as facts with ids made of the
+  participant, the aggregate and the event's version: an event read again
+  records nothing. A saga store and checkpoints over SQLite are generated too.
 
 The entry's IR definitions must include `initial`, `react`, `terminal`,
 `completed`, `replyTo` and `reply` (the input that reports a command's
@@ -133,11 +138,61 @@ export interface CommandGateway<C> {
 }
 "
 
+def participantFeed (m : Model) : String :=
+  header m "Port: where the saga reads the participants' appends recorded with a saga id (ADR-0067 stage 3c)." ++ "
+/** An append of a participant recorded with a saga id, and its events.
+`version` is the version of the stream before the append: its events are at
+versions `version + 1`, `version + 2`, ... (the shape of `SagaChange` in the
+event store port of a layer of `--arch clean`). */
+export interface SagaChange<E> {
+  readonly sequence: number;
+  readonly aggregateId: string;
+  readonly sagaId: string;
+  readonly version: number;
+  readonly events: ReadonlyArray<E>;
+}
+
+/** A participant's event store as the saga reads it. The event store of a
+layer of `--arch clean` is one (requests carry the saga id as `sagaId`). */
+export interface ParticipantFeed<E> {
+  /** The appends after `sequence` (0: all of them) recorded with a saga id, in
+  order, with increasing sequence numbers. */
+  sagaChangesSince(sequence: number): Promise<ReadonlyArray<SagaChange<E>>>;
+}
+"
+
+def checkpointStore (m : Model) : String :=
+  header m "Port: where the runner remembers how far it read each participant (ADR-0067 stage 3c). Implemented in the adapters layer." ++ "
+export interface CheckpointStore {
+  /** The sequence number up to which `name` has been read (0: nothing yet). */
+  load(name: string): Promise<number>;
+  save(name: string, sequence: number): Promise<void>;
+}
+"
+
+def inMemoryCheckpointStore (m : Model) : String :=
+  header m "Gateway: a checkpoint store in memory (tests, examples). Replace it with a database adapter." ++
+  "import type { CheckpointStore } from \"../../application/ports/checkpoint_store.js\";
+
+export class InMemoryCheckpointStore implements CheckpointStore {
+  private readonly checkpoints = new Map<string, number>();
+
+  async load(name: string): Promise<number> {
+    return this.checkpoints.get(name) ?? 0;
+  }
+
+  async save(name: string, sequence: number): Promise<void> {
+    this.checkpoints.set(name, sequence);
+  }
+}
+"
+
 def runner (m : Model) (info : TSApi.Info) (nm : String → String) : String :=
   let ty := CleanArch.TS.ty info
   header m "The rule that drives the saga: fold the stored inputs, send the pending commands, record their results." ++
   s!"import * as domain from \"../domain/{m.stem}.js\";\n" ++
-  "import type { CommandGateway } from \"./ports/command_gateway.js\";\nimport type { SagaStore, SagaStream } from \"./ports/saga_store.js\";\n\n" ++
+  "import type { CheckpointStore } from \"./ports/checkpoint_store.js\";\nimport type { CommandGateway } from \"./ports/command_gateway.js\";\n" ++
+  "import type { ParticipantFeed, SagaChange } from \"./ports/participant_feed.js\";\nimport type { SagaStore, SagaStream } from \"./ports/saga_store.js\";\n\n" ++
   s!"export type State = {ty m.state};\nexport type Input = {ty m.input};\nexport type Command = {ty m.command};\n" ++ "
 /** A command the stored inputs issued: the position of the input that issued
 it and its position among that input's commands. */
@@ -173,6 +228,12 @@ export function factId(id: string): string {
   return `fact:${id}`;
 }
 
+/** The id (before `factId`) under which `deliver` records the event of a
+participant at `version` of its stream: the same however often it is read. */
+export function eventId(feed: string, aggregateId: string, version: number): string {
+  return `${feed}/${aggregateId}/${version}`;
+}
+
 /** The fold of `react` over the stored inputs (the model's `saga_state_is_fold`). */
 export function view(stream: SagaStream<Input>): SagaView {
 " ++ s!"  let state: State = domain.{nm m.initialId};\n" ++ "  const issued: Issued[] = [];
@@ -203,13 +264,26 @@ export interface RunResult {
   readonly view: SagaView;
 }
 
+export interface DeliverResult {
+  /** Appends with a saga id read in this round. */
+  readonly changes: number;
+  /** Inputs recorded (an event read again records nothing). */
+  readonly recorded: number;
+  /** The checkpoint after this round. */
+  readonly checkpoint: number;
+  /** The saga instances that got an input: run them (`runOnce`). */
+  readonly sagas: ReadonlyArray<string>;
+}
+
 export class SagaRunner {
   private readonly store: SagaStore<Input>;
   private readonly gateway: CommandGateway<Command>;
+  private readonly checkpoints: CheckpointStore;
 
-  constructor(store: SagaStore<Input>, gateway: CommandGateway<Command>) {
+  constructor(store: SagaStore<Input>, gateway: CommandGateway<Command>, checkpoints: CheckpointStore) {
     this.store = store;
     this.gateway = gateway;
+    this.checkpoints = checkpoints;
   }
 
   async view(sagaId: string): Promise<SagaView> {
@@ -228,6 +302,37 @@ export class SagaRunner {
       if (\"duplicate\" in r) return \"duplicate\";
       // another runner recorded an input first: read again
     }
+  }
+
+  /** ADR-0067 stage 3c: reads the appends of the participant `feed` recorded
+  with a saga id since the checkpoint of `feed`, and records, for each of
+  their events that `translate` turns into an input, that input in the saga
+  instance recorded with the append, as the fact `eventId(feed, aggregate id,
+  version of the event)`. An event read again (after a crash, by another
+  runner) records nothing. The checkpoint moves past each append once its
+  events are recorded. `translate` must not return a result (`recordFact`
+  throws). `feed` names the participant: not empty, without a slash. */
+  async deliver<E>(feed: string, source: ParticipantFeed<E>, translate: (event: E, change: SagaChange<E>) => Input | undefined): Promise<DeliverResult> {
+    if (feed === \"\" || feed.includes(\"/\")) throw new Error(\"a feed name must be non-empty and without /\");
+    const key = `saga-feed:${feed}`;
+    const from = await this.checkpoints.load(key);
+    const changes = await source.sagaChangesSince(from);
+    let checkpoint = from;
+    let recorded = 0;
+    const sagas: string[] = [];
+    for (const change of changes) {
+      for (const [i, event] of change.events.entries()) {
+        const input = translate(event, change);
+        if (input === undefined) continue;
+        if ((await this.recordFact(change.sagaId, eventId(feed, change.aggregateId, change.version + i + 1), input)) === \"recorded\") {
+          recorded += 1;
+          if (!sagas.includes(change.sagaId)) sagas.push(change.sagaId);
+        }
+      }
+      checkpoint = change.sequence;
+      await this.checkpoints.save(key, checkpoint);
+    }
+    return { changes: changes.length, recorded, checkpoint, sagas };
   }
 
   /** Sends every command whose result is not recorded, in order, and records
@@ -287,12 +392,24 @@ def schema (m : Model) : String :=
 
 def main (m : Model) : String :=
   header m "Composition root: the only module that knows every layer." ++
+  "import type { CheckpointStore } from \"./application/ports/checkpoint_store.js\";\n" ++
   "import type { CommandGateway } from \"./application/ports/command_gateway.js\";\nimport type { SagaStore } from \"./application/ports/saga_store.js\";\n" ++
   "import { SagaRunner, type Command, type Input } from \"./application/saga_runner.js\";\n" ++
-  "import { InMemorySagaStore } from \"./adapters/gateways/in_memory_saga_store.js\";\n\n" ++
-  "/** Wires the runner to the gateway that reaches the participants and to the\nsaga store (in memory by default; pass a database adapter in production). */\n" ++
-  "export function createSagaRunner(gateway: CommandGateway<Command>, store: SagaStore<Input> = new InMemorySagaStore<Input>()): SagaRunner {\n" ++
-  "  return new SagaRunner(store, gateway);\n}\n"
+  "import { InMemoryCheckpointStore } from \"./adapters/gateways/in_memory_checkpoint_store.js\";\n" ++
+  "import { InMemorySagaStore } from \"./adapters/gateways/in_memory_saga_store.js\";\n" ++
+  "import { createSchema, type Codec, type SqliteDatabase } from \"./adapters/gateways/sqlite.js\";\n" ++
+  "import { SqliteCheckpointStore } from \"./adapters/gateways/sqlite_checkpoint_store.js\";\n" ++
+  "import { SqliteSagaStore } from \"./adapters/gateways/sqlite_saga_store.js\";\n" ++
+  "import { fromPlain, toPlain } from \"./adapters/plain_json.js\";\nimport * as schema from \"./adapters/schema.js\";\n\n" ++
+  "/** Wires the runner to the gateway that reaches the participants, the saga\nstore and the checkpoints of `deliver` (in memory by default; pass database\nadapters in production, e.g. `sqliteSagaStores`). */\n" ++
+  "export function createSagaRunner(\n  gateway: CommandGateway<Command>,\n  store: SagaStore<Input> = new InMemorySagaStore<Input>(),\n  checkpoints: CheckpointStore = new InMemoryCheckpointStore(),\n): SagaRunner {\n" ++
+  "  return new SagaRunner(store, gateway, checkpoints);\n}\n\n" ++
+  "/** Inputs are stored as the plain JSON of `adapters/schema`. */\nexport const storedInputCodec: Codec<Input> = {\n  encode: (input) => toPlain(schema.input, input),\n" ++
+  "  decode: (json) => {\n    const parsed = fromPlain(schema.input, json);\n    if (!parsed.ok) throw new Error(`a stored input does not have the expected shape: ${parsed.message}`);\n    return parsed.value as Input;\n  },\n};\n\n" ++
+  "export interface SqliteSagaStores {\n  readonly store: SqliteSagaStore<Input>;\n  readonly checkpoints: SqliteCheckpointStore;\n}\n\n" ++
+  "/** The saga store and the checkpoints over a SQLite database (ADR-0067 stage\n3c): pass them to `createSagaRunner`. Creates the tables that do not exist yet\n(the participants' tables too: one file may hold both). `db` is a\n`DatabaseSync` of `node:sqlite` or anything of that shape; open it with a busy\ntimeout. */\n" ++
+  "export function sqliteSagaStores(db: SqliteDatabase): SqliteSagaStores {\n  createSchema(db);\n" ++
+  "  return { store: new SqliteSagaStore<Input>(db, storedInputCodec), checkpoints: new SqliteCheckpointStore(db) };\n}\n"
 
 def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (List File) := do
   for id in [m.initialId, m.reactId, m.terminalId, m.completedId, m.replyToId, m.replyId] do
@@ -303,10 +420,16 @@ def files (m : Model) (info : TSApi.Info) (domainSrc : String) : Except String (
     ⟨s!"domain/{m.stem}.ts", domainSrc⟩,
     ⟨"application/ports/saga_store.ts", sagaStore m⟩,
     ⟨"application/ports/command_gateway.ts", commandGateway m⟩,
+    ⟨"application/ports/participant_feed.ts", participantFeed m⟩,
+    ⟨"application/ports/checkpoint_store.ts", checkpointStore m⟩,
     ⟨"application/saga_runner.ts", runner m info nm⟩,
     ⟨"adapters/plain_json.ts", header m "Runtime of the plain JSON conversion (the same for every domain)." ++ (include_str "cleanarch/plain_json.ts")⟩,
     ⟨"adapters/schema.ts", schema m⟩,
     ⟨"adapters/gateways/in_memory_saga_store.ts", inMemorySagaStore m⟩,
+    ⟨"adapters/gateways/in_memory_checkpoint_store.ts", inMemoryCheckpointStore m⟩,
+    ⟨"adapters/gateways/sqlite.ts", header m "Gateways over SQLite: the handle they need, the tables, transactions (ADR-0057)." ++ (include_str "cleanarch/sqlite.ts")⟩,
+    ⟨"adapters/gateways/sqlite_saga_store.ts", header m "Gateway: a saga store over SQLite (ADR-0067 stage 3c)." ++ (include_str "cleanarch/sqlite_saga_store.ts")⟩,
+    ⟨"adapters/gateways/sqlite_checkpoint_store.ts", header m "Gateway: a checkpoint store over SQLite (ADR-0057)." ++ (include_str "cleanarch/sqlite_checkpoint_store.ts")⟩,
     ⟨"main.ts", main m⟩]
 
 end TS
@@ -397,12 +520,81 @@ class CommandGateway(Protocol[C]):
         ...
 "
 
+def participantFeed (m : Model) : String :=
+  header m "Port: where the saga reads the participants' appends recorded with a saga id (ADR-0067 stage 3c)." ++ future ++
+  "from typing import Protocol, Sequence, TypeVar
+
+E = TypeVar(\"E\", covariant=True)
+
+
+class SagaChange(Protocol[E]):
+    \"\"\"An append of a participant recorded with a saga id, and its events.
+    `version` is the version of the stream before the append: its events are at
+    versions `version + 1`, `version + 2`, ... (`SagaChange` of the event store
+    port of a layer of `--arch clean` is one).\"\"\"
+
+    @property
+    def sequence(self) -> int: ...
+
+    @property
+    def aggregate_id(self) -> str: ...
+
+    @property
+    def saga_id(self) -> str: ...
+
+    @property
+    def version(self) -> int: ...
+
+    @property
+    def events(self) -> Sequence[E]: ...
+
+
+class ParticipantFeed(Protocol[E]):
+    \"\"\"A participant's event store as the saga reads it. The event store of a
+    layer of `--arch clean` is one (requests carry the saga id as `sagaId`).\"\"\"
+
+    def saga_changes_since(self, sequence: int) -> Sequence[SagaChange[E]]:
+        \"\"\"The appends after `sequence` (0: all of them) recorded with a saga id, in
+        order, with increasing sequence numbers.\"\"\"
+        ...
+"
+
+def checkpointStore (m : Model) : String :=
+  header m "Port: where the runner remembers how far it read each participant (ADR-0067 stage 3c). Implemented in the adapters layer." ++ future ++
+  "from typing import Protocol
+
+
+class CheckpointStore(Protocol):
+    def load(self, name: str) -> int:
+        \"\"\"The sequence number up to which `name` has been read (0: nothing yet).\"\"\"
+        ...
+
+    def save(self, name: str, sequence: int) -> None: ...
+"
+
+def inMemoryCheckpointStore (m : Model) : String :=
+  header m "Gateway: a checkpoint store in memory (tests, examples). Replace it with a database adapter." ++ future ++
+  "from typing import Dict
+
+
+class InMemoryCheckpointStore:
+    def __init__(self) -> None:
+        self._checkpoints: Dict[str, int] = {}
+
+    def load(self, name: str) -> int:
+        return self._checkpoints.get(name, 0)
+
+    def save(self, name: str, sequence: int) -> None:
+        self._checkpoints[name] = sequence
+"
+
 def runner (m : Model) (f : PythonIR.Facade) (nm : String → String) : Except String String := do
   let ty := CleanArch.Py.ty f
   return header m "The rule that drives the saga: fold the stored inputs, send the pending commands, record their results." ++ future ++
-    "from dataclasses import dataclass\nfrom typing import List, Literal, Sequence, Set\n\n" ++
+    "from dataclasses import dataclass\nfrom typing import Callable, List, Literal, Optional, Sequence, Set, TypeVar\n\n" ++
     s!"from ..domain import {m.stem} as domain\n" ++
-    "from .ports.command_gateway import CommandGateway\nfrom .ports.saga_store import Recorded, DuplicateInput, SagaInput, SagaStore, SagaStream\n\n" ++
+    "from .ports.checkpoint_store import CheckpointStore\nfrom .ports.command_gateway import CommandGateway\n" ++
+    "from .ports.participant_feed import ParticipantFeed, SagaChange\nfrom .ports.saga_store import Recorded, DuplicateInput, SagaInput, SagaStore, SagaStream\n\n" ++
     s!"State = {← ty m.state}\nInput = {← ty m.input}\nCommand = {← ty m.command}\n" ++ "
 
 @dataclass(frozen=True)
@@ -443,6 +635,12 @@ def fact_id(id: str) -> str:
     return \"fact:\" + id
 
 
+def event_id(feed: str, aggregate_id: str, version: int) -> str:
+    \"\"\"The id (before `fact_id`) under which `deliver` records the event of a
+    participant at `version` of its stream: the same however often it is read.\"\"\"
+    return \"%s/%s/%d\" % (feed, aggregate_id, version)
+
+
 def view(stream: SagaStream[Input]) -> SagaView:
     \"\"\"The fold of `react` over the stored inputs (the model's `saga_state_is_fold`).\"\"\"
 " ++ s!"    state: State = domain.{nm m.initialId}\n" ++ "    issued: List[Issued] = []
@@ -473,10 +671,26 @@ class RunResult:
     view: SagaView
 
 
+E = TypeVar(\"E\")
+
+
+@dataclass(frozen=True)
+class DeliverResult:
+    #: Appends with a saga id read in this round.
+    changes: int
+    #: Inputs recorded (an event read again records nothing).
+    recorded: int
+    #: The checkpoint after this round.
+    checkpoint: int
+    #: The saga instances that got an input: run them (`run_once`).
+    sagas: Sequence[str]
+
+
 class SagaRunner:
-    def __init__(self, store: SagaStore[Input], gateway: CommandGateway[Command]) -> None:
+    def __init__(self, store: SagaStore[Input], gateway: CommandGateway[Command], checkpoints: CheckpointStore) -> None:
         self._store = store
         self._gateway = gateway
+        self._checkpoints = checkpoints
 
     def view(self, saga_id: str) -> SagaView:
         return view(self._store.load(saga_id))
@@ -495,6 +709,36 @@ class SagaRunner:
             if isinstance(r, DuplicateInput):
                 return \"duplicate\"
             # another runner recorded an input first: read again
+
+    def deliver(self, feed: str, source: ParticipantFeed[E], translate: Callable[[E, SagaChange[E]], Optional[Input]]) -> DeliverResult:
+        \"\"\"ADR-0067 stage 3c: reads the appends of the participant `feed` recorded
+        with a saga id since the checkpoint of `feed`, and records, for each of
+        their events that `translate` turns into an input, that input in the saga
+        instance recorded with the append, as the fact `event_id(feed, aggregate
+        id, version of the event)`. An event read again (after a crash, by another
+        runner) records nothing. The checkpoint moves past each append once its
+        events are recorded. `translate` must not return a result (`record_fact`
+        raises). `feed` names the participant: not empty, without a slash.\"\"\"
+        if feed == \"\" or \"/\" in feed:
+            raise ValueError(\"a feed name must be non-empty and without /\")
+        key = \"saga-feed:\" + feed
+        start = self._checkpoints.load(key)
+        changes = list(source.saga_changes_since(start))
+        checkpoint = start
+        recorded = 0
+        sagas: List[str] = []
+        for change in changes:
+            for i, event in enumerate(change.events):
+                input = translate(event, change)
+                if input is None:
+                    continue
+                if self.record_fact(change.saga_id, event_id(feed, change.aggregate_id, change.version + i + 1), input) == \"recorded\":
+                    recorded += 1
+                    if change.saga_id not in sagas:
+                        sagas.append(change.saga_id)
+            checkpoint = change.sequence
+            self._checkpoints.save(key, checkpoint)
+        return DeliverResult(len(changes), recorded, checkpoint, tuple(sagas))
 
     def run_once(self, saga_id: str) -> RunResult:
         \"\"\"Sends every command whose result is not recorded, in order, and records
@@ -556,13 +800,26 @@ def schema (m : Model) (f : PythonIR.Facade) : Except String String := do
 
 def main (m : Model) : String :=
   header m "Composition root: the only module that knows every layer." ++ future ++
-  "from typing import Optional\n\n" ++
+  "from dataclasses import dataclass\nfrom typing import Any, Optional\n\n" ++
+  "from .adapters.gateways.in_memory_checkpoint_store import InMemoryCheckpointStore\n" ++
   "from .adapters.gateways.in_memory_saga_store import InMemorySagaStore\n" ++
+  "from .adapters.gateways.sqlite import Connection, create_schema\n" ++
+  "from .adapters.gateways.sqlite_checkpoint_store import SqliteCheckpointStore\n" ++
+  "from .adapters.gateways.sqlite_saga_store import SqliteSagaStore\n" ++
+  "from .adapters import schema\nfrom .adapters.plain_json import from_plain, to_plain\n" ++
+  "from .application.ports.checkpoint_store import CheckpointStore\n" ++
   "from .application.ports.command_gateway import CommandGateway\nfrom .application.ports.saga_store import SagaStore\n" ++
   "from .application.saga_runner import Command, Input, SagaRunner\n\n\n" ++
-  "def create_saga_runner(gateway: CommandGateway[Command], store: Optional[SagaStore[Input]] = None) -> SagaRunner:\n" ++
-  "    \"\"\"Wires the runner to the gateway that reaches the participants and to the\n    saga store (in memory by default; pass a database adapter in production).\"\"\"\n" ++
-  "    return SagaRunner(store if store is not None else InMemorySagaStore[Input](), gateway)\n"
+  "def create_saga_runner(\n    gateway: CommandGateway[Command], store: Optional[SagaStore[Input]] = None, checkpoints: Optional[CheckpointStore] = None\n) -> SagaRunner:\n" ++
+  "    \"\"\"Wires the runner to the gateway that reaches the participants, the saga\n    store and the checkpoints of `deliver` (in memory by default; pass database\n    adapters in production, e.g. `sqlite_saga_stores`).\"\"\"\n" ++
+  "    return SagaRunner(\n        store if store is not None else InMemorySagaStore[Input](),\n        gateway,\n        checkpoints if checkpoints is not None else InMemoryCheckpointStore(),\n    )\n\n\n" ++
+  "def encode_stored_input(input: Input) -> Any:\n    \"\"\"Inputs are stored as the plain JSON of `adapters/schema`.\"\"\"\n    return to_plain(schema.INPUT, input)\n\n\n" ++
+  "def decode_stored_input(stored: Any) -> Input:\n    input: Input = from_plain(schema.INPUT, stored)\n    return input\n\n\n" ++
+  "@dataclass(frozen=True)\nclass SqliteSagaStores:\n    store: SqliteSagaStore[Input]\n    checkpoints: SqliteCheckpointStore\n\n\n" ++
+  "def sqlite_saga_stores(connection: Connection) -> SqliteSagaStores:\n" ++
+  "    \"\"\"The saga store and the checkpoints over a SQLite database (ADR-0067 stage\n    3c): pass them to `create_saga_runner`. Creates the tables that do not exist\n    yet (the participants' tables too: one file may hold both). Open\n    `connection` with `adapters.gateways.sqlite.connect`.\"\"\"\n" ++
+  "    create_schema(connection)\n" ++
+  "    return SqliteSagaStores(SqliteSagaStore(connection, encode_stored_input, decode_stored_input), SqliteCheckpointStore(connection))\n"
 
 def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String (List File) := do
   for id in [m.initialId, m.reactId, m.terminalId, m.completedId, m.replyToId, m.replyId] do
@@ -579,6 +836,8 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
     ⟨"application/ports/__init__.py", pkg "Ports the application needs from the outside."⟩,
     ⟨"application/ports/saga_store.py", sagaStore m⟩,
     ⟨"application/ports/command_gateway.py", commandGateway m⟩,
+    ⟨"application/ports/participant_feed.py", participantFeed m⟩,
+    ⟨"application/ports/checkpoint_store.py", checkpointStore m⟩,
     ⟨"application/saga_runner.py", ← runner m f nm⟩,
     ⟨"adapters/__init__.py", pkg "Adapters: gateways (stores) and the plain JSON shapes."⟩,
     ⟨"adapters/plain_json.py", header m "Runtime of the plain JSON conversion (the same for every domain)." ++
@@ -586,6 +845,10 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
     ⟨"adapters/schema.py", ← schema m f⟩,
     ⟨"adapters/gateways/__init__.py", pkg "Gateways: implementations of the application's ports."⟩,
     ⟨"adapters/gateways/in_memory_saga_store.py", inMemorySagaStore m⟩,
+    ⟨"adapters/gateways/in_memory_checkpoint_store.py", inMemoryCheckpointStore m⟩,
+    ⟨"adapters/gateways/sqlite.py", header m "Gateways over SQLite: the connection they need, the tables, transactions (ADR-0057)." ++ future ++ (include_str "cleanarch/sqlite.py")⟩,
+    ⟨"adapters/gateways/sqlite_saga_store.py", header m "Gateway: a saga store over SQLite (ADR-0067 stage 3c)." ++ future ++ (include_str "cleanarch/sqlite_saga_store.py")⟩,
+    ⟨"adapters/gateways/sqlite_checkpoint_store.py", header m "Gateway: a checkpoint store over SQLite (ADR-0057)." ++ future ++ (include_str "cleanarch/sqlite_checkpoint_store.py")⟩,
     ⟨"main.py", main m⟩]
 
 end Py

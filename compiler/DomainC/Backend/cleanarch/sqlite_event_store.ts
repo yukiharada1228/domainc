@@ -1,4 +1,4 @@
-import type { AppendResult, Change, EventStore, EventStream } from "../../application/ports/event_store.js";
+import type { AppendResult, Change, EventStore, EventStream, SagaChange } from "../../application/ports/event_store.js";
 import { integer, text, transaction, type Codec, type SqliteDatabase } from "./sqlite.js";
 
 export class SqliteEventStore<E> implements EventStore<E> {
@@ -31,8 +31,9 @@ export class SqliteEventStore<E> implements EventStore<E> {
   }
 
   /** One transaction: the command id is looked up, the version is compared,
-  the events and the row of the append (with the command id) are written. */
-  async append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string): Promise<AppendResult<E>> {
+  the events and the row of the append (with the command id, and the saga id
+  if there is one) are written. */
+  async append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string, sagaId?: string): Promise<AppendResult<E>> {
     return transaction(this.db, (): AppendResult<E> => {
       if (commandId !== undefined) {
         const recorded = this.recorded(aggregateId, commandId);
@@ -46,6 +47,10 @@ export class SqliteEventStore<E> implements EventStore<E> {
       this.db
         .prepare("INSERT INTO domainc_appends (aggregate_id, from_version, event_count, command_id) VALUES (?, ?, ?, ?)")
         .run(aggregateId, expectedVersion, events.length, commandId ?? null);
+      if (sagaId !== undefined) {
+        const sequence = integer(this.db.prepare("SELECT last_insert_rowid() AS sequence").get(), "sequence");
+        this.db.prepare("INSERT INTO domainc_saga_appends (sequence, saga_id) VALUES (?, ?)").run(sequence, sagaId);
+      }
       return { ok: true, version: expectedVersion + events.length };
     });
   }
@@ -85,5 +90,26 @@ export class SqliteEventStore<E> implements EventStore<E> {
       .prepare("SELECT sequence, aggregate_id FROM domainc_appends WHERE sequence > ? ORDER BY sequence")
       .all(sequence)
       .map((row) => ({ sequence: integer(row, "sequence"), aggregateId: text(row, "aggregate_id") }));
+  }
+
+  /** ADR-0067: the appends recorded with a saga id, with their events. */
+  async sagaChangesSince(sequence: number): Promise<ReadonlyArray<SagaChange<E>>> {
+    return this.db
+      .prepare(
+        "SELECT a.sequence, a.aggregate_id, a.from_version, a.event_count, s.saga_id FROM domainc_saga_appends s " +
+          "JOIN domainc_appends a ON a.sequence = s.sequence WHERE s.sequence > ? ORDER BY s.sequence",
+      )
+      .all(sequence)
+      .map((row) => {
+        const aggregateId = text(row, "aggregate_id");
+        const version = integer(row, "from_version");
+        return {
+          sequence: integer(row, "sequence"),
+          aggregateId,
+          sagaId: text(row, "saga_id"),
+          version,
+          events: this.events(aggregateId, version, version + integer(row, "event_count")),
+        };
+      });
   }
 }

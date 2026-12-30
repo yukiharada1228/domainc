@@ -31,8 +31,8 @@ def main() -> int:
                 return s
             return ports.EventStream(tuple(s.events)[:-1], s.version - 1)
 
-        def append(self, aggregate_id, expected_version, events, command_id=None):
-            return self.inner.append(aggregate_id, expected_version, events, command_id)
+        def append(self, aggregate_id, expected_version, events, command_id=None, saga_id=None):
+            return self.inner.append(aggregate_id, expected_version, events, command_id, saga_id=saga_id)
 
         def find_command(self, aggregate_id, command_id):
             return self.inner.find_command(aggregate_id, command_id)
@@ -43,6 +43,10 @@ def main() -> int:
 
         def is_refused(self, aggregate_id, command_id):
             return self.inner.is_refused(aggregate_id, command_id)
+
+        # ADR-0067 stage 3c: saga ids recorded with appends
+        def saga_changes_since(self, sequence):
+            return self.inner.saga_changes_since(sequence)
 
     # ADR-0048: with "failProjection": true saving a read model raises during
     # this step; with "contendProjection": true the first save of the step is
@@ -86,6 +90,14 @@ def main() -> int:
     with open(scenario_path, encoding="utf-8") as f:
         steps = json.load(f)
     for step in steps:
+        # ADR-0067 stage 3c: {"sagaChanges": true} lists the appends recorded with a saga id
+        if step.get("sagaChanges") is True:
+            changes = [
+                {"aggregateId": c.aggregate_id, "events": len(c.events), "sagaId": c.saga_id, "sequence": c.sequence, "version": c.version}
+                for c in store.saga_changes_since(0)
+            ]
+            print(json.dumps({"sagaChanges": changes}, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+            continue
         store.stale = step.get("stale") is True
         Faulty.fail = step.get("failProjection") is True
         Faulty.contend = step.get("contendProjection") is True

@@ -34,7 +34,8 @@ to_plain = mod("adapters.plain_json").to_plain
 with open(fixtures_path, encoding="utf-8") as f:
     fx = json.load(f)
 with open(scenario_path, encoding="utf-8") as f:
-    steps = json.load(f)
+    # steps that are not requests (ADR-0067: {"sagaChanges": true}) are left out
+    steps = [step for step in json.load(f) if "useCase" in step]
 names = fx["readModels"]
 attributes = [f.name for f in dataclasses.fields(mod("application.read_models").ReadModelStores)] if names else []
 commands = {s["useCase"] for t in fx["traces"] for s in t["steps"] if s["op"] == "command"}

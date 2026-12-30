@@ -79,6 +79,8 @@ structure Model where
   /-- JSON key (and TS field) of the optional flag asking to record a refusal
   of the command (ADR-0067: commands a saga sends). -/
   refusalKey : String := "recordRefusal"
+  /-- ADR-0067 stage 3c: the optional request field holding the saga id recorded with the append. -/
+  sagaKey : String := "sagaId"
   /-- Query side (empty: the layout has the command side only). -/
   readModels : List ReadModel := []
   /-- ADR-0062: the event schema versions (`event_schemas`), up to the
@@ -193,6 +195,9 @@ def analyze (entry stem : String) (defs : List Def) (projections : List (String 
   let some refusalKey := ["recordRefusal", "domaincRecordRefusal"].find? fun k =>
       k != idKey && k != cmdIdKey && !fieldNames.contains k && !(fieldNames.map snake).contains (snake k)
     | throw "--arch clean: no free name for the refusal flag field"
+  let some sagaKey := ["sagaId", "domaincSagaId"].find? fun k =>
+      k != idKey && k != cmdIdKey && k != refusalKey && !fieldNames.contains k && !(fieldNames.map snake).contains (snake k)
+    | throw "--arch clean: no free name for the saga id field"
   -- ADR-0062: the versions up to the decider's, and the upcasts between them
   let mut schemas : List Ty := []
   let mut upcastIds : List String := []
@@ -207,7 +212,7 @@ def analyze (entry stem : String) (defs : List Def) (projections : List (String 
       unless d.param == eventSchemas[i]! && d.result == eventSchemas[i + 1]! && d.paramNames.map (·.length) == some 1 do
         throw s!"--arch clean: the upcast {id} must take an event of version {i + 1} of the event schemas and return one of version {i + 2}"
       upcastIds := upcastIds ++ [id]
-  return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey, cmdIdKey, refusalKey, readModels,
+  return { entry, stem, decideId := dec.id, replayId := rep.id, state, command, event, error, shape, useCases, idKey, cmdIdKey, refusalKey, sagaKey, readModels,
            schemas, upcastIds, schemaNames := schemaNames.take schemas.length,
            schemaFingerprints := schemas.map fun t => Sha256.hex t.toJson.compress }
 
@@ -354,6 +359,17 @@ export interface Change {
   readonly aggregateId: string;
 }
 
+/** ADR-0067: an append recorded with a saga id, and its events. `version`
+is the version of the stream before the append: its events are at versions
+`version + 1`, `version + 2`, ... */
+export interface SagaChange<E> {
+  readonly sequence: number;
+  readonly aggregateId: string;
+  readonly sagaId: string;
+  readonly version: number;
+  readonly events: ReadonlyArray<E>;
+}
+
 export interface EventStore<E> {
   load(aggregateId: string): Promise<EventStream<E>>;
   /** Appends only if the stream is still at `expectedVersion` (optimistic
@@ -362,8 +378,10 @@ export interface EventStore<E> {
   partly written append breaks the invariants proved for the domain, and
   nothing repairs it). With a `commandId`: in the same atomic write, records that
   this command appended these events, and refuses an id already recorded for
-  the aggregate (a re-sent command is applied at most once). */
-  append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string): Promise<AppendResult<E>>;
+  the aggregate (a re-sent command is applied at most once). With a `sagaId`
+  (ADR-0067): records it with the append, in the same atomic write, for
+  `sagaChangesSince`. */
+  append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string, sagaId?: string): Promise<AppendResult<E>>;
   /** What the command with this id appended, if it was applied. Required
   for requests that carry a command id (a use case given a command id refuses
   to run on a store without it); a store used without command ids may omit
@@ -383,6 +401,11 @@ export interface EventStore<E> {
   sequence numbers. Required only for a dispatcher (it refuses to run on a
   store without it). */
   changesSince?(sequence: number): Promise<ReadonlyArray<Change>>;
+  /** ADR-0067: the appends after `sequence` that were recorded with a saga
+  id, in order, with their events (the sequence numbers of `changesSince`).
+  Required for requests that carry a saga id (a use case given one refuses to
+  run on a store without it), and for a saga to read the store. */
+  sagaChangesSince?(sequence: number): Promise<ReadonlyArray<SagaChange<E>>>;
 }
 "
 
@@ -520,8 +543,9 @@ async function duplicate(projector: ReadModelUpdater, aggregateId: string, event
 /** Load the history, replay it, let the domain decide, append the new events,
 update the read models. With a `commandId`, a command that was already
 applied is answered as a duplicate and applied at most once. */
-export async function execute(store: EventStore<Event>, projector: ReadModelUpdater, aggregateId: string, command: Command, commandId?: string, recordRefusal?: boolean): Promise<CommandOutputData> {
+export async function execute(store: EventStore<Event>, projector: ReadModelUpdater, aggregateId: string, command: Command, commandId?: string, recordRefusal?: boolean, sagaId?: string): Promise<CommandOutputData> {
   if (recordRefusal === true) checkRefusals(store, commandId);
+  if (sagaId !== undefined && store.sagaChangesSince === undefined) throw new Error(\"the event store does not record saga ids (sagaChangesSince is missing)\");
   if (commandId !== undefined) {
     // an adapter without command ids would silently apply a re-sent command twice
     if (store.findCommand === undefined) throw new Error(\"the event store does not support command ids (findCommand is missing)\");
@@ -532,8 +556,9 @@ export async function execute(store: EventStore<Event>, projector: ReadModelUpda
 " else "/** Load the history, replay it, let the domain decide, append the new events.
 With a `commandId`, a command that was already applied is answered as a
 duplicate and applied at most once. */
-export async function execute(store: EventStore<Event>, aggregateId: string, command: Command, commandId?: string, recordRefusal?: boolean): Promise<CommandOutputData> {
+export async function execute(store: EventStore<Event>, aggregateId: string, command: Command, commandId?: string, recordRefusal?: boolean, sagaId?: string): Promise<CommandOutputData> {
   if (recordRefusal === true) checkRefusals(store, commandId);
+  if (sagaId !== undefined && store.sagaChangesSince === undefined) throw new Error(\"the event store does not record saga ids (sagaChangesSince is missing)\");
   if (commandId !== undefined) {
     // an adapter without command ids would silently apply a re-sent command twice
     if (store.findCommand === undefined) throw new Error(\"the event store does not support command ids (findCommand is missing)\");
@@ -553,7 +578,7 @@ export async function execute(store: EventStore<Event>, aggregateId: string, com
 ") ++ "    if (\"refused\" in refused) return { kind: \"duplicateRejected\", aggregateId };
     return { kind: \"conflict\", aggregateId, expectedVersion: stream.version, actualVersion: refused.actualVersion };
   }
-  const appended = await store.append(aggregateId, stream.version, decision.value, commandId);
+  const appended = await store.append(aggregateId, stream.version, decision.value, commandId, sagaId);
   if (!appended.ok) {
 " ++ (if proj then "    if (\"duplicate\" in appended) return duplicate(projector, aggregateId, appended.events);
 " else "    if (\"duplicate\" in appended) return { kind: \"duplicate\", aggregateId, events: appended.events };
@@ -593,7 +618,8 @@ def useCase (m : Model) (info : TSApi.Info) (u : UseCase) : String :=
   (if proj then "import type { ReadModelUpdater } from \"../read_models.js\";\n" else "") ++ "\n" ++
   s!"export interface {P}InputData \{\n  readonly {m.idKey}: string;\n" ++ String.join (fieldLines.map (· ++ "\n")) ++
   s!"  /** Identifies this command, so that sending it again applies it at most once. */\n  readonly {m.cmdIdKey}?: string;\n" ++
-  s!"  /** Record a refusal with the command id (ADR-0067: commands a saga sends). */\n  readonly {m.refusalKey}?: boolean;\n}\n\n" ++
+  s!"  /** Record a refusal with the command id (ADR-0067: commands a saga sends). */\n  readonly {m.refusalKey}?: boolean;\n" ++
+  s!"  /** The saga to tell about the events (ADR-0067): recorded with the append. */\n  readonly {m.sagaKey}?: string;\n}\n\n" ++
   s!"export type {P}OutputData = handler.CommandOutputData;\n\n" ++
   s!"/** Input port: what the controller calls. */\nexport interface {P}InputPort \{\n  handle(input: {P}InputData): Promise<void>;\n}\n\n" ++
   s!"/** Output port: implemented by the presenter. */\nexport interface {P}OutputPort \{\n  complete(output: {P}OutputData): void;\n}\n\n" ++
@@ -602,7 +628,7 @@ def useCase (m : Model) (info : TSApi.Info) (u : UseCase) : String :=
   s!"  constructor(store: EventStore<handler.Event>, {if proj then "projector: ReadModelUpdater, " else ""}output: {P}OutputPort) \{\n    this.store = store;\n" ++
   (if proj then "    this.projector = projector;\n" else "") ++ "    this.output = output;\n  }\n\n" ++
   s!"  async handle(input: {P}InputData): Promise<void> \{\n    const command: handler.Command = {commandExpr m u};\n" ++
-  s!"    this.output.complete(await handler.execute(this.store, {if proj then "this.projector, " else ""}input.{m.idKey}, command, input.{m.cmdIdKey}, input.{m.refusalKey}));\n  }\n}\n"
+  s!"    this.output.complete(await handler.execute(this.store, {if proj then "this.projector, " else ""}input.{m.idKey}, command, input.{m.cmdIdKey}, input.{m.refusalKey}, input.{m.sagaKey}));\n  }\n}\n"
 
 /-! ### Query side (ADR-0048) -/
 
@@ -829,6 +855,7 @@ def schema (m : Model) : String :=
   s!"/** The request field holding the aggregate id. */\nexport const idField = {q m.idKey};\n\n" ++
   s!"/** The optional request field of a command holding its command id. */\nexport const commandIdField = {q m.cmdIdKey};\n\n" ++
   s!"/** The optional request field of a command asking to record a refusal (ADR-0067). */\nexport const refusalField = {q m.refusalKey};\n\n" ++
+  s!"/** The optional request field of a command holding the saga id recorded with its events (ADR-0067). */\nexport const sagaField = {q m.sagaKey};\n\n" ++
   s!"export const state: PlainDesc = {desc m.state};\n\nexport const event: PlainDesc = {desc m.event};\n\nexport const error: PlainDesc = {desc m.error};\n" ++
   (if m.schemas.isEmpty then "" else
     "\n/** The event schema versions (`event_schemas`) up to this layer's event type, the\nlast one (ADR-0062): stored events of an earlier version are read with its\nshape and upcast. */\nexport const eventSchemas: ReadonlyArray<PlainDesc> = [\n" ++
@@ -954,7 +981,7 @@ def controller (m : Model) : String :=
     "  const parsed = parseRequest(schema.idField, desc, request);\n  if (!parsed.ok) return { status: \"invalid\", message: parsed.message };\n" ++
     s!"  const presenter = new {S}QueryPresenter(result);\n  await call(parsed.value, presenter);\n  return presenter.viewModel();\n}\n\n" else "") ++
   s!"async function run(desc: RecordDesc, request: unknown, call: (input: Record<string, unknown>, presenter: {S}Presenter) => Promise<void>): Promise<ViewModel> \{\n" ++
-  "  const parsed = parseRequest(schema.idField, desc, request, schema.commandIdField, schema.refusalField);\n  if (!parsed.ok) return { status: \"invalid\", message: parsed.message };\n" ++
+  "  const parsed = parseRequest(schema.idField, desc, request, schema.commandIdField, schema.refusalField, schema.sagaField);\n  if (!parsed.ok) return { status: \"invalid\", message: parsed.message };\n" ++
   s!"  const presenter = new {S}Presenter();\n  await call(parsed.value, presenter);\n  return presenter.viewModel();\n}\n\n" ++
   s!"export class {S}Controller \{\n  private readonly useCases: UseCases;\n\n  constructor(useCases: UseCases) \{\n    this.useCases = useCases;\n  }\n\n" ++
   String.join methods ++
@@ -964,7 +991,7 @@ def controller (m : Model) : String :=
 
 def inMemoryEventStore (m : Model) : String :=
   header m "Gateway: an event store in memory (tests, examples). Replace it with a database adapter." ++
-  "import type { AppendResult, Change, EventStore, EventStream } from \"../../application/ports/event_store.js\";
+  "import type { AppendResult, Change, EventStore, EventStream, SagaChange } from \"../../application/ports/event_store.js\";
 
 export class InMemoryEventStore<E> implements EventStore<E> {
   private readonly streams = new Map<string, ReadonlyArray<E>>();
@@ -974,13 +1001,15 @@ export class InMemoryEventStore<E> implements EventStore<E> {
   private readonly refusals = new Map<string, Set<string>>();
   /** The aggregate of every append, in order (its sequence number is its place, from 1). */
   private readonly log: string[] = [];
+  /** The appends recorded with a saga id (ADR-0067), in order. */
+  private readonly sagaLog: SagaChange<E>[] = [];
 
   async load(aggregateId: string): Promise<EventStream<E>> {
     const events = this.streams.get(aggregateId) ?? [];
     return { events, version: events.length };
   }
 
-  async append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string): Promise<AppendResult<E>> {
+  async append(aggregateId: string, expectedVersion: number, events: ReadonlyArray<E>, commandId?: string, sagaId?: string): Promise<AppendResult<E>> {
     const recorded = commandId === undefined ? undefined : this.commands.get(aggregateId)?.get(commandId);
     if (recorded !== undefined) return { ok: false, duplicate: true, events: recorded };
     if (commandId !== undefined && this.refusals.get(aggregateId)?.has(commandId) === true) return { ok: false, refused: true };
@@ -989,6 +1018,7 @@ export class InMemoryEventStore<E> implements EventStore<E> {
     const next = [...current, ...events];
     this.streams.set(aggregateId, next);
     this.log.push(aggregateId);
+    if (sagaId !== undefined) this.sagaLog.push({ sequence: this.log.length, aggregateId, sagaId, version: expectedVersion, events: [...events] });
     if (commandId !== undefined) {
       const ofAggregate = this.commands.get(aggregateId) ?? new Map<string, ReadonlyArray<E>>();
       ofAggregate.set(commandId, [...events]);
@@ -1020,6 +1050,10 @@ export class InMemoryEventStore<E> implements EventStore<E> {
   async changesSince(sequence: number): Promise<ReadonlyArray<Change>> {
     const from = Math.max(0, sequence);
     return this.log.slice(from).map((aggregateId, i) => ({ sequence: from + i + 1, aggregateId }));
+  }
+
+  async sagaChangesSince(sequence: number): Promise<ReadonlyArray<SagaChange<E>>> {
+    return this.sagaLog.filter((change) => change.sequence > sequence);
   }
 }
 "
@@ -1325,6 +1359,19 @@ class Change:
 
 
 @dataclass(frozen=True)
+class SagaChange(Generic[E]):
+    \"\"\"ADR-0067: an append recorded with a saga id, and its events. `version`
+    is the version of the stream before the append: its events are at versions
+    `version + 1`, `version + 2`, ...\"\"\"
+
+    sequence: int
+    aggregate_id: str
+    saga_id: str
+    version: int
+    events: Sequence[E]
+
+
+@dataclass(frozen=True)
 class Duplicate:
     \"\"\"The command id is already recorded for the aggregate: nothing was
     appended; `events` are what that command appended then.\"\"\"
@@ -1370,7 +1417,15 @@ class EventStore(Protocol[E]):
         with that check (`Appended` with the unchanged version when recorded),
         refusing an id already recorded (`Duplicate`, or `Refused`); and
         `is_refused(aggregate_id, command_id)`. An id recorded as refused is
-        never applied: `append` with it returns `Refused`.\"\"\"
+        never applied: `append` with it returns `Refused`.
+
+        ADR-0067: for requests that carry a saga id the adapter's `append` must
+        also take `saga_id` (a keyword argument, recorded with the append in the
+        same atomic write), and the adapter must offer
+        `saga_changes_since(sequence)`: the appends after `sequence` recorded with
+        a saga id, as `SagaChange`s, in order (the sequence numbers of
+        `changes_since`). A use case given a saga id refuses to run on a store
+        without it; a saga reads the store with it.\"\"\"
         ...
 "
 
@@ -1521,6 +1576,12 @@ def _check_refusals(store: EventStore[Event], command_id: Optional[str]) -> None
     if getattr(store, \"refuse\", None) is None or getattr(store, \"is_refused\", None) is None:
         raise RuntimeError(\"the event store does not record refusals (refuse or is_refused is missing)\")
 
+
+def _check_saga(store: EventStore[Event]) -> None:
+    \"\"\"Recording a saga id (ADR-0067) needs a store that lists the appends recorded with one.\"\"\"
+    if getattr(store, \"saga_changes_since\", None) is None:
+        raise RuntimeError(\"the event store does not record saga ids (saga_changes_since is missing)\")
+
 " ++ (if proj then "
 def _duplicate(projector: ReadModelUpdater, aggregate_id: str, events: Sequence[Event]) -> CommandOutputData:
     \"\"\"A re-sent command changes nothing; it is a good moment to bring the read
@@ -1539,12 +1600,15 @@ def execute(
     command: Command,
     command_id: Optional[str] = None,
     record_refusal: bool = False,
+    saga_id: Optional[str] = None,
 ) -> CommandOutputData:
     \"\"\"Load the history, replay it, let the domain decide, append the new events,
     update the read models. With a `command_id`, a command that was already
     applied is answered as a duplicate and applied at most once.\"\"\"
     if record_refusal:
         _check_refusals(store, command_id)
+    if saga_id is not None:
+        _check_saga(store)
     if command_id is not None:
         find = getattr(store, \"find_command\", None)
         if find is None:
@@ -1557,13 +1621,20 @@ def execute(
         if is_refused is not None and is_refused(aggregate_id, command_id):
             return AlreadyRejected(aggregate_id)" else "
 def execute(
-    store: EventStore[Event], aggregate_id: str, command: Command, command_id: Optional[str] = None, record_refusal: bool = False
+    store: EventStore[Event],
+    aggregate_id: str,
+    command: Command,
+    command_id: Optional[str] = None,
+    record_refusal: bool = False,
+    saga_id: Optional[str] = None,
 ) -> CommandOutputData:
     \"\"\"Load the history, replay it, let the domain decide, append the new events.
     With a `command_id`, a command that was already applied is answered as a
     duplicate and applied at most once.\"\"\"
     if record_refusal:
         _check_refusals(store, command_id)
+    if saga_id is not None:
+        _check_saga(store)
     if command_id is not None:
         find = getattr(store, \"find_command\", None)
         if find is None:
@@ -1591,7 +1662,9 @@ def execute(
             return Conflict(aggregate_id, stream.version, refused.actual_version)
         return Rejected(aggregate_id, decision.error, True)
 " ++ s!"    events = tuple(decision.value)
-    if command_id is None:
+    if saga_id is not None:
+        appended = store.append(aggregate_id, stream.version, events, command_id, saga_id=saga_id)  # type: ignore[call-arg]
+    elif command_id is None:
         appended = store.append(aggregate_id, stream.version, events)
     else:
         appended = store.append(aggregate_id, stream.version, events, command_id)
@@ -1632,14 +1705,15 @@ def useCase (m : Model) (f : PythonIR.Facade) (u : UseCase) : Except String Stri
     (if proj then "from ..read_models import ReadModelUpdater\n" else "") ++ "\n\n" ++
     s!"@dataclass(frozen=True)\nclass {P}InputData:\n    {idAttr m}: str\n" ++ String.join fieldLines ++
     s!"    #: Identifies this command, so that sending it again applies it at most once.\n    {snake m.cmdIdKey}: Optional[str] = None\n" ++
-    s!"    #: Record a refusal with the command id (ADR-0067: commands a saga sends).\n    {snake m.refusalKey}: bool = False\n\n\n" ++
+    s!"    #: Record a refusal with the command id (ADR-0067: commands a saga sends).\n    {snake m.refusalKey}: bool = False\n" ++
+    s!"    #: The saga to tell about the events (ADR-0067): recorded with the append.\n    {snake m.sagaKey}: Optional[str] = None\n\n\n" ++
     s!"{P}OutputData = handler.CommandOutputData\n\n\n" ++
     s!"class {P}InputPort(Protocol):\n    \"\"\"Input port: what the controller calls.\"\"\"\n\n    def handle(self, input_data: {P}InputData) -> None: ...\n\n\n" ++
     s!"class {P}OutputPort(Protocol):\n    \"\"\"Output port: implemented by the presenter.\"\"\"\n\n    def complete(self, output_data: {P}OutputData) -> None: ...\n\n\n" ++
     s!"class {P}Interactor:\n    def __init__(self, store: EventStore[handler.Event], {if proj then "projector: ReadModelUpdater, " else ""}output: {P}OutputPort) -> None:\n" ++
     "        self._store = store\n" ++ (if proj then "        self._projector = projector\n" else "") ++ "        self._output = output\n\n" ++
     s!"    def handle(self, input_data: {P}InputData) -> None:\n        command: handler.Command = {← commandExpr m f u}\n" ++
-    s!"        self._output.complete(handler.execute(self._store, {if proj then "self._projector, " else ""}input_data.{idAttr m}, command, input_data.{snake m.cmdIdKey}, input_data.{snake m.refusalKey}))\n"
+    s!"        self._output.complete(handler.execute(self._store, {if proj then "self._projector, " else ""}input_data.{idAttr m}, command, input_data.{snake m.cmdIdKey}, input_data.{snake m.refusalKey}, input_data.{snake m.sagaKey}))\n"
 
 /-! ### Query side (ADR-0048) -/
 
@@ -1913,6 +1987,7 @@ def schema (m : Model) (f : PythonIR.Facade) : Except String String := do
     s!"#: The request field holding the aggregate id.\nID_FIELD = {q m.idKey}\n\n" ++
     s!"#: The optional request field of a command holding its command id.\nCOMMAND_ID_FIELD = {q m.cmdIdKey}\n\n" ++
     s!"#: The optional request field of a command asking to record a refusal (ADR-0067).\nREFUSAL_FIELD = {q m.refusalKey}\n\n" ++
+    s!"#: The optional request field of a command holding the saga id recorded with its events (ADR-0067).\nSAGA_FIELD = {q m.sagaKey}\n\n" ++
     s!"STATE: Any = {← desc f m.state}\n\nEVENT: Any = {← desc f m.event}\n\nERROR: Any = {← desc f m.error}\n" ++ schemaDescs ++ String.join inputs ++
     (if m.readModels.isEmpty then "" else "\n#: The read models themselves (to show or compare them; queries have their own results).\nREAD_MODELS: Any = {\n" ++
       String.join rmDescs ++ "}\n")
@@ -2026,7 +2101,7 @@ def controller (m : Model) : String :=
   (if hasQ then s!"QUERY_NAMES: Tuple[str, ...] = {strs (qs.map (·.name))}\n" else "") ++ "\n\n" ++
   "@dataclass(frozen=True)\nclass UseCases:\n    \"\"\"How the controller gets a use case wired to the presenter of one request.\"\"\"\n\n" ++
   String.join factories ++ "\n\n" ++
-  "def _run(desc: Any, request: Any, make: Callable[[Any], Any]) -> ViewModel:\n    try:\n        input_data = parse_request(schema.ID_FIELD, desc, request, schema.COMMAND_ID_FIELD, schema.REFUSAL_FIELD)\n" ++
+  "def _run(desc: Any, request: Any, make: Callable[[Any], Any]) -> ViewModel:\n    try:\n        input_data = parse_request(schema.ID_FIELD, desc, request, schema.COMMAND_ID_FIELD, schema.REFUSAL_FIELD, schema.SAGA_FIELD)\n" ++
   "    except PlainJsonError as ex:\n        return {\"status\": \"invalid\", \"message\": str(ex)}\n" ++
   s!"    presenter = {S}Presenter()\n    make(presenter).handle(input_data)\n    return presenter.view_model()\n\n\n" ++
   (if hasQ then "def _run_query(desc: Any, result: Any, request: Any, make: Callable[[Any], Any]) -> ViewModel:\n    try:\n        input_data = parse_request(schema.ID_FIELD, desc, request)\n" ++
@@ -2042,7 +2117,7 @@ def inMemoryEventStore (m : Model) : String :=
   header m "Gateway: an event store in memory (tests, examples). Replace it with a database adapter." ++ future ++
   "from typing import Dict, Generic, List, Optional, Sequence, Set, Tuple, TypeVar
 
-from ...application.ports.event_store import Appended, AppendResult, Change, Duplicate, EventStream, Refused, VersionConflict
+from ...application.ports.event_store import Appended, AppendResult, Change, Duplicate, EventStream, Refused, SagaChange, VersionConflict
 
 E = TypeVar(\"E\")
 
@@ -2056,13 +2131,15 @@ class InMemoryEventStore(Generic[E]):
         self._refusals: Set[Tuple[str, str]] = set()
         #: the aggregate of every append, in order (its sequence number is its place, from 1)
         self._log: List[str] = []
+        #: the appends recorded with a saga id (ADR-0067), in order
+        self._saga_log: List[SagaChange[E]] = []
 
     def load(self, aggregate_id: str) -> EventStream[E]:
         events = self._streams.get(aggregate_id, ())
         return EventStream(events, len(events))
 
     def append(
-        self, aggregate_id: str, expected_version: int, events: Sequence[E], command_id: Optional[str] = None
+        self, aggregate_id: str, expected_version: int, events: Sequence[E], command_id: Optional[str] = None, saga_id: Optional[str] = None
     ) -> AppendResult:
         if command_id is not None and (aggregate_id, command_id) in self._commands:
             return Duplicate(self._commands[(aggregate_id, command_id)])
@@ -2074,6 +2151,8 @@ class InMemoryEventStore(Generic[E]):
         updated = current + tuple(events)
         self._streams[aggregate_id] = updated
         self._log.append(aggregate_id)
+        if saga_id is not None:
+            self._saga_log.append(SagaChange(len(self._log), aggregate_id, saga_id, expected_version, tuple(events)))
         if command_id is not None:
             self._commands[(aggregate_id, command_id)] = tuple(events)
         return Appended(len(updated))
@@ -2098,6 +2177,9 @@ class InMemoryEventStore(Generic[E]):
     def changes_since(self, sequence: int) -> List[Change]:
         start = max(0, sequence)
         return [Change(start + i + 1, aggregate_id) for i, aggregate_id in enumerate(self._log[start:])]
+
+    def saga_changes_since(self, sequence: int) -> List[SagaChange[E]]:
+        return [change for change in self._saga_log if change.sequence > sequence]
 "
 
 /-! ### SQLite gateways (ADR-0057): the same for every domain -/

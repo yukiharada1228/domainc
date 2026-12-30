@@ -22,6 +22,12 @@ import (
 // gives the same output in every language, equal to the recorded one. The
 // manifest records the saga's obligations and the theorems of the model of
 // driving a saga, not those of an aggregate's runtime.
+//
+// Stage 3c: the scenario also delivers participants' appends recorded with a
+// saga id (an event read again records nothing; a lost checkpoint reads
+// everything again; a translation into a result is refused), and runs with
+// the saga store and checkpoints over SQLite as well (TypeScript and Python),
+// reopening the file in the middle: the output is the same.
 func TestSagaRunner(t *testing.T) {
 	root := repoRoot(t)
 	data := filepath.Join(root, "tests", "e2e", "testdata", "saga")
@@ -68,7 +74,9 @@ func TestSagaRunner(t *testing.T) {
 		}
 		checkManifest("typescript "+backend, filepath.Join(base, "gen"))
 		for _, f := range []string{"domain/fulfillment.ts", "application/saga_runner.ts", "application/ports/saga_store.ts",
-			"application/ports/command_gateway.ts", "adapters/gateways/in_memory_saga_store.ts", "adapters/schema.ts", "main.ts"} {
+			"application/ports/command_gateway.ts", "application/ports/participant_feed.ts", "application/ports/checkpoint_store.ts",
+			"adapters/gateways/in_memory_saga_store.ts", "adapters/gateways/in_memory_checkpoint_store.ts", "adapters/gateways/sqlite.ts",
+			"adapters/gateways/sqlite_saga_store.ts", "adapters/gateways/sqlite_checkpoint_store.ts", "adapters/schema.ts", "main.ts"} {
 			if _, err := os.Stat(filepath.Join(base, "gen", filepath.FromSlash(f))); err != nil {
 				t.Errorf("typescript %s: missing %s", backend, f)
 			}
@@ -80,6 +88,10 @@ func TestSagaRunner(t *testing.T) {
 		run(t, base, tsc, "-p", filepath.Join(base, "tsconfig.json"))
 		outputs["typescript "+backend] = runScenario(t, "saga ts "+backend,
 			exec.Command("node", filepath.Join(root, "tests", "differential", "saga_runner.mjs"), filepath.Join(base, "dist"), scenario))
+		if backend == "default" {
+			outputs["typescript sqlite"] = runScenario(t, "saga ts sqlite",
+				exec.Command("node", filepath.Join(root, "tests", "differential", "saga_runner.mjs"), filepath.Join(base, "dist"), scenario, "sqlite"))
+		}
 	}
 	if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--target", "python", "--entry", "Domain.Fulfillment", "--out", "fulfillment_py"); code != 0 {
 		t.Fatalf("python: %d\n%s", code, msg)
@@ -91,6 +103,8 @@ func TestSagaRunner(t *testing.T) {
 	}
 	outputs["python"] = runScenario(t, "saga python",
 		exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_runner.py"), ws, "fulfillment_py", scenario))
+	outputs["python sqlite"] = runScenario(t, "saga python sqlite",
+		exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_runner.py"), ws, "fulfillment_py", scenario, "sqlite"))
 	golden := filepath.Join(data, "fulfillment.expected.jsonl")
 	if *update {
 		os.WriteFile(golden, []byte(outputs["typescript default"]), 0o644)
@@ -98,7 +112,8 @@ func TestSagaRunner(t *testing.T) {
 	want, _ := os.ReadFile(golden)
 	// the scenario reaches what it is about
 	for _, s := range []string{`"completed":true`, `"retry":true`, `"error":"crashed after the participant recorded the command"`,
-		`"commandId":"s2/2/0"`, `"result":"duplicate"`, `"error":"a result cannot be recorded as a fact"`, `"error":"invalid input"`} {
+		`"commandId":"s2/2/0"`, `"result":"duplicate"`, `"error":"a result cannot be recorded as a fact"`, `"error":"invalid input"`,
+		`"sagas":["s6"]`, `"changes":3,"checkpoint":4,"recorded":0`, `"error":"a feed name must be non-empty and without /"`, `{"step":"reopen"}`} {
 		if !strings.Contains(string(want), s) {
 			t.Errorf("the recorded scenario has no %s", s)
 		}
@@ -108,8 +123,8 @@ func TestSagaRunner(t *testing.T) {
 			t.Errorf("%s differs from the recorded output:\n%s", who, got)
 		}
 	}
-	// a saga has no aggregate runtime traces (stage 3c)
-	if code, msg := runCLIHere(t, "testgen", "--entry", "Domain.Fulfillment", "--runtime", "--out", "fx"); code == 0 || !strings.Contains(msg, "ADR-0067 stage 3c") {
+	// a saga has no aggregate runtime traces (stage 3d)
+	if code, msg := runCLIHere(t, "testgen", "--entry", "Domain.Fulfillment", "--runtime", "--out", "fx"); code == 0 || !strings.Contains(msg, "ADR-0067 stage 3d") {
 		t.Errorf("testgen --runtime for a saga: %d\n%s", code, msg)
 	}
 }
