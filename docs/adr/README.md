@@ -63,6 +63,6 @@
 | [0059](0059-read-model-generations.md) | Read Model の世代番号（作り直しの前に読んだ処理の保存を拒否する） | Accepted |
 | [0060](0060-e2e-dealing-by-duration.md) | e2e テストを、所要時間に基づいてプロセスへ配る | Accepted |
 | [0061](0061-gmp-dynamic-link.md) | GMP を動的リンクにして、共有ライブラリをパッケージに同梱する | Accepted |
-| [0062](0062-event-schema-migration.md) | イベントの形の移行（保存済みのイベントを、形が変わった仕様でどう読むか） | Proposed |
+| [0062](0062-event-schema-migration.md) | イベントの形の移行（保存済みのイベントを、形が変わった仕様でどう読むか） | Accepted |
 | [0063](0063-ci-gmp-cache.md) | CI で GMP のビルド結果をキャッシュする | Accepted |
 | [0064](0064-ddd-trilemma-purity-first.md) | ドメインモデルの純粋性・完全性・性能のトリレンマに対する立場（純粋性を優先し、完全性は集約の範囲で保証する） | Accepted |
