@@ -9,6 +9,8 @@ T = TypeVar("T")
 #   of rows.
 # - domainc_appends: one row per append, in the order of the appends
 #   (`sequence`); which events it added, and its command id if it had one.
+# - domainc_refusals: the command ids recorded as refused (ADR-0067: commands a
+#   saga sends).
 # - domainc_read_models: one row per read model and aggregate; the model and
 #   its position together.
 # - domainc_read_model_generations: how many times the read model of an
@@ -26,6 +28,11 @@ CREATE TABLE IF NOT EXISTS domainc_appends (
   command_id TEXT,
   UNIQUE (aggregate_id, command_id)
 );
+CREATE TABLE IF NOT EXISTS domainc_refusals (
+  aggregate_id TEXT NOT NULL,
+  command_id TEXT NOT NULL,
+  PRIMARY KEY (aggregate_id, command_id)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS domainc_events (
   aggregate_id TEXT NOT NULL,
   version INTEGER NOT NULL,

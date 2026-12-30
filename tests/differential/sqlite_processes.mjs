@@ -518,6 +518,8 @@ if (mode === "legacy") {
   db.exec("DROP TABLE domainc_read_model_generations");
   // nor of event schema fingerprints (ADR-0062: also later than the file)
   db.exec("DROP TABLE domainc_event_schemas");
+  // nor of refusals (ADR-0067: also later than the file)
+  db.exec("DROP TABLE domainc_refusals");
   if (!same(tables(), ["domainc_appends", "domainc_checkpoints", "domainc_events", "domainc_read_models"])) problems.push(`the file of before has the tables ${JSON.stringify(tables())}`);
   db.close();
   // opened by this version: the table of generations is added, nothing else changes
@@ -525,6 +527,7 @@ if (mode === "legacy") {
   stores = main.sqliteStores(db);
   if (!tables().includes("domainc_read_model_generations")) problems.push("opening the file did not add the table of generations");
   if (!tables().includes("domainc_event_schemas")) problems.push("opening the file did not add the table of event schema fingerprints");
+  if (!tables().includes("domainc_refusals")) problems.push("opening the file did not add the table of refusals");
   if ((await stores.events.load("x")).version !== version || version === 0) problems.push("the events of the file are not read");
   if (names.length > 0) {
     const { Projector } = await load("application", "read_models.js");

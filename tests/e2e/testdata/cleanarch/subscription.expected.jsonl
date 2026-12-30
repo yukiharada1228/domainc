@@ -49,3 +49,12 @@
 {"message":"commandId: expected a non-empty string","status":"invalid"}
 {"message":"commandId: expected a non-empty string","status":"invalid"}
 {"message":"request: unknown field \"commandId\"","status":"invalid"}
+{"aggregateId":"sub-8","events":[{"kind":"trialStarted","plan":"basic"}],"readModelsCurrent":true,"state":{"charged":"0","graceUntil":"0","lastCharge":"0","periodStart":"0","plan":"basic","refunded":"0","status":"trial"},"status":"accepted","version":1}
+{"aggregateId":"sub-8","error":"alreadyStarted","recorded":true,"status":"rejected"}
+{"aggregateId":"sub-8","status":"duplicateRejected"}
+{"aggregateId":"sub-8","status":"duplicateRejected"}
+{"aggregateId":"sub-8","error":"alreadyStarted","status":"rejected"}
+{"aggregateId":"sub-8","error":"alreadyStarted","status":"rejected"}
+{"message":"recordRefusal: needs a command id","status":"invalid"}
+{"message":"recordRefusal: expected a boolean","status":"invalid"}
+{"message":"request: unknown field \"recordRefusal\"","status":"invalid"}

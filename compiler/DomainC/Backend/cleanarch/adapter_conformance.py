@@ -469,6 +469,30 @@ def _direct_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
         _expect(isinstance(es.append("b", 0, (ev(3),), "k"), ports.Appended), "the same command id on another aggregate was refused (ids are per aggregate)")
         _expect(isinstance(es.append("a", 2, (ev(4),), "k2"), ports.Appended), "another command id was refused")
 
+    def refusals(s: StoreSet) -> None:
+        es = s.events
+        if getattr(es, "refuse", None) is None or getattr(es, "is_refused", None) is None:
+            raise _Skip("the store has no `refuse` / `is_refused` (usable only for commands that do not ask to record a refusal)")
+        _expect(isinstance(es.append("a", 0, (ev(0),)), ports.Appended), "an append to an empty stream was refused")
+        _expect(not es.is_refused("a", "r"), "an id never used is reported as refused")
+        stale = es.refuse("a", 0, "r")
+        _expect(isinstance(stale, ports.VersionConflict) and stale.actual_version == 1, "a refusal expecting version 0 on a stream at 1 returned %r" % (stale,))
+        _expect(not es.is_refused("a", "r"), "a refusal at the wrong version was recorded")
+        first = es.refuse("a", 1, "r")
+        _expect(isinstance(first, ports.Appended) and first.version == 1, "a refusal at the stream's version returned %r" % (first,))
+        _expect(es.is_refused("a", "r"), "a recorded refusal is not reported")
+        _expect(es.load("a").version == 1, "a refusal changed the stream")
+        again = es.refuse("a", 1, "r")
+        _expect(isinstance(again, ports.Refused), "the same refusal again returned %r" % (again,))
+        applied = es.append("a", 1, (ev(1),), "r")
+        _expect(isinstance(applied, ports.Refused), "an append with a refused id returned %r" % (applied,))
+        _expect(es.load("a").version == 1, "a refused id appended events")
+        _expect(not es.is_refused("b", "r"), "a refusal of one aggregate is reported for another")
+        _expect(isinstance(es.append("a", 1, (ev(2),), "k"), ports.Appended), "an append with another id was refused")
+        late = es.refuse("a", 2, "k")
+        _expect(isinstance(late, ports.Duplicate), "a refusal of an applied id returned %r" % (late,))
+        _expect(not es.is_refused("a", "k"), "an applied id is reported as refused")
+
     def changes(s: StoreSet) -> None:
         es = s.events
         if changes_of(es) is None:
@@ -490,6 +514,11 @@ def _direct_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
     run("eventStore.versionCountsEvents", "event store: the version of a stream is the number of its events", version_counts_events)
     run("eventStore.durable", "event store: what is stored is not lost", durable)
     run("eventStore.commandIds", "event store: a command id is recorded with its append; an id already recorded appends nothing", command_ids)
+    run(
+        "eventStore.refusals",
+        "event store: a refusal is recorded with its command id, at the expected version only; an id recorded as refused or applied is never recorded again, and a refused id is never applied (optional; ADR-0067)",
+        refusals,
+    )
     run("eventStore.changes", "event store: changesSince lists every append once, in order, with increasing sequence numbers", changes)
 
     snapshot_of = read_model_ports.ReadModelSnapshot if read_model_ports is not None else None

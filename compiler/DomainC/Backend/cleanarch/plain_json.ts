@@ -207,11 +207,17 @@ export function toPlain(d: PlainDesc, v: unknown): JsonValue {
 
 /** A request: an object with the aggregate id (a non-empty string) under
 `idField` and the input fields of `d`. With `commandIdField`, the request may
-also carry a command id (a non-empty string) under that name. */
-export function parseRequest(idField: string, d: RecordDesc, j: unknown, commandIdField?: string): Parsed<Record<string, unknown>> {
+also carry a command id (a non-empty string) under that name. With
+`refusalField`, it may also carry a boolean under that name (ADR-0067: record
+a refusal), which needs the command id when true. */
+export function parseRequest(idField: string, d: RecordDesc, j: unknown, commandIdField?: string, refusalField?: string): Parsed<Record<string, unknown>> {
   if (!isObject(j)) return fail("", "expected an object");
   const withCommandId = commandIdField !== undefined && has(j, commandIdField);
-  const problem = keyProblem(j, withCommandId ? [idField, ...d.fs, commandIdField] : [idField, ...d.fs]);
+  const withRefusal = refusalField !== undefined && has(j, refusalField);
+  const allowed = [idField, ...d.fs];
+  if (withCommandId) allowed.push(commandIdField);
+  if (withRefusal) allowed.push(refusalField);
+  const problem = keyProblem(j, allowed);
   if (problem !== undefined) return fail("", problem);
   const id = j[idField];
   if (typeof id !== "string" || id === "") return fail(idField, "expected a non-empty string");
@@ -220,6 +226,12 @@ export function parseRequest(idField: string, d: RecordDesc, j: unknown, command
     const commandId = j[commandIdField];
     if (typeof commandId !== "string" || commandId === "") return fail(commandIdField, "expected a non-empty string");
     into[commandIdField] = commandId;
+  }
+  if (withRefusal) {
+    const flag = j[refusalField];
+    if (typeof flag !== "boolean") return fail(refusalField, "expected a boolean");
+    if (flag && !withCommandId) return fail(refusalField, "needs a command id");
+    if (flag) into[refusalField] = true;
   }
   return fields(d, j, "", into);
 }

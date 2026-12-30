@@ -136,7 +136,7 @@ func TestSqliteAdapters(t *testing.T) {
 					t.Errorf("%s %s: check %s is %s, want %s", d.name, lang, id, status, want)
 				}
 			}
-			for _, id := range []string{"traces", "eventSchemas.fingerprints", "eventStore.allOrNothing", "eventStore.conditionalAppend", "eventStore.versionCountsEvents", "eventStore.durable", "eventStore.commandIds", "eventStore.changes"} {
+			for _, id := range []string{"traces", "eventSchemas.fingerprints", "eventStore.allOrNothing", "eventStore.conditionalAppend", "eventStore.versionCountsEvents", "eventStore.durable", "eventStore.commandIds", "eventStore.refusals", "eventStore.changes"} {
 				if r.Checks[id] != "passed" {
 					t.Errorf("%s %s: check %s did not run: %v", d.name, lang, id, r.Checks)
 				}
@@ -207,6 +207,9 @@ func TestSqliteAdapters(t *testing.T) {
 			// a command id that is not recorded
 			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"commandId ?? null", "null"}}, "kit:eventStore.commandIds", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"(aggregate_id, expected_version, len(events), command_id),", "(aggregate_id, expected_version, len(events), None),"}}, "kit:eventStore.commandIds", d.mutate},
+			// ADR-0067: a refusal that is not recorded
+			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{`"INSERT INTO domainc_refusals (aggregate_id, command_id) VALUES (?, ?)"`, `"INSERT INTO domainc_refusals (aggregate_id, command_id) SELECT ?, ? WHERE 0"`}}, "kit:eventStore.refusals", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{`"INSERT INTO domainc_refusals (aggregate_id, command_id) VALUES (?, ?)"`, `"INSERT INTO domainc_refusals (aggregate_id, command_id) SELECT ?, ? WHERE 0"`}}, "kit:eventStore.refusals", d.mutate},
 			// ADR-0058: a discard that deletes nothing leaves the damage for the rebuild to start from
 			{"typescript", "ts/dist/adapters/gateways/sqlite_read_model_store.js", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "kit:readModelStore.billing.discard", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite_read_model_store.py", [][2]string{{`"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ?"`, `"DELETE FROM domainc_read_models WHERE name = ? AND aggregate_id = ? AND 0"`}}, "kit:readModelStore.billing.discard", d.mutate},

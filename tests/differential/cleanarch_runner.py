@@ -37,6 +37,13 @@ def main() -> int:
         def find_command(self, aggregate_id, command_id):
             return self.inner.find_command(aggregate_id, command_id)
 
+        # ADR-0067: recording refusals (commands a saga sends)
+        def refuse(self, aggregate_id, expected_version, command_id):
+            return self.inner.refuse(aggregate_id, expected_version, command_id)
+
+        def is_refused(self, aggregate_id, command_id):
+            return self.inner.is_refused(aggregate_id, command_id)
+
     # ADR-0048: with "failProjection": true saving a read model raises during
     # this step; with "contendProjection": true the first save of the step is
     # refused as if another writer had got in first (the projector must retry).

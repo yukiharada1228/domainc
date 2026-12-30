@@ -121,7 +121,7 @@ def saga : Saga State In Cmd where
 - 証明は Saga の仕様についてのものです。自分で書いた駆動のコードが次の規則を守れば、駆動のモデル（ADR-0067 の段階 2）の定理が当てはまります。生成はまだしないので（段階 3）、規則を守ることはコードの側の責任です。
   - Saga の入力を、自分のストリームに ID つきで、版を条件に追記する。結果の ID はコマンドの ID、それ以外は出どころ（集約と版など）。記録済みの ID は拒否する。
   - コマンドの ID を決定的に作る（Saga の ID、入力の位置、出力の位置）。送り直しても同じ ID にする。
-  - 参加する集約は、Saga のコマンドの ID を、受理ならイベントと、**拒否でも**、同じ不可分な書き込みで記録する。記録済みの ID は判定しない（拒否を記録しないと、あとで受理されうる。`refusal_not_stable`）。
+  - 参加する集約は、Saga のコマンドの ID を、受理ならイベントと、**拒否でも**、同じ不可分な書き込みで記録する。記録済みの ID は判定しない（拒否を記録しないと、あとで受理されうる。`refusal_not_stable`）。`--arch clean` で生成した参加する集約なら、リクエストに `commandId` と `"recordRefusal": true` を付けて送ると、この記録を行います（ADR-0067 の段階 3a）。結果は、受理なら `accepted`、拒否なら `rejected`（`recorded: true`）、送り直しなら `duplicate` か `duplicateRejected` です。イベントストアのアダプタを自分で書く場合は、`refuse` と `isRefused` を実装します（検査の道具の `eventStore.refusals`）。
   - 結果は、参加する集約が ID を記録したあとで、その記録のとおりに Saga に戻す。
 - `compiler/Registry.lean` で `saga := true` を付けたエントリ（例: `Domain.Fulfillment`）では、`domainc check` が駆動のモデルの定理（`runtime.saga.*`）も監査して表示します。これはモデルについての定理で、自分のコードについての主張ではありません。プロジェクト側のドメイン（`domainc.toml` の `[[domain]]`）でこれを指定する方法はまだありません（段階 3 の `[[saga]]`）。
 
