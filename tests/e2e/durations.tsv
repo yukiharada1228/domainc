@@ -4,11 +4,11 @@
 # Measured: GitHub Actions macos-latest, 3 processes (E2E_SHARDS unset), CI run
 # 52222803701 (PR #282), 2026-12-28; TestPythonLayersStrictTypes from CI run
 # 52231241165 (PR #285), TestPythonModulesStrictTypes from CI run 52270674501
-# (PR #297), TestStoredEventShapeChanges from CI run 52476260178 (PR #310),
-# TestSqliteAdapters and TestStoredEventSchemas from CI run 52513710328
-# (PR #315), TestUpcastValidity from CI run 52547192382 (PR #318), same
-# environment. macOS is the environment with the
-# least room: ubuntu-latest runs 4 processes. The same runner type can be
+# (PR #297), TestSqliteAdapters and TestStoredEventSchemas from CI run
+# 52513710328 (PR #315), TestUpcastValidity from CI run 52547192382 (PR #318),
+# TestStoredEventShapeChanges from CI run 52671043696 (PR #323),
+# TestEventSchemasWarning from CI run 52674349468 (PR #327), same environment.
+# macOS is the environment with the least room: ubuntu-latest runs 4 processes. The same runner type can be
 # about 1.5 times slower from one run to another; the shares still hold.
 # Taken from the "e2e <process>:" lines scripts/e2e-sharded.sh prints.
 #
@@ -31,6 +31,7 @@ TestCleanArchitectureReadModelRefusals	23.48
 TestCleanArchitectureRefusals	2.45
 TestDecideOkDiagnostics	5.06
 TestDependencyRuleChecker	0.00
+TestEventSchemasWarning	14.90
 TestExpenseRulesEndToEnd	15.93
 TestExplore	13.80
 TestExtractionFollowsKernelNotCompiledCode	0.72
@@ -58,7 +59,7 @@ TestRustPreludeJSON	0.37
 TestSarifDiagnostics	0.46
 TestSqliteAdapters	271.93
 TestStoredEventSchemas	72.16
-TestStoredEventShapeChanges	102.66
+TestStoredEventShapeChanges	110.13
 TestSubscriptionApp	16.90
 TestTSFacadeJSON	34.63
 TestTVCache	64.54
