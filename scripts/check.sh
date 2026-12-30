@@ -20,6 +20,23 @@ echo "== package, before any other Lean build (#239)"
 # The package is built first, so in a clean run (CI, compiler/.lake/build
 # removed) it holds only what scripts/package.sh builds itself: the install
 # and user smokes below then use a package made from nothing else.
+# one version everywhere (the package name, the release tag, the worker's
+# report): a copy with any one of them changed is refused
+scripts/version-check.sh
+vc_tmp="$(mktemp -d)"
+for f in internal/cli/cli.go compiler/lakefile.toml compiler/DomainC/Protocol/V1.lean README.md; do
+  rm -rf "$vc_tmp/r"; mkdir -p "$vc_tmp/r"
+  for g in internal/cli/cli.go compiler/lakefile.toml compiler/DomainC/Protocol/V1.lean README.md; do mkdir -p "$vc_tmp/r/$(dirname "$g")"; cp "$g" "$vc_tmp/r/$g"; done
+  if [ "$f" = internal/cli/cli.go ]; then
+    sed 's/^const Version = "\(.*\)"$/const Version = "\1.9"/' "$f" > "$vc_tmp/r/$f"
+  else
+    sed 's/\([0-9]\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\)/\1.\2.\39/g' "$f" > "$vc_tmp/r/$f"
+  fi
+  cmp -s "$f" "$vc_tmp/r/$f" && { echo "version-check test: the change to $f did nothing"; exit 1; }
+  if scripts/version-check.sh "$vc_tmp/r" >/dev/null 2>&1; then echo "version-check accepted another version in $f"; exit 1; fi
+done
+rm -rf "$vc_tmp"
+echo "version-check rejects another version in each of the 4 files"
 archive="$(scripts/package.sh | tail -1)"
 # package-check refuses an incomplete library: try it on a copy of the
 # package without one .olean
