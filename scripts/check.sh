@@ -84,8 +84,10 @@ fi
 export DOMAINC_MYPY
 scripts/e2e-sharded.sh
 
-echo "== README quickstart (clean demo dir)"
-scripts/readme-smoke.sh | tail -1
+echo "== README quickstart (clean demo dir, GMP's mirrors unreachable)"
+# #321: the quickstart runs with curl failing for GMP's mirrors, so it must
+# pass on the GMP this machine has (scripts/gmp-offline-test.sh)
+scripts/gmp-offline-test.sh --smoke | tail -3
 
 echo "== CI job classification (runner not acquired vs test failure)"
 scripts/ci-outcome-test.sh | tail -1

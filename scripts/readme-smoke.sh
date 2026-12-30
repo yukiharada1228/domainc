@@ -10,6 +10,19 @@ cd "$root"
 git ls-files -co --exclude-standard -z | rsync -a --from0 --files-from=- ./ "$tmp/repo/"
 cd "$tmp/repo"
 test ! -e compiler/.lake && test ! -e tests/ts/node_modules
+# #321: the README's scripts/gmp-build.sh runs as written, but on GMP this
+# machine already has, so the stage does not fail when GMP's mirrors are
+# down: the tarball the main tree downloaded (built again here, after the
+# same SHA-256 check), else the main tree's build (gmp-build checks its
+# stamp). Only with neither is GMP downloaded.
+gmp_tarball="$root/compiler/.lake/gmp-src/gmp-$(sed -n 's/^version="\(.*\)"$/\1/p' "$root/scripts/gmp-build.sh").tar.xz"
+if [ -f "$gmp_tarball" ]; then
+  export DOMAINC_GMP_TARBALL="$gmp_tarball"; echo "readme-smoke: GMP from the main tree's tarball" >&2
+elif [ -f "$root/compiler/.lake/gmp/stamp" ]; then
+  mkdir -p compiler/.lake && cp -R "$root/compiler/.lake/gmp" compiler/.lake/gmp; echo "readme-smoke: GMP from the main tree's build" >&2
+else
+  echo "readme-smoke: no GMP on this machine, so it is downloaded" >&2
+fi
 block="$(awk '/<!-- quickstart:begin -->/{f=1;next} /<!-- quickstart:end -->/{f=0} f' README.md | sed '/^```/d')"
 [ -n "$block" ] || { echo "quickstart block not found"; exit 1; }
 bash -euo pipefail -c "$block"
