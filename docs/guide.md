@@ -476,7 +476,7 @@ dispatcher = create_dispatcher(stores.events, stores.read_models, stores.checkpo
 - **上の表の要件の満たし方**: 追記と Read Model の保存は、それぞれ 1 つのトランザクション（`BEGIN IMMEDIATE`）です。版や position の確認と書き込みのあいだに、ほかの書き込みは入りません。イベント、追記の記録、コマンド ID は一緒に書かれ、途中で止まれば何も残りません。
 - **接続**: 複数のプロセスや接続から、同じファイルを使えます。Python では、スレッドごとに接続を 1 つ使ってください。busy timeout を設定しないと、ほかの接続が書き込み中のときに、待たずに例外になります。
 - **保存の形式**: イベントは、保存の形の版を付けて保存します（ADR-0062）。イベントは、リクエストや ViewModel と同じプレーンな JSON で表します（コンストラクタもフィールドも名前で表す）。
-  - `event_schemas` を宣言しないドメインは、版 2 `{"v": 2, "event": ...}` で書きます。
+  - `event_schemas` を宣言しないドメインは、版 2 `{"v": 2, "event": ...}` で書きます。`generate --arch clean` は、データ decider のエントリが `event_schemas` を宣言していないと、警告 `W_EVENT_SCHEMAS_MISSING` を出します（エラーにはしません）。宣言しないと、下のスキーマの番号・upcast・指紋がどれも働かないためです。decider のイベントの型を `event_schemas = ["<Module>.Event"]` と宣言してください。
   - `event_schemas` を宣言したドメインは、版 3 `{"v": 3, "schema": 1, "event": ...}` で書きます。`schema` は、decider のイベントの型が `event_schemas` の何番目か（1 から）です（例: 出金 3 は `{"v":3,"schema":1,"event":{"kind":"withdrew","amount":"3"}}`）。
   - **イベントの型を変えたとき**: 版 2・版 3 で保存したイベントは、別のコンストラクタとして黙って読まれることはありません。コンストラクタの並べ替えや追加なら、そのまま読めます。コンストラクタやフィールドを消す・名前を変える・分けると、読めずに失敗します。
   - **upcast で読み替える**: 版 3 で保存したイベントは、ADR-0028 の手順でスキーマの版を加えれば、新しい層が読み替えて読みます。古い型を残し（例: `Event`）、新しい型（例: `EventV2`）と upcast の関数 `upcast : Event → EventV2` を書き、互換性の定理（例: `replay (h.map upcast) = replayV1 h`）を証明して、次のように登録します。

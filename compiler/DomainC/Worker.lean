@@ -815,6 +815,10 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
     -- (DomainC.Verified.compile_correct); emission stays not_verified.
     let mut ver := if backend == "verified" then { base.verification with backend := "verified" } else base.verification
     let mut diagsV := diags
+    -- ADR-0062: without event schemas the layers keep no schema of the stored events
+    if arch == "clean" && e.dataDecider && e.eventSchemas.isEmpty then
+      let msg := "--arch clean: the entry declares no event_schemas, so the layers store events without their schema (version 2): a later change of the event type cannot be read through upcasts, the database records no fingerprint of the event schemas, and a layer whose event type changed is not refused when it opens the database (ADR-0062). Declare the decider's event type, e.g. event_schemas = [\"<Module>.Event\"], in domainc.toml (docs/guide.md)"
+      diagsV := diagsV.push { code := "W_EVENT_SCHEMAS_MISSING", severity := "warning", message := msg }
     let tvCacheParam := (req.params.getObjVal? "tvCache").toOption
     let cacheWanted := tvCacheParam.isSome && backend == "verified"
     let cachedSource := tvCacheParam.bind fun j => (j.getObjValAs? String "source").toOption
