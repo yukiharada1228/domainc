@@ -36,7 +36,14 @@ fi
 rm -rf "$prefix" "$src"
 mkdir -p "$src"
 ok=""
+# #321: a tarball already on this machine (DOMAINC_GMP_TARBALL) is used in
+# place of the download; it is checked against the same SHA-256 below
+if [ -n "${DOMAINC_GMP_TARBALL-}" ]; then
+  [ -f "$DOMAINC_GMP_TARBALL" ] || { echo "gmp-build: DOMAINC_GMP_TARBALL=$DOMAINC_GMP_TARBALL is not a file" >&2; exit 1; }
+  cp "$DOMAINC_GMP_TARBALL" "$src/$tarball"; ok="$DOMAINC_GMP_TARBALL"
+fi
 for u in "${urls[@]}"; do
+  [ -z "$ok" ] || break
   # bounded: a mirror that accepts the connection and then stalls must not
   # hold the build (gmplib.org did, for 40 minutes); the next one is tried
   if curl -sSfL --retry 2 --connect-timeout 20 --max-time 300 -o "$src/$tarball" "$u"; then ok="$u"; break; fi
