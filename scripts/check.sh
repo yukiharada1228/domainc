@@ -75,9 +75,11 @@ if grep -rnE '\b(sorry|admit|native_decide)\b' --include='*.lean' compiler/Domai
   echo "found forbidden tactic in trusted sources"; exit 1
 fi
 
-echo "== domainc check (audit of registered entry)"
+echo "== domainc check (audit of registered entries)"
 go build -o bin/domainc ./cmd/domainc
 DOMAINC_COMPILER_DIR="$root/compiler" bin/domainc check --entry Domain.Order
+# ADR-0067 stage 1: the saga obligations of the fulfillment example
+DOMAINC_COMPILER_DIR="$root/compiler" bin/domainc check --entry Domain.Fulfillment
 
 echo "== negative Lean tests (must fail for the intended reason)"
 tests/negative/run.sh

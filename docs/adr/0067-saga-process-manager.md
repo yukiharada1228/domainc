@@ -20,10 +20,14 @@ ADR-0064 §1 は純粋性を譲らないと決めた。この ADR は、その�
 - Saga は、集約と同じく純粋関数で書く。入力は参加する集約のイベントと、コマンドの結果である。出力は、次に送るコマンドの列である。
   ```lean
   structure Saga (S In Cmd : Type) where
-    initial  : S
-    react    : S → In → S × List Cmd   -- 入力を 1 つ受け取り、状態を進め、送るコマンドを返す
-    terminal : S → Bool                -- 完了または補償済み
+    initial      : S
+    react        : S → In → S × List Cmd   -- 入力を 1 つ受け取り、状態を進め、送るコマンドを返す
+    terminal     : S → Bool                -- 結論が出た（完了、または断念）
+    completed    : S → Bool                -- 断念せずに完了した
+    replyTo      : In → Option (Cmd × Bool) -- 入力が、送ったどのコマンドの結果か（受理なら true）
+    compensation : Cmd → Option Cmd        -- コマンドを取り消すコマンド
   ```
+  後ろの 3 つは段階 1 で加えた（「段階 1 の実装」）。
 - `In` は、利用者が参加する集約ごとに組み立てる variant である。参加する集約のイベント、送ったコマンドの拒否（ドメインのエラーつき）、外から来る事実（期限切れなど）の 3 種類を含む。
 - `Cmd` は、宛先の集約とそのコマンドの組を variant で表したものである（例: `| inventory (c : Inventory.Command) | order (c : Order.Command)`）。
 - **時間はモデルに入れない**。期限切れは、呼び出し側が `In` の値として渡す（ADR-0064 §1 の「外部の事実はコマンドの値として渡す」と同じ形）。
@@ -74,17 +78,37 @@ ADR-0064 §1 は純粋性を譲らないと決めた。この ADR は、その�
 3. 生成する層、ポートの拡張、対応の検査（§5）。
 各段階で ADR を改訂し、所有者の追認を受けてから次へ進む。
 
-## ADR-0066 との関係（2026-12-31 所有者の判断: 両方残す）
-ADR-0066 は、ADR-0064 の決定のまま、Saga の進行役を 1 つの集約の Decider として書く形を示した（`examples/order-saga`）。この ADR はそれを置き換えず、Saga の書き方を 2 つ並べる。
+## 段階 1 の実装（2026-12-30）
+### 加えたもの
+| ファイル | 内容 |
+|---|---|
+| `compiler/DomainC/Model/Saga.lean` | `Saga`、駆動する層が知っている構成 `Saga.Config`（状態、結果が未着のコマンド、送ったコマンド、受理されたコマンド）、届けてよい入力 `Admissible`、`feed`、`Runs`、`Reachable`、義務の命題 `Saga.Terminates`・`Saga.Compensates`・`DataDecider.CompensationAccepted`、補題 `Saga.Reachable.induct`・`DataDecider.compensationAccepted_of` |
+| `examples/fulfillment/Fulfillment.lean` | 注文が提出されたら在庫を引き当て（Inventory）、注文を承認する（Order）Saga。引当が拒否されるか期限が切れたら注文を取り消し、承認が拒否されたら引当を戻す |
+| `compiler/Registry.lean` | エントリ `Domain.Fulfillment`（`safety` だけ。IR は登録しない） |
 
-| | ADR-0066（進行役を集約にする） | この ADR（プロセスマネージャ） |
-|---|---|---|
-| 仕様 | `DataDecider` 1 つ。返事がコマンド、依頼がイベント | `Saga`（`react : S → In → S × List Cmd`）と、参加する集約の Decider |
-| コンパイラ | 変えない。どの言語にも生成できる | `[[saga]]`、駆動する層（TypeScript・Python） |
-| 証明 | 進行役の判断（計画どおりに送る、補償の数量など） | Saga の義務（`saga.*`）と、複数の集約を駆動する規則のモデル（`runtime.saga.*`） |
-| 配信・中継 | 利用者が書く（`Relay` を手本にする） | コマンドの ID・結果の記録・相関を生成する。モデルとの対応はトレースで検査する |
+### 義務の定め方（§3 を具体化したもの）
+- **到達可能な構成**: 開始の構成から、届けてよい入力を任意の順に重ねて到達する構成。結果の入力は、送って結果が未着のコマンドについてだけ届けてよい（1 つのコマンドに結果は高々 1 回）。参加する集約のイベントと外から来る事実は、いつ届けてもよい。したがって、期限切れのあとに届いた結果、断念したあとに届いた受理も含む。
+- `saga.terminates` = `Saga.Terminates`: 到達可能などの構成からも、届けてよい入力の列で `terminal` の状態に達しうる。
+- `saga.compensates` = `Saga.Compensates`: 到達可能な構成で、`terminal` かつ `completed` でないなら、受理されたコマンドのうち `compensation` を持つものは、すべてその取り消しのコマンドを送っている。§3 の「`terminal` に達するまでに」を「断念した状態にある限りいつでも」と強めた。断念したあとに受理が届いた場合も、そのときに取り消しを送らなければならない。
+- `saga.compensation_accepted` = `D.CompensationAccepted fwd comp Allowed`（参加する集約とコマンドごと）: 正当な履歴の上で `fwd` が受理されたあと、ほかの処理が `Allowed` を満たすコマンドだけを受理されて追記したなら、`comp` は受理される。§3 の「どの到達可能な状態でも」は、一般には成り立たない（例: 引当のあとに、ほかの処理がその注文を出荷すると、引当は戻せない）。そこで、干渉についての前提 `Allowed` を義務の中に明示した。この前提を Saga の設計で守るのは利用者である（セマンティックロック）。
+- `saga.net_effect` は、一般の形を定めない（利用者の定理）。例では書いていない。
 
-参加するサービスが domainc の外にある場合や、Go・Rust で動かす場合は ADR-0066 の形を使う。参加する集約も domainc で書き、補償の出し忘れと二重適用を生成した層に任せたい場合は、この ADR の形を使う。
+### 例で証明したこと（`Domain.Fulfillment`）
+| 定理 | 内容 |
+|---|---|
+| `compensates` | `saga.compensates`。期限切れのあとに届いた引当も戻す |
+| `terminates` | `saga.terminates` |
+| `release_accepted` | `saga.compensation_accepted`。引当（`reserve o sku q`）が受理されたあと、ほかの処理がその注文を戻さず出荷しない限り（`NotTouching o`）、`release o` は受理される。Inventory の `decide` と `evolve` から証明した |
+| `compensation_reserve` | Saga の `compensation` が、引当に対して、その注文の `release` を返すこと（`release_accepted` と Saga をつなぐ） |
+| `naive_misses_late_reservation` | 期限切れのあとに届いた引当を無視する Saga（`react` の最後の場合を除いたもの）は、`saga.compensates` を満たさない。義務がこの種の誤りを見つけることを示す |
+
+公理は許可リスト内（`propext`、`Quot.sound`、`Classical.choice`）。`scripts/check.sh` の段 8 で `domainc check --entry Domain.Fulfillment` を実行する。
+
+### 段階 1 でしていないこと
+- manifest の義務の名前は、`safety` に登録したほかの定理と同じ `safety.Domain.Fulfillment.*` である。`saga.*` の名前で載せること、`saga.compensation_accepted` を必須にすることは、`[[saga]]` の登録（段階 3）で行う。
+- Saga からは何も生成しない。`generate --entry Domain.Fulfillment` は manifest だけを出力する。
+- 結果の入力は、受理か拒否かだけを持つ（`Bool`）。§1 の「拒否（ドメインのエラーつき）」は、駆動する層が入力を組み立てる段階 3 で、`In` の形とあわせて決める。
+- 状態が有限な Saga について、`saga.terminates` を探索（ADR-0019）で確かめること。例では手で証明した。
 
 ## 主張の範囲（重要）
 - **分離性（Isolation）はない**。Saga の途中の状態（引当は済んだが注文は未確定）は、ほかの処理とクエリから見える。集約をまたぐ不変条件は、途中では成り立たない。成り立たせたい場合は、利用者が「確定前」を表す状態（セマンティックロック）を集約の仕様に書く。
@@ -99,6 +123,18 @@ ADR-0066 は、ADR-0064 の決定のまま、Saga の進行役を 1 つの集約
 - **分散トランザクション（2 フェーズコミット）、複数の集約をまたぐ版の条件**: 外部ランタイム依存を持たないという約束（README）と、アダプタへの要求（ADR-0054）を大きく増やす。純粋性も得られない。
 - **Saga の状態を、イベント列ではなく現在の状態として保存する**: 入力を高々 1 回だけ適用する仕組み（ADR-0052）を流用できず、`saga_state_is_fold` も述べられない。
 - **`react` が外部に問い合わせられるようにする**: ADR-0064 §1 の案 B と同じ理由で採らない。
+
+## ADR-0066 との関係（2026-12-31 所有者の判断: 両方残す）
+ADR-0066 は、ADR-0064 の決定のまま、Saga の進行役を 1 つの集約の Decider として書く形を示した（`examples/order-saga`）。この ADR はそれを置き換えず、Saga の書き方を 2 つ並べる。
+
+| | ADR-0066（進行役を集約にする） | この ADR（プロセスマネージャ） |
+|---|---|---|
+| 仕様 | `DataDecider` 1 つ。返事がコマンド、依頼がイベント | `Saga`（`react : S → In → S × List Cmd`）と、参加する集約の Decider |
+| コンパイラ | 変えない。どの言語にも生成できる | `[[saga]]`、駆動する層（TypeScript・Python） |
+| 証明 | 進行役の判断（計画どおりに送る、補償の数量など） | Saga の義務（`saga.*`）と、複数の集約を駆動する規則のモデル（`runtime.saga.*`） |
+| 配信・中継 | 利用者が書く（`Relay` を手本にする） | コマンドの ID・結果の記録・相関を生成する。モデルとの対応はトレースで検査する |
+
+参加するサービスが domainc の外にある場合や、Go・Rust で動かす場合は ADR-0066 の形を使う。参加する集約も domainc で書き、補償の出し忘れと二重適用を生成した層に任せたい場合は、この ADR の形を使う。
 
 ## 所有者が追認した既定案
 - この ADR を採り、ADR-0064 の既定案（Saga はモデル化・生成の対象外）を改めて、「対象にする」と決めた。段階 1 から始める。
