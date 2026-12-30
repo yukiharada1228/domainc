@@ -7,7 +7,8 @@
 # (PR #297), TestSqliteAdapters and TestStoredEventSchemas from CI run
 # 52513710328 (PR #315), TestUpcastValidity from CI run 52547192382 (PR #318),
 # TestStoredEventShapeChanges from CI run 52671043696 (PR #323),
-# TestEventSchemasWarning from CI run 52674349468 (PR #327), same environment.
+# TestEventSchemasWarning from CI run 52674349468 (PR #327), TestOrderSagaApp
+# from CI run 52685689358 (PR #331), same environment.
 # macOS is the environment with the least room: ubuntu-latest runs 4
 # processes. The same runner type can be about 1.5 times slower from one run
 # to another; the shares still hold.
@@ -47,6 +48,7 @@ TestNativeBackends	32.98
 TestNoMachineGuidance	1.02
 TestOrderDeciderEndToEnd	3.53
 TestOrderEndToEnd	2.22
+TestOrderSagaApp	87.73
 TestProductionWorkerHasNoTestFixtures	0.09
 TestProjectDomains	10.24
 TestProofFailureRefusesGenerationAndKeepsOutputs	5.35
