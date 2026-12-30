@@ -10,7 +10,7 @@ Lean 4 で業務ドメインを定義し、同じ仕様から**純粋関数の T
 - `examples/order/` — Order ドメイン
 - `examples/subscription/` — サブスクリプション課金（データ付き Decider、イベントは variant、日割り返金、不変条件「返金総額 ≤ 課金総額」の証明、抽象化）と、生成コードを外部依存なしで使う利用側アプリ（`app/`）
 - `examples/inventory/` — 在庫引当（コレクションを持つ集約）
-- `examples/fulfillment/` — 在庫の引当と注文の承認をつなぐ Saga（補償の義務の証明。ADR-0067 の段階 1）
+- `examples/fulfillment/` — 在庫の引当と注文の承認をつなぐ Saga（補償の義務と、駆動のモデルの証明。ADR-0067 の段階 1・2）
 - `examples/booking/` — 会議室予約（プロジェクト側でのドメイン登録。ADR-0033）
 - `examples/approval/` — 承認ワークフロー（パッケージを展開した domainc だけで書いた利用者のプロジェクト）
 - `examples/order-saga/` — 注文の Saga（在庫・決済・出荷にまたがる手順の進行役を Decider として書き、補償の正しさと返事の重複への耐性を証明。イベントストアを Outbox として読む中継の例つき。ADR-0066）

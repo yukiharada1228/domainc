@@ -1,4 +1,5 @@
 import DomainC.Model.Saga
+import DomainC.Model.SagaRuntime
 import Inventory
 import Order
 /-!
@@ -14,8 +15,9 @@ while the reservation was in flight). The saga releases it then too;
 `naive_misses_late_reservation` shows that `saga.compensates` fails without
 that case.
 
-Stage 1: the saga is a Lean specification with proofs. Nothing is generated
-from it yet.
+The saga is a Lean specification with proofs (stage 1), and the stored saga
+satisfies them however runners drive it (stage 2, `runtime_compensates`).
+Nothing is generated from it yet (stage 3).
 -/
 namespace Domain.Fulfillment
 open DomainC
@@ -231,6 +233,21 @@ theorem terminates : saga.Terminates := by
       by simp [Saga.feed, saga, sagaOf, react, replyTo]⟩
   | completed => exact ⟨[], _, .nil _, by simp [saga, sagaOf]⟩
   | cancelled => exact ⟨[], _, .nil _, by simp [saga, sagaOf]⟩
+
+/-! ## Driven by runners (ADR-0067, stage 2)
+
+However runner processes interleave, crash and re-send, the inputs stored
+for the saga are a run of stage 1; so the release is sent for every accepted
+reservation of a given-up saga. This holds for any participants and any
+routing of the commands to them. -/
+
+theorem runtime_compensates {A F Pid : Type} {S C E Ev : A → Type} [DecidableEq A] [DecidableEq F] [DecidableEq Pid]
+    {D : (a : A) → DataDecider (S a) (C a) (E a) (Ev a)} {route : Cmd → (a : A) × C a}
+    {s : Runtime.SSys A F Pid In Ev} (r : Runtime.SReachable D saga route In.replied s) :
+    saga.terminal (Runtime.cfgOf saga s.log).state = true → saga.completed (Runtime.cfgOf saga s.log).state = false →
+      ∀ c ∈ (Runtime.cfgOf saga s.log).accepted, ∀ k, saga.compensation c = some k →
+        k ∈ (Runtime.cfgOf saga s.log).issued :=
+  Runtime.saga_compensates_stored (fun _ _ => rfl) compensates r
 
 /-! ## `saga.compensation_accepted` (Inventory) -/
 
