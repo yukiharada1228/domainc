@@ -66,6 +66,24 @@ else:
     else:
         for i in ids:
             out({"step": "events", "id": i, "r": attempt(lambda: [pj.to_plain(schema.EVENT, e) for e in stores.events.load(i).events])})
+
+        def check() -> Any:
+            c = main.check_stored_events(stores.events)
+            for u in c.unreadable:
+                print(u.aggregate_id + ": " + u.reason, file=sys.stderr)
+            return {"aggregates": c.aggregates, "unreadable": [u.aggregate_id for u in c.unreadable]}
+
+        out({"step": "check", "r": attempt(check)})
+
+        class LoadOnly:
+            def load(self, aggregate_id: str) -> Any:
+                return stores.events.load(aggregate_id)
+
+            def append(self, *args: Any) -> Any:
+                raise RuntimeError("not used")
+
+        without_changes = attempt(lambda: main.check_stored_events(LoadOnly()))
+        out({"step": "checkWithoutChanges", "r": without_changes if isinstance(without_changes, dict) and without_changes.get("thrown") else {"thrown": False}})
         for i in ids:
             r = attempt(lambda: cmd(i, "deposit", 1))
             out({"step": "deposit", "id": i, "r": r if r.get("thrown") else {"status": r["status"]}})

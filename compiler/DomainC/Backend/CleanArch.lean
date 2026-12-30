@@ -1041,6 +1041,19 @@ def sqliteWiring (m : Model) (info : TSApi.Info) (nm : String → String) (event
     "    },\n    checkpoints: new SqliteCheckpointStore(db),\n" else "") ++
   "  };\n}\n"
 
+/-- ADR-0062: reads every stored event, as the layer reads it, and lists the
+aggregates whose events cannot be read (TypeScript). -/
+def storedEventCheck : String :=
+  "\n/** What `checkStoredEvents` found (ADR-0062): how many aggregates the event\nstore lists, and those whose events this layer cannot read, each with the first\nreason. */\n" ++
+  "export interface StoredEventCheck {\n  readonly aggregates: number;\n  readonly unreadable: ReadonlyArray<{ readonly aggregateId: string; readonly reason: string }>;\n}\n\n" ++
+  "/** Reads every stored event as this layer reads it (versions of the stored\nshape, upcasts of earlier event schemas) and lists the aggregates whose events\ncannot be read (ADR-0062). Writes nothing. Run it before a new version of the\nlayer starts on stored events, and before rebuilding read models: an\naggregate it lists cannot be rebuilt, nor take commands, with this layer.\nNeeds the event store's `changesSince` to find the aggregates (throws\nwithout it). */\n" ++
+  "export async function checkStoredEvents(store: EventStore<handler.Event>): Promise<StoredEventCheck> {\n" ++
+  "  if (store.changesSince === undefined) throw new Error(\"the event store does not list its changes (changesSince is missing): checkStoredEvents cannot find the aggregates\");\n" ++
+  "  const ids = [...new Set((await store.changesSince(0)).map((change) => change.aggregateId))];\n" ++
+  "  const unreadable: Array<{ readonly aggregateId: string; readonly reason: string }> = [];\n" ++
+  "  for (const aggregateId of ids) {\n    try {\n      await store.load(aggregateId);\n    } catch (e) {\n      unreadable.push({ aggregateId, reason: e instanceof Error ? e.message : String(e) });\n    }\n  }\n" ++
+  "  return { aggregates: ids.length, unreadable };\n}\n"
+
 def main (m : Model) (info : TSApi.Info) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
@@ -1071,7 +1084,7 @@ def main (m : Model) (info : TSApi.Info) (nm : String → String) (eventCodec : 
   s!"  return new {S}Controller(\{\n" ++
   String.join (m.useCases.map fun u => s!"    {u.name}: (output) => new {capFirst u.name}Interactor(store, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"    {x.name}: (output) => new {capFirst x.name}Interactor(readModels.{r.name}, output),\n") ++
-  "  });\n}\n" ++ sqliteWiring m info nm eventCodec
+  "  });\n}\n" ++ storedEventCheck ++ sqliteWiring m info nm eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++ (include_str "cleanarch/plain_json.ts")
@@ -2015,10 +2028,24 @@ def sqliteWiring (m : Model) (nm : String → String) (eventCodec : Option (Stri
     "        ),\n        checkpoints=SqliteCheckpointStore(connection),\n" else "") ++
   "    )\n"
 
+/-- ADR-0062: reads every stored event, as the layer reads it, and lists the
+aggregates whose events cannot be read (Python). -/
+def storedEventCheck : String :=
+  "\n\n@dataclass(frozen=True)\nclass UnreadableAggregate:\n    \"\"\"An aggregate whose stored events this layer cannot read, and the first reason.\"\"\"\n\n    aggregate_id: str\n    reason: str\n\n\n" ++
+  "@dataclass(frozen=True)\nclass StoredEventCheck:\n    \"\"\"What `check_stored_events` found (ADR-0062).\"\"\"\n\n    aggregates: int\n    unreadable: Tuple[UnreadableAggregate, ...]\n\n\n" ++
+  "def check_stored_events(store: EventStore[handler.Event]) -> StoredEventCheck:\n" ++
+  "    \"\"\"Reads every stored event as this layer reads it (versions of the stored\n    shape, upcasts of earlier event schemas) and lists the aggregates whose events\n    cannot be read (ADR-0062). Writes nothing. Run it before a new version of the\n    layer starts on stored events, and before rebuilding read models: an\n    aggregate it lists cannot be rebuilt, nor take commands, with this layer.\n    Needs the event store's `changes_since` to find the aggregates (raises\n    RuntimeError without it).\"\"\"\n" ++
+  "    changes_since = getattr(store, \"changes_since\", None)\n" ++
+  "    if changes_since is None:\n        raise RuntimeError(\"the event store does not list its changes (changes_since is missing): check_stored_events cannot find the aggregates\")\n" ++
+  "    ids = list(dict.fromkeys(change.aggregate_id for change in changes_since(0)))\n" ++
+  "    unreadable: List[UnreadableAggregate] = []\n" ++
+  "    for aggregate_id in ids:\n        try:\n            store.load(aggregate_id)\n        except Exception as e:  # noqa: BLE001 - every failure to read is reported\n            unreadable.append(UnreadableAggregate(aggregate_id, str(e)))\n" ++
+  "    return StoredEventCheck(len(ids), tuple(unreadable))\n"
+
 def main (m : Model) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
-  header m "Composition root: the only module that knows every layer." ++ future ++ "import json\nfrom dataclasses import dataclass\nfrom typing import Any, Optional, Tuple\n\n" ++
+  header m "Composition root: the only module that knows every layer." ++ future ++ "import json\nfrom dataclasses import dataclass\nfrom typing import Any, List, Optional, Tuple\n\n" ++
   "from .adapters import schema\n" ++
   s!"from .adapters.controllers.{m.stem}_controller import {S}Controller, UseCases\nfrom .adapters.gateways.in_memory_event_store import InMemoryEventStore\n" ++
   (if hasQ then "from .adapters.gateways.in_memory_checkpoint_store import InMemoryCheckpointStore\nfrom .adapters.gateways.in_memory_read_model_store import InMemoryReadModelStore\n" else "") ++
@@ -2051,7 +2078,7 @@ def main (m : Model) (nm : String → String) (eventCodec : Option (String × St
   s!"    return {S}Controller(\n        UseCases(\n" ++
   String.join (m.useCases.map fun u => s!"            {ident u.name}=lambda output: {capFirst u.name}Interactor(events, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"            {ident x.name}=lambda output: {capFirst x.name}Interactor(models.{snake r.name}, output),\n") ++
-  "        )\n    )\n" ++ sqliteWiring m nm eventCodec
+  "        )\n    )\n" ++ storedEventCheck ++ sqliteWiring m nm eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++
