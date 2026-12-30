@@ -8,8 +8,9 @@
 # 52513710328 (PR #315), TestUpcastValidity from CI run 52547192382 (PR #318),
 # TestStoredEventShapeChanges from CI run 52671043696 (PR #323),
 # TestEventSchemasWarning from CI run 52674349468 (PR #327), same environment.
-# macOS is the environment with the least room: ubuntu-latest runs 4 processes. The same runner type can be
-# about 1.5 times slower from one run to another; the shares still hold.
+# macOS is the environment with the least room: ubuntu-latest runs 4
+# processes. The same runner type can be about 1.5 times slower from one run
+# to another; the shares still hold.
 # Taken from the "e2e <process>:" lines scripts/e2e-sharded.sh prints.
 #
 # default  the duration of a test not listed here
