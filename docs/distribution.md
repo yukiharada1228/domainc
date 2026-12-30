@@ -33,7 +33,7 @@ scripts/install-smoke.sh dist/domainc-*.tar.gz      # 別の場所に展開し�
 手動の実行（workflow_dispatch）は、1 のビルドと確認と、成果物のアップロード（workflow の artifact）だけを行います。attest も Release もしません。
 
 ### 所有者がリリースする手順
-1. `internal/cli/cli.go` の `Version` を上げた PR をマージする
+1. 版を上げた PR をマージする。版は `internal/cli/cli.go` の `Version`、`compiler/lakefile.toml`、`compiler/DomainC/Protocol/V1.lean` の `compilerVersion`、README のアーカイブ名の 4 か所にあり、`scripts/version-check.sh`（check の package の段）が同じことを確かめる
 2. develop（または main）のそのコミットに `v<版>` の tag を打って push する（`git tag v0.1.0 && git push origin v0.1.0`）
 3. release workflow が終わったら、Releases の下書きを開き、両プラットフォームのファイルがそろっていることと、attestation があること（`gh attestation verify` が通ること）を確かめてから公開する
 

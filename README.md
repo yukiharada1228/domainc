@@ -50,8 +50,8 @@ rm -rf demo && mkdir demo && cd demo
 `scripts/package.sh` が作るパッケージ（`domainc-<version>-<os>-<arch>.tar.gz`）を展開した場合の手順です。Go は不要です。Lean の固定バージョン（`compiler/lean-toolchain`）を elan で入れておきます。
 
 ```sh
-tar -xzf domainc-0.1.0-darwin-arm64.tar.gz -C ~/opt
-ln -s ~/opt/domainc-0.1.0-darwin-arm64/bin/domainc ~/bin/domainc   # PATH 上のどこでもよい
+tar -xzf domainc-0.2.0-darwin-arm64.tar.gz -C ~/opt
+ln -s ~/opt/domainc-0.2.0-darwin-arm64/bin/domainc ~/bin/domainc   # PATH 上のどこでもよい
 mkdir my-domain && cd my-domain
 domainc init            # domainc.toml を作る。コンパイラの場所は書かなくてよい（ADR-0039）
 domainc doctor          # どの worker を使うかを表示する

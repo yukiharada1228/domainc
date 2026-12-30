@@ -9,7 +9,7 @@ namespace DomainC.Protocol
 open Lean
 
 def version : Nat := 1
-def compilerVersion : String := "0.1.0"
+def compilerVersion : String := "0.2.0"
 
 structure Diagnostic where
   code : String

@@ -1,5 +1,5 @@
 name = "domainc"
-version = "0.1.0"
+version = "0.2.0"
 # #245: `lake build` (README) builds the worker and the whole DomainC library
 # that project-side domains import (DomainC.Model.DecideOk, ...)
 defaultTargets = ["domainc-worker", "DomainC"]
