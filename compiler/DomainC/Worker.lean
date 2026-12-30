@@ -7,6 +7,7 @@ import DomainC.Verification.Gate
 import DomainC.Model.Decider
 import DomainC.Model.DataDecider
 import DomainC.Model.Runtime
+import DomainC.Model.SagaRuntime
 import DomainC.Explore.BFS
 import DomainC.Explore.Abstract
 import DomainC.TestGen
@@ -59,6 +60,9 @@ structure Entry where
   /-- Data deciders (ES Epic E06–E08): adds the generic `DataDecider`
   theorems (replay composition, replay safety, projections, upcasting). -/
   dataDecider : Bool := false
+  /-- ADR-0067: the entry is a saga. Adds the theorems of the model of driving
+  a saga (`runtime.saga.*`); its module must import `DomainC.Model.SagaRuntime`. -/
+  saga : Bool := false
   /-- Abstract state graph (D21): (abstraction, decide, evolve) IR
   definitions; the graph is built from observed sample transitions. -/
   abstraction : Option (Name × Name × Name) := none
@@ -171,6 +175,22 @@ def runtimeReadModelObligations : List (String × Name) := [
   ("runtime.model.damaged_snapshot_refused_after_rebuild", ``DomainC.Runtime.damaged_snapshot_refused_after_rebuild),
   ("runtime.model.same_generation_admits_damaged_snapshot", ``DomainC.Runtime.same_generation_admits_damaged_snapshot)]
 
+/-- ADR-0067 stage 2: theorems about the model of driving a saga
+(`DomainC.Runtime`, `SagaRuntime.lean`), proved once for every saga and its
+participants. Audited for entries with `saga := true`; they are about the
+model, not about code (nothing is generated from a saga yet). -/
+def runtimeSagaObligations : List (String × Name) := [
+  ("runtime.saga.participant_safe", ``DomainC.Runtime.saga_participant_safe),
+  ("runtime.saga.command_once", ``DomainC.Runtime.saga_command_once),
+  ("runtime.saga.commands_from_spec", ``DomainC.Runtime.saga_commands_from_spec),
+  ("runtime.saga.input_once", ``DomainC.Runtime.saga_input_once),
+  ("runtime.saga.state_is_fold", ``DomainC.Runtime.saga_state_is_fold),
+  ("runtime.saga.log_reachable", ``DomainC.Runtime.saga_log_reachable),
+  ("runtime.saga.compensates_stored", ``DomainC.Runtime.saga_compensates_stored),
+  ("runtime.saga.replies_truthful", ``DomainC.Runtime.saga_replies_truthful),
+  ("runtime.saga.catch_up", ``DomainC.Runtime.saga_catch_up),
+  ("runtime.saga.refusal_not_stable", ``DomainC.Runtime.refusal_not_stable)]
+
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }
 
@@ -196,6 +216,7 @@ def obligationChecks (e : Entry) : List (String × Name) :=
   (if e.machine.isSome then genericObligations else []) ++
   (if e.decider.isSome then deciderObligations else []) ++
   (if e.dataDecider then dataDeciderObligations else []) ++
+  (if e.saga then runtimeSagaObligations else []) ++
   e.upcasts.map (fun n => ("schema.upcast." ++ n.toString, n)) ++
   (if e.upcastValidity.isEmpty then [] else
     [("generic.dataDecider.upcast_valid", ``DomainC.DataDecider.upcast_valid),

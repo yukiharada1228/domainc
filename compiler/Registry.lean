@@ -90,12 +90,13 @@ def entries : List DomainC.Worker.Entry := [
     abstractDomain := some ``Domain.Inventory.isValid,
     eventSchemas := [``Domain.Inventory.Event],
     fileStem := "inventory", source := some "../examples/inventory/Inventory.lean" },
-  -- ADR-0067 stage 1: a saga's obligations, audited like any safety theorem.
-  -- Nothing is generated from a saga yet (stage 3).
-  { name := "Domain.Fulfillment", module := `Fulfillment,
+  -- ADR-0067: a saga's obligations (stage 1), audited like any safety theorem,
+  -- and the model of driving it (stage 2, `saga := true`). Nothing is
+  -- generated from a saga yet (stage 3).
+  { name := "Domain.Fulfillment", module := `Fulfillment, saga := true,
     safety := [``Domain.Fulfillment.compensates, ``Domain.Fulfillment.terminates,
                ``Domain.Fulfillment.release_accepted, ``Domain.Fulfillment.compensation_reserve,
-               ``Domain.Fulfillment.naive_misses_late_reservation],
+               ``Domain.Fulfillment.naive_misses_late_reservation, ``Domain.Fulfillment.runtime_compensates],
     fileStem := "fulfillment", source := some "../examples/fulfillment/Fulfillment.lean" } ]
 
 end DomainC.Registry

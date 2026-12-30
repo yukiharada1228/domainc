@@ -127,6 +127,11 @@ generic の義務（table_sound/complete、決定性）も同じく証明済み�
 - **検査**（証明ではない）: 生成した層（ポート、メモリ上のストア、SQLite のストア、Projector、道具）が、世代を入れたモデルのトレースと一致すること（TypeScript・Python。「作り直しの前に読んだ処理が、position の合う保存を拒否される」手順を含む）。世代を無視するストア、世代を進めない `discard` が、道具の `readModelStore.<名前>.generation`・トレース・`layers.rebuild` で検出されること。SQLite で、別のプロセスが壊れた Read Model を読んだあとに作り直しても、そのプロセスの保存が拒否され、Read Model が正しいままであること。`discard` の途中でプロセスを止めても、「取り除かれたが世代はそのまま」にならないこと。世代のない以前の版のデータベースファイルを開いて、そのまま使えること。
 - 検査して**いない**こと: `load` が世代とスナップショットを同じ時点で読むこと（SQLite のストアは 1 つの文で読むが、競合を起こすテストはない）。以前の版の層と、いまの版の層を同時に動かした場合。
 
+## Saga（ADR-0067 の段階 1・2）
+- 証明済み（Lean kernel。例 `Domain.Fulfillment`）: 断念したら、受理された引当をすべて戻す。断念したあとに届いた引当も戻す（`compensates`）。行き止まりがない（`terminates`）。引当のあと、ほかの処理がその注文を戻さず出荷しない限り、戻すコマンドは受理される（`release_accepted`）。遅れて届いた引当を無視する Saga は補償の義務を満たさない（`naive_misses_late_reservation`。反例）。
+- 証明済み（Lean kernel。駆動のモデル `DomainC.Runtime`、すべての Saga と参加する集約について）: 駆動するプロセスがどう並行し、クラッシュし、送り直しても、参加する集約のイベント列は正当な履歴である（`saga_participant_safe`）。Saga のコマンドは高々 1 回だけ適用または拒否される（`saga_command_once`）。参加する集約が受けた Saga のコマンドは、Saga の `react` が出したものだけ（`saga_commands_from_spec`）。入力は高々 1 回だけ Saga を進める（`saga_input_once`）。保存された入力は段階 1 の到達可能な構成になり、段階 1 の義務が保存された Saga に成り立つ（`saga_log_reachable`、`saga_compensates_stored`）。記録された結果は、参加する集約の記録と一致し続ける（`saga_replies_truthful`）。邪魔されなければ、出したコマンドの結果をすべて記録できる（`saga_catch_up`）。拒否は記録しないと安定しない（`refusal_not_stable`。反例）。
+- 証明されて**いない**こと: Saga を駆動するコード（まだ生成しない。段階 3）。活性。複数の Saga のインスタンス、参加する集約のイベントが Saga に届くこと（事実の入力は、結果でない限り、いつ・どんな値でも記録できるとしている）、時間。参加する集約の「読む・判定する・追記する」は 1 手として扱っている（ADR-0049 の `append_decided_on_stream` が根拠）。
+
 ## Saga の進行役（ADR-0066、`examples/order-saga`）
 - 証明済み（Lean kernel。プロジェクト側のドメインの `safety`）: 正当な履歴で、送った依頼は現在の段階の計画にちょうど等しい（`sent_is_plan`）。同じ依頼を 2 回送らない（`requests_unique`）。補償で戻す数量は確保した数量に等しい（`release_matches_reservation`）。在庫を戻すのは決済が断られ在庫が確保されていたときだけ（`release_only_after_decline`）。出荷は決済の成功のあとだけ（`ship_only_after_payment`）。決済は確保のあとだけ（`charge_only_after_reservation`）。出荷と補償の両方は起きない（`ship_or_release`）。終わった Saga に中途半端な手順が残らない（`finished_settled`）。すべての状態で、受理した返事が再び届いてもイベントを出さない（`redelivery_emits_nothing`）、終わった Saga は何も出さない（`finished_frozen`）、終わっていない段階には進める返事がある（`progress`）。
 - 証明の**範囲外**: 依頼と返事の配信（届くこと、届くまでの時間）、参加サービスの正しさ、時間切れ、活性（返事が届けば終わること）、中継・チェックポイント。
