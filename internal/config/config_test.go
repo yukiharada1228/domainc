@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -153,6 +154,58 @@ func TestProjectionsAndQueries(t *testing.T) {
 	} {
 		if _, err := load(bad); !errors.Is(err, ErrConfig) {
 			t.Errorf("accepted %q: %v", bad, err)
+		}
+	}
+}
+
+// ADR-0067 stage 3d: [[saga]] tables, after the domains they use.
+func TestParseSaga(t *testing.T) {
+	in := `[trust]
+run_project_lean = true
+[[domain]]
+name = "Stock"
+module = "Stock"
+source = "spec/Stock.lean"
+[[saga]]
+name = "Shop"
+module = "Shop"
+source = "spec/Shop.lean"
+safety = ["Shop.extra"]
+ir_decls = ["Shop.initial", "Shop.react"]
+terminates = "Shop.terminates"
+compensates = "Shop.compensates"
+compensation_accepted = ["release", "Shop.release_accepted"]
+net_effect = ["stock", "Shop.stock_kept"]
+`
+	c, err := Parse([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Domains) != 2 || c.Domains[0].Saga || !c.Domains[1].Saga {
+		t.Fatalf("%+v", c.Domains)
+	}
+	d, _ := c.FindDomain("Shop")
+	want := []string{"saga.terminates", "Shop.terminates", "saga.compensates", "Shop.compensates",
+		"saga.compensation_accepted.release", "Shop.release_accepted", "saga.net_effect.stock", "Shop.stock_kept"}
+	if strings.Join(d.SagaObligations, " ") != strings.Join(want, " ") || len(d.IRDecls) != 2 || len(d.Safety) != 1 {
+		t.Fatalf("%+v", d)
+	}
+	head := "[[saga]]\nname = \"S\"\nmodule = \"S\"\nsource = \"S.lean\"\n"
+	full := "terminates = \"S.t\"\ncompensates = \"S.c\"\n"
+	bad := map[string]string{
+		"no compensation_accepted": head + full,
+		"no terminates":            head + "compensates = \"S.c\"\ncompensation_accepted = [\"r\", \"S.r\"]\n",
+		"odd pairs":                head + full + "compensation_accepted = [\"r\"]\n",
+		"bad obligation name":      head + full + "compensation_accepted = [\"R-1\", \"S.r\"]\n",
+		"dup obligation name":      head + full + "compensation_accepted = [\"r\", \"S.r\", \"r\", \"S.q\"]\n",
+		"bad theorem":              head + full + "compensation_accepted = [\"r\", \"x y\"]\n",
+		"domain key in saga":       head + full + "compensation_accepted = [\"r\", \"S.r\"]\ndata_decider = true\n",
+		"saga key in domain":       "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nterminates = \"A.t\"\n",
+		"bare brackets":            "[[\n",
+	}
+	for name, in := range bad {
+		if _, err := Parse([]byte(in)); !errors.Is(err, ErrConfig) {
+			t.Errorf("%s: expected ErrConfig, got %v", name, err)
 		}
 	}
 }

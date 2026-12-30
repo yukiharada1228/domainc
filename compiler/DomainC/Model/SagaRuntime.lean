@@ -39,8 +39,12 @@ What is proved for every reachable state (`SReachable`):
 | `saga_catch_up` | a runner, undisturbed, can record the result of every command issued so far (not liveness) |
 | `refusal_not_stable` | why refusals are recorded: a refused command can be accepted later |
 
-What this is not: a proof about generated code (there is none yet, stage 3),
-nor liveness. Time, several saga instances sharing a participant id space,
+At the end, `sexec` performs one action of the model as a function, proved
+to take an `SStep` or nothing (`sexec_sound`); its runs are the traces the
+generated layers are checked against (stage 3d, `DomainC.SagaGen`).
+
+What this is not: a proof about generated code (that is checked against the
+traces, not proved), nor liveness. Time, several saga instances sharing a participant id space,
 and the delivery of participant events to the runner (`fact` inputs may be
 recorded at any time, with any content that is not a result) are not
 modelled.
@@ -794,5 +798,161 @@ theorem refusal_not_stable :
     ⟨0, fun s c => if c then .ok [()] else if s = 0 then .error () else .ok [()], fun s _ => s + 1⟩
   refine ⟨D, [], [()], .nil, rfl, ?_, [()], rfl⟩
   exact .snoc (h := []) true [()] .nil rfl
+
+/-! ## The model as a function (ADR-0067, stage 3d)
+
+`sexec` performs one action of the model of `DomainC.Model.SagaRuntime` when
+its conditions hold, and does nothing otherwise, saying which. `sexec_sound`:
+every result is an `SStep` or no change, so whatever `sexec` reaches is
+`SReachable` (`sexecAll_reachable`) and the theorems of stage 2 hold on it.
+
+The traces that the generated layers are compared with are runs of `sexec`
+(`DomainC.SagaGen`), as ADR-0050 does for one aggregate.
+-/
+
+/-- An action of the model: another process appends to a participant, a
+runner reads the saga's stream, crashes, records a fact, sends a command
+(the participant accepts or refuses it, or answers what it recorded), or
+records a result. -/
+inductive SAction (A F Pid In Cmd : Type) (C : A → Type) where
+  | other (a : A) (c : C a)
+  | read (i : Pid)
+  | crash (i : Pid)
+  | recordFact (i : Pid) (f : F) (x : In)
+  | send (i : Pid) (cid : CmdId) (c : Cmd)
+  | recordReply (i : Pid) (cid : CmdId) (c : Cmd) (ok : Bool)
+
+/-- What an action did. `accepted` / `refused`: for `send`, what the
+participant recorded for the id (now, or before); for `other`, whether the
+append was decided ok. `duplicate`: the input id was recorded already.
+`conflict`: the runner's copy is not the whole stream. `skipped`: a condition
+of the action does not hold (nothing happens). -/
+inductive SOutcome where
+  | done | accepted | refused | duplicate | conflict | skipped
+  deriving DecidableEq, Repr
+
+def SOutcome.name : SOutcome → String
+  | .done => "done" | .accepted => "accepted" | .refused => "refused"
+  | .duplicate => "duplicate" | .conflict => "conflict" | .skipped => "skipped"
+
+variable {A F Pid SS In Cmd : Type} {S C E Ev : A → Type}
+variable [DecidableEq A] [DecidableEq F] [DecidableEq Pid] [DecidableEq Cmd]
+
+section
+variable (D : (a : A) → DataDecider (S a) (C a) (E a) (Ev a)) (G : Saga SS In Cmd)
+  (route : Cmd → (a : A) × C a) (mkReply : Cmd → Bool → In)
+
+/-- One action, when its conditions hold (checked in the order the
+generated stores check them: the id first, then the version). -/
+def sexec (s : SSys A F Pid In Ev) : SAction A F Pid In Cmd C → SSys A F Pid In Ev × SOutcome
+  | .other a c =>
+    match (D a).decide ((D a).replay (flat (s.part a))) c with
+    | .ok evs => ({ s with part := dupd s.part a (s.part a ++ [(none, evs)]) }, .accepted)
+    | .error _ => (s, .refused)
+  | .read i => ({ s with procs := upd s.procs i s.log }, .done)
+  | .crash i => ({ s with procs := upd s.procs i [] }, .done)
+  | .recordFact i f x =>
+    if G.replyTo x = none then
+      if InId.fact f ∈ inIds s.log then (s, .duplicate)
+      else if (s.procs i).length = s.log.length then
+        ({ s with log := s.log ++ [(.fact f, x)], procs := upd s.procs i (s.log ++ [(.fact f, x)]) }, .done)
+      else (s, .conflict)
+    else (s, .skipped)
+  | .send i cid c =>
+    if (cid, c) ∈ sagaIssued G (s.procs i) then
+      if cid ∈ ids (s.part (route c).1) then (s, .accepted)
+      else if cid ∈ s.refused (route c).1 then (s, .refused)
+      else match (D (route c).1).decide ((D (route c).1).replay (flat (s.part (route c).1))) (route c).2 with
+        | .ok evs => ({ s with part := dupd s.part (route c).1 (s.part (route c).1 ++ [(some cid, evs)]) }, .accepted)
+        | .error _ => ({ s with refused := upd s.refused (route c).1 (s.refused (route c).1 ++ [cid]) }, .refused)
+    else (s, .skipped)
+  | .recordReply i cid c ok =>
+    if (cid, c) ∈ sagaIssued G (s.procs i) ∧ (ok = true → cid ∈ ids (s.part (route c).1)) ∧
+        (ok = false → cid ∈ s.refused (route c).1) then
+      if InId.reply cid ∈ inIds s.log then (s, .duplicate)
+      else if (s.procs i).length = s.log.length then
+        ({ s with log := s.log ++ [(.reply cid, mkReply c ok)], procs := upd s.procs i (s.log ++ [(.reply cid, mkReply c ok)]) }, .done)
+      else (s, .conflict)
+    else (s, .skipped)
+
+/-- `sexec` takes a step of the model, or changes nothing. -/
+theorem sexec_sound (s : SSys A F Pid In Ev) (a : SAction A F Pid In Cmd C) :
+    SStep D G route mkReply s (sexec D G route mkReply s a).1 ∨ (sexec D G route mkReply s a).1 = s := by
+  cases a with
+  | other a c =>
+    dsimp only [sexec]
+    split
+    · next evs h => exact .inl (.other s a c evs h)
+    · exact .inr rfl
+  | read i => exact .inl (.read s i)
+  | crash i => exact .inl (.crash s i)
+  | recordFact i f x =>
+    dsimp only [sexec]
+    split
+    · next hn =>
+      split
+      · exact .inr rfl
+      · next hnew =>
+        split
+        · next hlen => exact .inl (.recordFact s i f x hn hnew hlen)
+        · exact .inr rfl
+    · exact .inr rfl
+  | send i cid c =>
+    dsimp only [sexec]
+    split
+    · next hc =>
+      split
+      · exact .inr rfl
+      · next hnp =>
+        split
+        · exact .inr rfl
+        · next hnr =>
+          split
+          · next evs hd => exact .inl (.accept s i cid c evs hc hnp hnr hd)
+          · next e hd => exact .inl (.refuse s i cid c e hc hnp hnr hd)
+    · exact .inr rfl
+  | recordReply i cid c ok =>
+    dsimp only [sexec]
+    split
+    · next h =>
+      obtain ⟨hc, hacc, hrej⟩ := h
+      split
+      · exact .inr rfl
+      · next hnew =>
+        split
+        · next hlen => exact .inl (.recordReply s i cid c ok hc hnew hlen hacc hrej)
+        · exact .inr rfl
+    · exact .inr rfl
+
+/-- Actions in a row. -/
+def sexecAll (s : SSys A F Pid In Ev) (as : List (SAction A F Pid In Cmd C)) : SSys A F Pid In Ev :=
+  as.foldl (fun t a => (sexec D G route mkReply t a).1) s
+
+/-- Whatever `sexec` reaches from a reachable state is reachable: the
+theorems of stage 2 hold on every state of a trace. -/
+theorem sexecAll_reachable {s : SSys A F Pid In Ev} (r : SReachable D G route mkReply s)
+    (as : List (SAction A F Pid In Cmd C)) : SReachable D G route mkReply (sexecAll D G route mkReply s as) := by
+  induction as generalizing s with
+  | nil => exact r
+  | cons a as ih =>
+    simp only [sexecAll, List.foldl_cons]
+    apply ih
+    rcases sexec_sound D G route mkReply s a with h | h
+    · exact .step r h
+    · rw [h]; exact r
+
+/-- One action from a reachable state reaches a reachable state. -/
+theorem sexec_reachable {s : SSys A F Pid In Ev} (r : SReachable D G route mkReply s)
+    (a : SAction A F Pid In Cmd C) : SReachable D G route mkReply (sexec D G route mkReply s a).1 := by
+  rcases sexec_sound D G route mkReply s a with h | h
+  · exact .step r h
+  · rw [h]; exact r
+
+/-- The issued commands whose result is not recorded, with their ids, in
+the order they were issued: what a runner holding `L` sends next. -/
+def pendingIds (G : Saga SS In Cmd) (L : List (InId F × In)) : List (CmdId × Cmd) :=
+  (sagaIssued G L).filter (fun e => decide (InId.reply e.1 ∉ inIds L))
+
+end
 
 end DomainC.Runtime
