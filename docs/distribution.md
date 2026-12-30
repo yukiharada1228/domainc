@@ -39,9 +39,11 @@ scripts/install-smoke.sh dist/domainc-*.tar.gz      # 別の場所に展開し�
 
 ### 利用者が確かめる手順
 ```sh
-shasum -a 256 -c domainc-<版>-<os>-<arch>.tar.gz.sha256
+shasum -a 256 -c domainc-<版>-<os>-<arch>.tar.gz.sha256     # macOS
+sha256sum -c domainc-<版>-<os>-<arch>.tar.gz.sha256         # Linux
 gh attestation verify domainc-<版>-<os>-<arch>.tar.gz --repo yukiharada1228/domainc
 ```
+最小構成の Linux（たとえば Docker の `ubuntu:24.04`）には `shasum` がありません（perl に含まれる）。`sha256sum`（coreutils）で同じファイルを照合できます。`scripts/install-smoke.sh` は、`sha256sum` があるときは両方で照合します。
 `gh attestation verify` は、アーカイブがこのリポジトリの release workflow でビルドされたことを確かめます。チェックサムだけでは、チェックサムごと差し替えられた改ざんは防げません。
 
 ## GMP（LGPL）
