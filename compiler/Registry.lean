@@ -6,6 +6,7 @@ import Ledger
 import Bank
 import Subscription
 import Inventory
+import Fulfillment
 /-!
 # Production entry-point registry (P1)
 
@@ -88,6 +89,13 @@ def entries : List DomainC.Worker.Entry := [
     abstraction := some (``Domain.Inventory.absState, ``Domain.Inventory.decide, ``Domain.Inventory.evolve),
     abstractDomain := some ``Domain.Inventory.isValid,
     eventSchemas := [``Domain.Inventory.Event],
-    fileStem := "inventory", source := some "../examples/inventory/Inventory.lean" } ]
+    fileStem := "inventory", source := some "../examples/inventory/Inventory.lean" },
+  -- ADR-0067 stage 1: a saga's obligations, audited like any safety theorem.
+  -- Nothing is generated from a saga yet (stage 3).
+  { name := "Domain.Fulfillment", module := `Fulfillment,
+    safety := [``Domain.Fulfillment.compensates, ``Domain.Fulfillment.terminates,
+               ``Domain.Fulfillment.release_accepted, ``Domain.Fulfillment.compensation_reserve,
+               ``Domain.Fulfillment.naive_misses_late_reservation],
+    fileStem := "fulfillment", source := some "../examples/fulfillment/Fulfillment.lean" } ]
 
 end DomainC.Registry
