@@ -2,7 +2,8 @@
 // domainc is accepted (sections, `key = "string"` and `key = integer`);
 // anything else, including unknown keys, is an error. Project-side domains
 // (#83, ADR-0033) add `[trust]`, `[[domain]]` tables, booleans and one-line
-// arrays of strings.
+// arrays of strings. Project-side sagas (ADR-0067 stage 3d) add `[[saga]]`
+// tables.
 package config
 
 import (
@@ -31,8 +32,9 @@ type Config struct {
 	// true`) that lets domainc compile and load the project's Lean files.
 	// Without it no project Lean code is ever run (ADR-0033).
 	TrustProjectLean bool
-	// Domains are project-side entry points (`[[domain]]`), registered like
-	// the entries of compiler/Registry.lean.
+	// Domains are project-side entry points (`[[domain]]`, and `[[saga]]`
+	// with Saga set), registered like the entries of compiler/Registry.lean,
+	// in the order of the file.
 	Domains []Domain
 }
 
@@ -57,6 +59,16 @@ type Domain struct {
 	Projections []string `json:"projections,omitempty"`
 	// Queries are pairs: read model name, function (ADR-0048).
 	Queries []string `json:"queries,omitempty"`
+	// Saga: a `[[saga]]` table (ADR-0067 stage 3d).
+	Saga bool `json:"saga,omitempty"`
+	// SagaObligations are pairs: obligation id, theorem (`saga.terminates`,
+	// `saga.compensates`, `saga.compensation_accepted.<name>`,
+	// `saga.net_effect.<name>`), built from the keys below.
+	SagaObligations      []string `json:"sagaObligations,omitempty"`
+	Terminates           string   `json:"-"`
+	Compensates          string   `json:"-"`
+	CompensationAccepted []string `json:"-"`
+	NetEffect            []string `json:"-"`
 }
 
 // FindDomain returns the project-side domain called name.
@@ -125,6 +137,16 @@ var setters = map[string]func(*Config, value) error{
 	"domain.upcast_validity": darr(func(d *Domain, v []string) { d.UpcastValidity = v }),
 	"domain.projections":     darr(func(d *Domain, v []string) { d.Projections = v }),
 	"domain.queries":         darr(func(d *Domain, v []string) { d.Queries = v }),
+	// ADR-0067 stage 3d: a saga
+	"saga.name":                  dstr(func(d *Domain, v string) { d.Name = v }),
+	"saga.module":                dstr(func(d *Domain, v string) { d.Module = v }),
+	"saga.source":                dstr(func(d *Domain, v string) { d.Source = v }),
+	"saga.safety":                darr(func(d *Domain, v []string) { d.Safety = v }),
+	"saga.ir_decls":              darr(func(d *Domain, v []string) { d.IRDecls = v }),
+	"saga.terminates":            dstr(func(d *Domain, v string) { d.Terminates = v }),
+	"saga.compensates":           dstr(func(d *Domain, v string) { d.Compensates = v }),
+	"saga.compensation_accepted": darr(func(d *Domain, v []string) { d.CompensationAccepted = v }),
+	"saga.net_effect":            darr(func(d *Domain, v []string) { d.NetEffect = v }),
 	"domain.data_decider": func(c *Config, v value) error {
 		if v.kind != "bool" {
 			return errors.New("expected true or false")
@@ -246,13 +268,17 @@ func Parse(data []byte) (Config, error) {
 			continue
 		}
 		if strings.HasPrefix(line, "[[") {
-			if !strings.HasSuffix(line, "]]") || strings.TrimSpace(line[2:len(line)-2]) != "domain" {
-				return c, errf(ln, "only [[domain]] tables are supported")
+			table := ""
+			if len(line) >= 4 && strings.HasSuffix(line, "]]") {
+				table = strings.TrimSpace(line[2 : len(line)-2])
 			}
-			section = "domain"
-			c.Domains = append(c.Domains, Domain{})
+			if table != "domain" && table != "saga" {
+				return c, errf(ln, "only [[domain]] and [[saga]] tables are supported")
+			}
+			section = table
+			c.Domains = append(c.Domains, Domain{Saga: table == "saga"})
 			for k := range seen {
-				if strings.HasPrefix(k, "domain.") {
+				if strings.HasPrefix(k, "domain.") || strings.HasPrefix(k, "saga.") {
 					delete(seen, k)
 				}
 			}
@@ -321,12 +347,59 @@ var leanNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_']*(\.[A-Za-z_][A-Za-z
 // readModelNameRe: the name of a read model (ADR-0048), used in file and type names.
 var readModelNameRe = regexp.MustCompile(`^[a-z][A-Za-z0-9]*$`)
 
-// validateDomains checks [[domain]] tables: required keys, Lean names, and a
-// source path that stays inside the project.
+// obligationNameRe: the <name> of `saga.compensation_accepted.<name>` and
+// `saga.net_effect.<name>` (ADR-0067).
+var obligationNameRe = regexp.MustCompile(`^[a-z][A-Za-z0-9_]*$`)
+
+// sagaObligations checks the obligations of a [[saga]] table and returns
+// them as pairs (id, theorem). `saga.terminates`, `saga.compensates` and at
+// least one `saga.compensation_accepted` are required (ADR-0067).
+func sagaObligations(d Domain) ([]string, error) {
+	if d.Terminates == "" || d.Compensates == "" || len(d.CompensationAccepted) == 0 {
+		return nil, errors.New("terminates, compensates and compensation_accepted are required for a saga")
+	}
+	out := []string{"saga.terminates", d.Terminates, "saga.compensates", d.Compensates}
+	seen := map[string]bool{}
+	for _, g := range []struct {
+		key, prefix string
+		pairs       []string
+	}{{"compensation_accepted", "saga.compensation_accepted.", d.CompensationAccepted}, {"net_effect", "saga.net_effect.", d.NetEffect}} {
+		if len(g.pairs)%2 != 0 {
+			return nil, fmt.Errorf("%s must be pairs: name, theorem", g.key)
+		}
+		for j := 0; j < len(g.pairs); j += 2 {
+			id := g.prefix + g.pairs[j]
+			if !obligationNameRe.MatchString(g.pairs[j]) || seen[id] {
+				return nil, fmt.Errorf("%s: name %q must be a distinct identifier [a-z][A-Za-z0-9_]*", g.key, g.pairs[j])
+			}
+			seen[id] = true
+			out = append(out, id, g.pairs[j+1])
+		}
+	}
+	for j := 1; j < len(out); j += 2 {
+		if !leanNameRe.MatchString(out[j]) {
+			return nil, fmt.Errorf("%q is not a Lean name", out[j])
+		}
+	}
+	return out, nil
+}
+
+// validateDomains checks [[domain]] and [[saga]] tables: required keys, Lean
+// names, and a source path that stays inside the project. For a saga it
+// fills SagaObligations.
 func validateDomains(ds []Domain) error {
 	names := map[string]bool{}
-	for i, d := range ds {
+	for i := range ds {
+		d := ds[i]
 		where := fmt.Sprintf("[[domain]] #%d", i+1)
+		if d.Saga {
+			where = fmt.Sprintf("[[saga]] #%d", i+1)
+			obs, err := sagaObligations(d)
+			if err != nil {
+				return fmt.Errorf("%s: %v", where, err)
+			}
+			ds[i].SagaObligations = obs
+		}
 		if d.Name == "" || d.Module == "" || d.Source == "" {
 			return fmt.Errorf("%s: name, module and source are required", where)
 		}
@@ -496,5 +569,16 @@ dir = "generated"
 # source = "spec/MyDomain.lean"
 # safety = ["MyDomain.some_theorem"]
 # ir_decls = ["MyDomain.decide", "MyDomain.evolve"]
+#
+# A saga over domains (ADR-0067): its module imports theirs (list them first).
+# [[saga]]
+# name = "MySaga"
+# module = "MySaga"
+# source = "spec/MySaga.lean"
+# safety = []
+# ir_decls = ["MySaga.initial", "MySaga.react", "MySaga.terminal", "MySaga.completed", "MySaga.replyTo", "MySaga.reply"]
+# terminates = "MySaga.terminates"
+# compensates = "MySaga.compensates"
+# compensation_accepted = ["release", "MySaga.release_accepted"]
 `, entry, dirLine)
 }

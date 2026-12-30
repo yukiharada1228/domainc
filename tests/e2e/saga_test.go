@@ -28,6 +28,11 @@ import (
 // everything again; a translation into a result is refused), and runs with
 // the saga store and checkpoints over SQLite as well (TypeScript and Python),
 // reopening the file in the middle: the output is the same.
+//
+// Stage 3d: `testgen --runtime` writes traces of the model of driving a saga
+// (`DomainC.Runtime.sexec`, proved to take steps of the model); the same
+// layers replay them, two runners over one store, and hold what the model
+// holds after every step. Runners that depart from the model are detected.
 func TestSagaRunner(t *testing.T) {
 	root := repoRoot(t)
 	data := filepath.Join(root, "tests", "e2e", "testdata", "saga")
@@ -52,7 +57,7 @@ func TestSagaRunner(t *testing.T) {
 		for _, id := range []string{"saga.terminates", "saga.compensates", "saga.compensation_accepted.release",
 			"runtime.saga.participant_safe", "runtime.saga.command_once", "runtime.saga.commands_from_spec", "runtime.saga.input_once",
 			"runtime.saga.state_is_fold", "runtime.saga.log_reachable", "runtime.saga.compensates_stored", "runtime.saga.replies_truthful",
-			"runtime.saga.catch_up", "runtime.saga.refusal_not_stable"} {
+			"runtime.saga.catch_up", "runtime.saga.refusal_not_stable", "runtime.saga.exec_sound", "runtime.saga.exec_reachable"} {
 			if !proved[id] {
 				t.Errorf("%s: manifest lacks the proved obligation %s", who, id)
 			}
@@ -123,8 +128,164 @@ func TestSagaRunner(t *testing.T) {
 			t.Errorf("%s differs from the recorded output:\n%s", who, got)
 		}
 	}
-	// a saga has no aggregate runtime traces (stage 3d)
-	if code, msg := runCLIHere(t, "testgen", "--entry", "Domain.Fulfillment", "--runtime", "--out", "fx"); code == 0 || !strings.Contains(msg, "ADR-0067 stage 3d") {
-		t.Errorf("testgen --runtime for a saga: %d\n%s", code, msg)
+	// stage 3d: traces of the model of driving a saga, replayed on the same layers
+	if code, msg := runCLIHere(t, "testgen", "--entry", "Domain.Fulfillment", "--runtime", "--out", "fx"); code != 0 {
+		t.Fatalf("testgen --runtime for a saga: %d\n%s", code, msg)
+	}
+	fixtures := filepath.Join(ws, "fx", "fulfillment.saga.fixtures.json")
+	checkSagaFixtures(t, fixtures)
+	runners := map[string]func() (string, error){
+		"typescript default": func() (string, error) {
+			out, err := exec.Command("node", filepath.Join(root, "tests", "differential", "saga_conformance.mjs"), filepath.Join(ws, "ts_default", "dist"), fixtures).Output()
+			return string(out), err
+		},
+		"typescript verified": func() (string, error) {
+			out, err := exec.Command("node", filepath.Join(root, "tests", "differential", "saga_conformance.mjs"), filepath.Join(ws, "ts_verified", "dist"), fixtures).Output()
+			return string(out), err
+		},
+		"python": func() (string, error) {
+			exec.Command("find", filepath.Join(ws, "fulfillment_py"), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
+			out, err := exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, "fulfillment_py", fixtures).Output()
+			return string(out), err
+		},
+	}
+	for who, r := range runners {
+		if out, err := r(); err != nil {
+			t.Errorf("%s does not follow the model's traces: %v\n%s", who, err, out)
+		}
+	}
+	// the replay detects a runner that departs from the model
+	for _, m := range []struct {
+		name, file string
+		edits      [][2]string
+		who        string
+	}{
+		{"command ids in another order", "ts_default/dist/application/saga_runner.js", [][2]string{{"return `${sagaId}/${c.input}/${c.index}`;", "return `${sagaId}/${c.index}/${c.input}`;"}}, "typescript default"},
+		{"command ids in another order", "fulfillment_py/application/saga_runner.py", [][2]string{{`return "%s/%d/%d" % (saga_id, c.input, c.index)`, `return "%s/%d/%d" % (saga_id, c.index, c.input)`}}, "python"},
+		{"no reading again after a refused record", "ts_default/dist/application/saga_runner.js", [][2]string{{"else {\n                stream = await this.store.load(sagaId);", "else {\n                return { sent, recorded, retry: false, view: v };"}}, "typescript default"},
+		{"no reading again after a refused record", "fulfillment_py/application/saga_runner.py", [][2]string{{"else:\n                stream = self._store.load(saga_id)", "else:\n                return RunResult(sent, recorded, False, v)"}}, "python"},
+		{"every result recorded as accepted", "ts_default/dist/application/saga_runner.js", [][2]string{{`domain.reply(next.command, delivery === "accepted")`, `domain.reply(next.command, true)`}}, "typescript default"},
+		{"every result recorded as accepted", "fulfillment_py/application/saga_runner.py", [][2]string{{`domain.reply(nxt.command, delivery == "accepted")`, `domain.reply(nxt.command, True)`}}, "python"},
+	} {
+		path := filepath.Join(ws, filepath.FromSlash(m.file))
+		orig, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutated := string(orig)
+		for _, e := range m.edits {
+			if strings.Count(mutated, e[0]) != 1 {
+				t.Fatalf("mutation %q: %q is not in %s exactly once", m.name, e[0], m.file)
+			}
+			mutated = strings.Replace(mutated, e[0], e[1], 1)
+		}
+		os.WriteFile(path, []byte(mutated), 0o644)
+		if out, err := runners[m.who](); err == nil {
+			t.Errorf("%s with the mutation %q follows the model's traces:\n%s", m.who, m.name, out)
+		}
+		os.WriteFile(path, orig, 0o644)
+	}
+}
+
+// checkSagaFixtures: the traces reach every kind of event they are about.
+func checkSagaFixtures(t *testing.T, path string) {
+	t.Helper()
+	var fx struct {
+		Kind     string         `json:"kind"`
+		Outcomes map[string]int `json:"outcomes"`
+		Traces   []json.RawMessage
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &fx); err != nil || fx.Kind != "saga" || len(fx.Traces) == 0 {
+		t.Fatalf("saga fixtures: %v kind=%q traces=%d", err, fx.Kind, len(fx.Traces))
+	}
+	for _, k := range []string{"fact.recorded", "fact.duplicate", "send.accepted", "send.refused", "send.retry", "send.crash",
+		"send.interrupt", "reply.done", "reply.duplicate", "other.accepted", "other.refused"} {
+		if fx.Outcomes[k] == 0 {
+			t.Errorf("the saga traces never reach %s (%v)", k, fx.Outcomes)
+		}
+	}
+}
+
+// ADR-0067 stage 3d: a project-side saga ([[saga]] in domainc.toml) over the
+// participants it imports. `check` proves the saga's obligations under their
+// ids and the theorems of the model of driving a saga; `generate --arch clean`
+// emits the layers that drive it; `testgen --runtime` writes the traces they
+// follow. A [[saga]] without a required obligation is refused before any
+// Lean code runs.
+func TestProjectSaga(t *testing.T) {
+	root := repoRoot(t)
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	src, err := os.ReadFile(filepath.Join(root, "examples", "fulfillment", "Fulfillment.lean"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(ws, "spec"), 0o755)
+	os.WriteFile(filepath.Join(ws, "spec", "ShopSaga.lean"), src, 0o644)
+	const base = `schema_version = 1
+[project]
+root = "."
+entry = "Shop"
+[compiler]
+verification = "strict"
+[output]
+target = "typescript"
+dir = "generated"
+[trust]
+run_project_lean = true
+[[saga]]
+name = "Shop"
+module = "ShopSaga"
+source = "spec/ShopSaga.lean"
+safety = ["Domain.Fulfillment.compensation_reserve", "Domain.Fulfillment.replyTo_reply"]
+ir_decls = ["Domain.Fulfillment.initial", "Domain.Fulfillment.react", "Domain.Fulfillment.terminal", "Domain.Fulfillment.completed", "Domain.Fulfillment.replyTo", "Domain.Fulfillment.reply", "Domain.Fulfillment.compensation"]
+terminates = "Domain.Fulfillment.terminates"
+compensates = "Domain.Fulfillment.compensates"
+`
+	os.WriteFile(filepath.Join(ws, "domainc.toml"), []byte(base), 0o644)
+	if code, msg := runCLIHere(t, "check", "--entry", "Shop"); code == 0 || !strings.Contains(msg, "compensation_accepted") {
+		t.Errorf("a [[saga]] without compensation_accepted: %d\n%s", code, msg)
+	}
+	os.WriteFile(filepath.Join(ws, "domainc.toml"), []byte(base+`compensation_accepted = ["release", "Domain.Fulfillment.release_accepted"]
+`), 0o644)
+	code, msg := runCLIHere(t, "check", "--entry", "Shop")
+	if code != 0 {
+		t.Fatalf("check: %d\n%s", code, msg)
+	}
+	if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--target", "python", "--entry", "Shop", "--out", "shop_py"); code != 0 {
+		t.Fatalf("generate: %d\n%s", code, msg)
+	}
+	var m project.Manifest
+	mb, _ := os.ReadFile(filepath.Join(ws, "shop_py", "domainc-manifest.json"))
+	json.Unmarshal(mb, &m)
+	proved := map[string]bool{}
+	for _, o := range m.Obligations {
+		if o.Status == "proved" {
+			proved[o.ID] = true
+		}
+	}
+	for _, id := range []string{"saga.terminates", "saga.compensates", "saga.compensation_accepted.release",
+		"runtime.saga.command_once", "runtime.saga.compensates_stored", "runtime.saga.replies_truthful"} {
+		if !proved[id] {
+			t.Errorf("the project saga's manifest lacks the proved obligation %s (%v)", id, proved)
+		}
+	}
+	for _, f := range []string{"application/saga_runner.py", "adapters/gateways/sqlite_saga_store.py", "main.py"} {
+		if _, err := os.Stat(filepath.Join(ws, "shop_py", filepath.FromSlash(f))); err != nil {
+			t.Errorf("missing %s", f)
+		}
+	}
+	if code, msg := runCLIHere(t, "testgen", "--entry", "Shop", "--runtime", "--out", "fx"); code != 0 {
+		t.Fatalf("testgen --runtime: %d\n%s", code, msg)
+	}
+	fixtures := filepath.Join(ws, "fx", "shop.saga.fixtures.json")
+	checkSagaFixtures(t, fixtures)
+	if out, err := exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, "shop_py", fixtures).Output(); err != nil {
+		t.Errorf("the project saga's layers do not follow the model's traces: %v\n%s", err, out)
 	}
 }

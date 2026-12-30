@@ -21,6 +21,7 @@ import DomainC.Backend.PythonIR
 import DomainC.Backend.CleanArch
 import DomainC.Backend.SagaArch
 import DomainC.RuntimeGen
+import DomainC.SagaGen
 import DomainC.Backend.TypeScript
 import DomainC.Graph.Mermaid
 import DomainC.Protocol.V1
@@ -184,7 +185,8 @@ def runtimeReadModelObligations : List (String × Name) := [
 /-- ADR-0067 stage 2: theorems about the model of driving a saga
 (`DomainC.Runtime`, `SagaRuntime.lean`), proved once for every saga and its
 participants. Audited for entries with `saga := true`; they are about the
-model, not about code (nothing is generated from a saga yet). -/
+model, not about the generated layers (those are checked against traces of
+the model, stage 3d). -/
 def runtimeSagaObligations : List (String × Name) := [
   ("runtime.saga.participant_safe", ``DomainC.Runtime.saga_participant_safe),
   ("runtime.saga.command_once", ``DomainC.Runtime.saga_command_once),
@@ -195,7 +197,10 @@ def runtimeSagaObligations : List (String × Name) := [
   ("runtime.saga.compensates_stored", ``DomainC.Runtime.saga_compensates_stored),
   ("runtime.saga.replies_truthful", ``DomainC.Runtime.saga_replies_truthful),
   ("runtime.saga.catch_up", ``DomainC.Runtime.saga_catch_up),
-  ("runtime.saga.refusal_not_stable", ``DomainC.Runtime.refusal_not_stable)]
+  ("runtime.saga.refusal_not_stable", ``DomainC.Runtime.refusal_not_stable),
+  -- stage 3d: the model as a function, whose runs are the traces of `testgen --runtime`
+  ("runtime.saga.exec_sound", ``DomainC.Runtime.sexec_sound),
+  ("runtime.saga.exec_reachable", ``DomainC.Runtime.sexecAll_reachable)]
 
 def errResp (id : String) (st : Status) (code msg : String) (ob : Option String := none) : Response :=
   { id, status := st, diagnostics := #[{ code, message := msg, obligationId := ob }] }
@@ -469,8 +474,12 @@ def projectEntry (entries : List Entry) (p : Json) (method : String) : IO (Excep
     | return .error "project entry: projections must be triples: read model name, initial, apply"
   let some queries := pairs (strs "queries")
     | return .error "project entry: queries must be pairs: read model name, function"
+  -- ADR-0067 stage 3d: a `[[saga]]` table: its obligations as pairs (id, theorem)
+  let some sagaObligations := pairs (strs "sagaObligations")
+    | return .error "project entry: sagaObligations must be pairs: obligation id, theorem"
+  let saga := (d.getObjValAs? Bool "saga").toOption.getD false
   Verification.projectLibPath.set [System.FilePath.mk lib]
-  return .ok { projections, queries, name, module, safety := dnames "safety", fileStem := (name.splitOn ".").getLast!.decapitalize,
+  return .ok { projections, queries, saga, sagaObligations, name, module, safety := dnames "safety", fileStem := (name.splitOn ".").getLast!.decapitalize,
                source := some src, machine := (dstr "machine").map (·.toName),
                invariantCheck := (dstr "invariantCheck").map (·.toName), decider := (dstr "decider").map (·.toName),
                dataDecider := (d.getObjValAs? Bool "dataDecider").toOption.getD false,
@@ -611,17 +620,21 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
         | .error m => return errResp req.id .internalError "E_TESTGEN" m
         -- ADR-0050: traces of the runtime model, to compare the layers of `--arch clean` with
         if (req.params.getObjValAs? Bool "runtime").toOption.getD false then
+          -- ADR-0067 stage 3d: traces of the model of driving a saga
           if e.saga then
-            return errResp req.id .unsupported "E_ARCH" "traces of the runtime model are not generated for a saga yet (ADR-0067 stage 3d)"
-          if mdata.isSome then
-            return errResp req.id .unsupported "E_ARCH" (Backend.CleanArch.need "the entry is a finite state machine")
-          let fx : Except String Json := do
-            let m ← Backend.CleanArch.analyze e.name e.fileStem defs
-              (e.projections.map fun (n, a, b) => (n, a.toString, b.toString)) (e.queries.map fun (n, f) => (n, f.toString))
-            RuntimeGen.fixtures m defs
-          match fx with
-          | .ok j => files := files.push (e.fileStem ++ ".runtime.fixtures.json", j.pretty ++ "\n")
-          | .error m => return errResp req.id .unsupported "E_ARCH" m
+            match (do let m ← Backend.SagaArch.analyze e.name e.fileStem defs; SagaGen.fixtures m defs : Except String Json) with
+            | .ok j => files := files.push (e.fileStem ++ ".saga.fixtures.json", j.pretty ++ "\n")
+            | .error m => return errResp req.id .unsupported "E_ARCH" m
+          else
+            if mdata.isSome then
+              return errResp req.id .unsupported "E_ARCH" (Backend.CleanArch.need "the entry is a finite state machine")
+            let fx : Except String Json := do
+              let m ← Backend.CleanArch.analyze e.name e.fileStem defs
+                (e.projections.map fun (n, a, b) => (n, a.toString, b.toString)) (e.queries.map fun (n, f) => (n, f.toString))
+              RuntimeGen.fixtures m defs
+            match fx with
+            | .ok j => files := files.push (e.fileStem ++ ".runtime.fixtures.json", j.pretty ++ "\n")
+            | .error m => return errResp req.id .unsupported "E_ARCH" m
     if (req.params.getObjValAs? Bool "runtime").toOption.getD false && e.irDecls.isEmpty then
       return errResp req.id .unsupported "E_ARCH" (Backend.CleanArch.need "the entry has no pure IR definitions")
     if files.isEmpty then

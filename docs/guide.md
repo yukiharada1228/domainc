@@ -96,7 +96,22 @@ def decide (s : User) (c : Command) : Except Error (List Event) :=
 ### 複数の集約の連携（Saga。ADR-0067）
 複数の集約を順に動かし、途中で失敗したら前の手を取り消す処理は、Saga として仕様に書けます（`import DomainC.Model.Saga`）。Saga も純粋関数で、外部には問い合わせません。動く例は `examples/fulfillment/Fulfillment.lean` です（注文が提出されたら在庫を引き当て、注文を承認する。失敗したら注文を取り消すか、引当を戻す）。
 
-`compiler/Registry.lean` で `saga := true` を付けたエントリ（例: `Domain.Fulfillment`）は、`domainc generate --arch clean` で、Saga を駆動する層を生成できます（ADR-0067 の段階 3b・3c。TypeScript と Python）。プロジェクト側のドメイン（`[[domain]]`）を Saga にする方法はまだありません。
+Saga のエントリ（`compiler/Registry.lean` で `saga := true` を付けたもの、例: `Domain.Fulfillment`、またはプロジェクト側の `[[saga]]`）は、`domainc generate --arch clean` で、Saga を駆動する層を生成できます（ADR-0067 の段階 3b〜3d。TypeScript と Python）。
+
+プロジェクト側では、`domainc.toml` に `[[saga]]` を書きます（段階 3d）。Saga のモジュールは参加する集約のモジュールを import するので、それらの `[[domain]]` を先に書きます。義務は名前つきで指定し、`terminates`・`compensates`・`compensation_accepted` のどれかが欠けると、Lean のコードを動かす前に設定のエラーになります。
+
+```toml
+[[saga]]
+name = "Shop"
+module = "ShopSaga"
+source = "spec/ShopSaga.lean"
+safety = []
+ir_decls = ["Shop.initial", "Shop.react", "Shop.terminal", "Shop.completed", "Shop.replyTo", "Shop.reply"]
+terminates = "Shop.terminates"
+compensates = "Shop.compensates"
+compensation_accepted = ["release", "Shop.release_accepted"]   # 名前と定理の組（参加する集約と補償のコマンドごと）
+net_effect = ["stock", "Shop.stock_kept"]                      # 任意
+```
 
 ```ts
 import { createSagaRunner } from "./gen/main.js";
@@ -153,7 +168,8 @@ def saga : Saga State In Cmd where
   - コマンドの ID を決定的に作る（Saga の ID、入力の位置、出力の位置）。送り直しても同じ ID にする。
   - 参加する集約は、Saga のコマンドの ID を、受理ならイベントと、**拒否でも**、同じ不可分な書き込みで記録する。記録済みの ID は判定しない（拒否を記録しないと、あとで受理されうる。`refusal_not_stable`）。`--arch clean` で生成した参加する集約なら、リクエストに `commandId` と `"recordRefusal": true` を付けて送ると、この記録を行います（ADR-0067 の段階 3a）。結果は、受理なら `accepted`、拒否なら `rejected`（`recorded: true`）、送り直しなら `duplicate` か `duplicateRejected` です。イベントストアのアダプタを自分で書く場合は、`refuse` と `isRefused` を実装します（検査の道具の `eventStore.refusals`）。
   - 結果は、参加する集約が ID を記録したあとで、その記録のとおりに Saga に戻す。
-- Saga のエントリでは、`domainc check` が義務（`saga.terminates`、`saga.compensates`、`saga.compensation_accepted.<名前>`。どれかが欠けると検証に失敗）と、駆動のモデルの定理（`runtime.saga.*`）を監査して表示します。これはモデルについての定理で、自分のコードについての主張ではありません。プロジェクト側のドメイン（`domainc.toml` の `[[domain]]`）でこれを指定する方法はまだありません（段階 3 の `[[saga]]`）。
+- Saga のエントリでは、`domainc check` が義務（`saga.terminates`、`saga.compensates`、`saga.compensation_accepted.<名前>`。どれかが欠けると検証に失敗）と、駆動のモデルの定理（`runtime.saga.*`）を監査して表示します。これはモデルについての定理で、自分のコードについての主張ではありません。プロジェクト側では `[[saga]]` で指定します（上記）。
+- `domainc testgen --runtime --entry <Saga>` は、駆動のモデルを実行したトレース（`<stem>.saga.fixtures.json`）を出力します（段階 3d）。2 つの駆動するプロセス、事実の記録と重複、送ったコマンドの受理・拒否・`retry`・送ったあとのクラッシュ、結果を記録する前にほかのプロセスが割り込む場合を含みます。各手のあとに Saga のストアが持つべき中身が書かれています。リポジトリの `tests/differential/saga_conformance.mjs` / `.py` は、これを生成した層で再生して照合します。証明ではなく検査です。
 
 ## 2. 不変条件を証明する
 
