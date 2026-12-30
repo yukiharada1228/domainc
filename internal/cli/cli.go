@@ -505,9 +505,11 @@ func (a *App) doctor(ctx context.Context, args []string) int {
 		return protocol.ExitToolchain
 	}
 	leanOut, lerr := runTool(ctx, tc.CompilerDir, "lean", "--version")
-	check("lean (pinned via elan)", lerr == nil && strings.Contains(leanOut, "version "+pinVer), firstLine(leanOut, lerr))
+	leanOK, leanShown := leanStatus(leanOut, lerr, pinVer)
+	check("lean (pinned via elan)", leanOK, leanShown)
 	lakeOut, kerr := runTool(ctx, tc.CompilerDir, "lake", "--version")
-	check("lake", kerr == nil, firstLine(lakeOut, kerr))
+	lakeOK, lakeShown := lakeStatus(lakeOut, kerr)
+	check("lake", lakeOK, lakeShown)
 	check("worker binary", true, "present: "+tc.WorkerPath+" (freshness is checked per entry by check/generate)")
 	r, code := a.call(ctx, c, "version", map[string]any{})
 	if r == nil {
@@ -533,6 +535,30 @@ func runTool(ctx context.Context, dir string, name string, args ...string) (stri
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	return string(out), err
+}
+
+// #322: elan prints its own lines (`info: downloading ...`) before the
+// tool's when it fetches the toolchain on first use, so doctor shows the
+// line with the version, else the first line as before. What is shown does
+// not change whether the check passes.
+func leanStatus(out string, err error, pinVer string) (bool, string) {
+	return err == nil && strings.Contains(out, "version "+pinVer), lineWith(out, err, "version "+pinVer)
+}
+
+func lakeStatus(out string, err error) (bool, string) {
+	return err == nil, lineWith(out, err, "Lake version")
+}
+
+// lineWith is the first line of s containing want, else firstLine(s, err).
+func lineWith(s string, err error, want string) string {
+	if err == nil {
+		for _, l := range strings.Split(s, "\n") {
+			if strings.Contains(l, want) {
+				return strings.TrimSpace(l)
+			}
+		}
+	}
+	return firstLine(s, err)
 }
 
 func firstLine(s string, err error) string {
