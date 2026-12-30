@@ -209,14 +209,17 @@ export function toPlain(d: PlainDesc, v: unknown): JsonValue {
 `idField` and the input fields of `d`. With `commandIdField`, the request may
 also carry a command id (a non-empty string) under that name. With
 `refusalField`, it may also carry a boolean under that name (ADR-0067: record
-a refusal), which needs the command id when true. */
-export function parseRequest(idField: string, d: RecordDesc, j: unknown, commandIdField?: string, refusalField?: string): Parsed<Record<string, unknown>> {
+a refusal), which needs the command id when true. With `sagaField`, it may
+also carry a saga id (a non-empty string, ADR-0067) under that name. */
+export function parseRequest(idField: string, d: RecordDesc, j: unknown, commandIdField?: string, refusalField?: string, sagaField?: string): Parsed<Record<string, unknown>> {
   if (!isObject(j)) return fail("", "expected an object");
   const withCommandId = commandIdField !== undefined && has(j, commandIdField);
   const withRefusal = refusalField !== undefined && has(j, refusalField);
+  const withSaga = sagaField !== undefined && has(j, sagaField);
   const allowed = [idField, ...d.fs];
   if (withCommandId) allowed.push(commandIdField);
   if (withRefusal) allowed.push(refusalField);
+  if (withSaga) allowed.push(sagaField);
   const problem = keyProblem(j, allowed);
   if (problem !== undefined) return fail("", problem);
   const id = j[idField];
@@ -232,6 +235,11 @@ export function parseRequest(idField: string, d: RecordDesc, j: unknown, command
     if (typeof flag !== "boolean") return fail(refusalField, "expected a boolean");
     if (flag && !withCommandId) return fail(refusalField, "needs a command id");
     if (flag) into[refusalField] = true;
+  }
+  if (withSaga) {
+    const sagaId = j[sagaField];
+    if (typeof sagaId !== "string" || sagaId === "") return fail(sagaField, "expected a non-empty string");
+    into[sagaField] = sagaId;
   }
   return fields(d, j, "", into);
 }

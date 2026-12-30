@@ -622,7 +622,7 @@ func TestRuntimeConformance(t *testing.T) {
 		// optional one of event schema fingerprints (ADR-0062: the in-memory
 		// stores keep none).
 		wantChecks := map[string]string{"traces": "passed", "eventStore.allOrNothing": "passed", "eventStore.conditionalAppend": "passed",
-			"eventStore.versionCountsEvents": "passed", "eventStore.durable": "skipped", "eventStore.commandIds": "passed", "eventStore.refusals": "passed", "eventStore.changes": "passed",
+			"eventStore.versionCountsEvents": "passed", "eventStore.durable": "skipped", "eventStore.commandIds": "passed", "eventStore.refusals": "passed", "eventStore.sagaIds": "passed", "eventStore.changes": "passed",
 			"checkpointStore.roundTrip": "passed", "layers.commandIdNeedsSupport": "passed", "eventSchemas.fingerprints": "skipped"}
 		if d.models > 0 {
 			wantChecks["layers.dispatcher"] = "passed"

@@ -520,6 +520,9 @@ if (mode === "legacy") {
   db.exec("DROP TABLE domainc_event_schemas");
   // nor of refusals (ADR-0067: also later than the file)
   db.exec("DROP TABLE domainc_refusals");
+  // nor of saga ids and saga inputs (ADR-0067 stage 3c)
+  db.exec("DROP TABLE domainc_saga_appends");
+  db.exec("DROP TABLE domainc_saga_inputs");
   if (!same(tables(), ["domainc_appends", "domainc_checkpoints", "domainc_events", "domainc_read_models"])) problems.push(`the file of before has the tables ${JSON.stringify(tables())}`);
   db.close();
   // opened by this version: the table of generations is added, nothing else changes
@@ -528,6 +531,7 @@ if (mode === "legacy") {
   if (!tables().includes("domainc_read_model_generations")) problems.push("opening the file did not add the table of generations");
   if (!tables().includes("domainc_event_schemas")) problems.push("opening the file did not add the table of event schema fingerprints");
   if (!tables().includes("domainc_refusals")) problems.push("opening the file did not add the table of refusals");
+  for (const t of ["domainc_saga_appends", "domainc_saga_inputs"]) if (!tables().includes(t)) problems.push(`opening the file did not add the table ${t}`);
   if ((await stores.events.load("x")).version !== version || version === 0) problems.push("the events of the file are not read");
   if (names.length > 0) {
     const { Projector } = await load("application", "read_models.js");

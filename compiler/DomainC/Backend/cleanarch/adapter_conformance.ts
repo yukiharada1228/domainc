@@ -498,6 +498,36 @@ async function directChecks(fx: Fixtures, subject: Subject, checks: Check[]): Pr
     return undefined;
   });
 
+  await run("eventStore.sagaIds", "event store: a saga id is recorded with its append; sagaChangesSince lists exactly the appends recorded with one, in order, with their events, the version before them and the sequence numbers of changesSince (optional; ADR-0067)", async (set) => {
+    const es = set.events;
+    if (es.sagaChangesSince === undefined) return SKIP + "the store has no `sagaChangesSince` (usable only for requests without a saga id)";
+    expect((await es.sagaChangesSince(0)).length === 0, "an empty store lists appends with a saga id");
+    expect((await es.append("a", 0, [ev(0)])).ok, "an append to an empty stream was refused");
+    expect((await es.append("b", 0, [ev(1), ev(2)], undefined, "s1")).ok, "an append with a saga id was refused");
+    expect(!(await es.append("b", 0, [ev(3)], undefined, "s2")).ok, "an append at the wrong version was accepted");
+    expect((await es.append("a", 1, [ev(3)], "k", "s2")).ok, "an append with a command id and a saga id was refused");
+    expect(!(await es.append("a", 2, [ev(4)], "k", "s3")).ok, "a re-sent command id was appended again");
+    const listed = await es.sagaChangesSince(0);
+    const plain = listed.map((c) => ({ aggregateId: c.aggregateId, sagaId: c.sagaId, version: c.version, events: c.events }));
+    const want = [
+      { aggregateId: "b", sagaId: "s1", version: 0, events: [ev(1), ev(2)] },
+      { aggregateId: "a", sagaId: "s2", version: 1, events: [ev(3)] },
+    ];
+    expect(same(plain, want), `two accepted appends with a saga id: sagaChangesSince(0) lists ${show(plain)}`);
+    if (es.changesSince !== undefined) {
+      const all = await es.changesSince(0);
+      const seq = (i: number): number | undefined => all[i]?.sequence;
+      expect(same(listed.map((c) => c.sequence), [seq(1), seq(2)]), `the sequence numbers ${show(listed.map((c) => c.sequence))} are not those of changesSince ${show(all)}`);
+    }
+    const first = listed[0]?.sequence ?? 0;
+    expect(same(await es.sagaChangesSince(first), listed.slice(1)), "sagaChangesSince(n) must list exactly the appends with a saga id after n");
+    if (set.reopen !== undefined) {
+      const again = (await set.reopen()).events;
+      if (again.sagaChangesSince !== undefined) expect(same(await again.sagaChangesSince(0), listed), "after reopening, sagaChangesSince lists other appends");
+    }
+    return undefined;
+  });
+
   await run("eventStore.changes", "event store: changesSince lists every append once, in order, with increasing sequence numbers", async (set) => {
     const es = set.events;
     if (es.changesSince === undefined) return SKIP + "the store has no `changesSince` (usable only without a dispatcher)";

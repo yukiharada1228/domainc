@@ -8,7 +8,8 @@
 # 52513710328 (PR #315), TestUpcastValidity from CI run 52547192382 (PR #318),
 # TestStoredEventShapeChanges from CI run 52671043696 (PR #323),
 # TestEventSchemasWarning from CI run 52674349468 (PR #327), TestOrderSagaApp
-# from CI run 52685689358 (PR #331), same environment.
+# from CI run 52685689358 (PR #331), same environment; TestSagaRunner
+# measured locally (ADR-0067 stage 3c), not in CI.
 # macOS is the environment with the least room: ubuntu-latest runs 4
 # processes. The same runner type can be about 1.5 times slower from one run
 # to another; the shares still hold.
@@ -59,6 +60,7 @@ TestRuntimeConformance	155.84
 TestRustFacadeErgonomics	6.41
 TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
+TestSagaRunner	61.00
 TestSarifDiagnostics	0.46
 TestSqliteAdapters	271.93
 TestStoredEventSchemas	72.16

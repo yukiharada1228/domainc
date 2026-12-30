@@ -80,7 +80,8 @@ ADR-0064 §1 は純粋性を譲らないと決めた。この ADR は、その�
 3. 生成する層、ポートの拡張、対応の検査（§5）。規模が大きいので、次の 3 つに分けて進める（段階 3 の着手時に決めた）。
    - 3a: 参加する集約の側。Saga のコマンドの拒否を ID つきで記録する（段階 2 で決めたポートの拡張）。
    - 3b: Saga を駆動する層の生成（`[[saga]]` の登録、Saga の純粋関数、ポート、`runOnce`、manifest の `saga.*`）。
-   - 3c: 参加する集約のイベントを `changesSince` と相関で Saga に届けること、対応の検査（トレース）。
+   - 3c: 参加する集約のイベントを相関で Saga に届けること、Saga のストアの SQLite のアダプタ。
+   - 3d: プロジェクト側の `[[saga]]`、生成した層とモデルの対応の検査（トレース）。3c の着手時に、3c を 2 つに分けた。
 各段階で ADR を改訂し、所有者の追認を受けてから次へ進む。
 
 ## 段階 1 の実装（2026-12-30。同日、所有者が追認）
@@ -193,10 +194,31 @@ ADR-0064 §1 は純粋性を譲らないと決めた。この ADR は、その�
 - **manifest**: エントリの `sagaObligations` に登録した定理を、その ID（`saga.terminates`、`saga.compensates`、`saga.compensation_accepted.<名前>`、任意の `saga.net_effect.<名前>`）で載せる。最初の 3 種がない Saga は `E_SAGA_OBLIGATIONS` で検証に失敗する（「所有者が追認した既定案」の必須化）。Saga には集約の実行規則の定理（`runtime.model.*`）を載せず、`runtime.saga.*` を載せる。
 - 検証: e2e `TestSagaRunner`（TypeScript の 2 つのバックエンドと Python で、事実の記録と重複、2 つのコマンドの受理で完了、`retry`、期限切れのあとに届いた引当とその戻し、拒否と取り消し、参加する集約が記録したあとのクラッシュと同じ ID での送り直し、結果を事実として記録する誤り、不正な入力のシナリオが、記録した結果と一致する。strict な tsc、依存の向き、manifest の義務）、`TestPythonLayersStrictTypes`（`mypy --strict`、Python 3.9 を含む）。
 
-### 段階 3b でしていないこと（3c）
-- 参加する集約のイベントを `changesSince` と相関で Saga に届けること。いまは、利用者が `recordFact` で事実を記録する（例: 注文の提出を受けた処理が、`order-<ID>` を ID にして記録する）。
-- プロジェクト側の `[[saga]]`。組み込みのエントリ（`compiler/Registry.lean`）だけが Saga になれる。
-- Saga のストアの SQLite のアダプタ、生成した層とモデルのトレースによる対応の検査。
+### 段階 3b でしていないこと（3c、3d）
+- 参加する集約のイベントを `changesSince` と相関で Saga に届けること。いまは、利用者が `recordFact` で事実を記録する（例: 注文の提出を受けた処理が、`order-<ID>` を ID にして記録する）。→ 3c
+- プロジェクト側の `[[saga]]`。組み込みのエントリ（`compiler/Registry.lean`）だけが Saga になれる。→ 3d
+- Saga のストアの SQLite のアダプタ（→ 3c）、生成した層とモデルのトレースによる対応の検査（→ 3d）。
+
+## 段階 3c の実装（2026-12-30）: 相関とイベントの配達、SQLite の Saga のストア
+相関は「所有者が追認した既定案」の案 A のとおり、参加する集約のイベントストアが、追記と一緒に Saga の ID を記録する形にした。
+
+| 対象 | 変更 |
+|---|---|
+| 参加する集約のリクエスト | 省略できるフィールド `sagaId`（空でない文字列）。名前は、ドメインのフィールドと衝突すれば `domaincSagaId` にする。コマンド ID は要らない（Saga を始めるイベントは、Saga のコマンドから生じるとは限らない） |
+| 参加する集約のイベントストアのポート | `append` の省略できる 5 番目の引数 `sagaId` / キーワード引数 `saga_id`（追記と同じ不可分な書き込みで記録する）。省略できる `sagaChangesSince(sequence)` / `saga_changes_since`: Saga の ID つきで記録された追記を、`changesSince` と同じ通し番号の順に、Saga の ID、追記の前の版、イベントとともに返す。Saga の ID つきのリクエストは、`sagaChangesSince` のないストアでは例外を送出する（記録されない相関は、Saga に何も届けない） |
+| メモリ上・SQLite のストア | 相関を実装した。SQLite には表 `domainc_saga_appends`（追記の通し番号と Saga の ID）を加えた。`domainc_appends` に列を足さないので、以前の版のデータベースファイルを開くと表が加わるだけである |
+| アダプタの検査の道具（ADR-0056） | 検査 `eventStore.sagaIds`（`sagaChangesSince` のないストアでは飛ばす） |
+| Saga を駆動する層 | `deliver(feed, source, translate)` / `deliver`。参加する集約 `feed` の `sagaChangesSince` を、その `feed` のチェックポイントから読み、各イベントを利用者の `translate`（イベント → 入力、または入力なし）で入力にし、追記と一緒に記録された Saga のインスタンスに、事実 `<feed>/<集約の ID>/<イベントの版>` として記録する。ポート `participant_feed`（`--arch clean` の層のイベントストアがそのまま当てはまる形）と `checkpoint_store` を加えた |
+| Saga のストア | SQLite のアダプタ（表 `domainc_saga_inputs`。版と入力の ID の確認と記録を 1 つのトランザクションで行う）と、`deliver` のチェックポイントの SQLite のアダプタ（ADR-0057 の表 `domainc_checkpoints`）。`sqliteSagaStores(db)` / `sqlite_saga_stores(connection)` は、参加する集約の表も作る（1 つのファイルに両方を置ける） |
+
+- **モデルとの対応**: 配達は、段階 2 のモデルの `recordFact` だけを使う。事実の ID は、参加する集約・集約・イベントの版から決まるので、同じイベントを何度読んでも（クラッシュのあと、チェックポイントを失ったあと、ほかの駆動するプロセスが読んだあと）、記録されるのは高々 1 回である（`saga_input_once`）。モデルは事実がいつ・どんな値で届いてもよいとしているので、`translate` が利用者のコードであっても、段階 2 の定理はそのまま当てはまる。`translate` が結果を表す入力を返すと、`recordFact` が拒否する（チェックポイントはその追記の前で止まる）。
+- **何を届けるか**は利用者が決める。参加する集約のイベントの型は Saga の仕様の外にあり、`translate` は検証しない。例の Fulfillment では、注文のイベントがデータを持たないため（ADR-0067 段階 1）、注文の提出を届けるには、提出のリクエストに `sagaId` を付け、`translate` で注文の内容を補う。
+- **配達の順序**: 1 つの参加する集約の中では、`sagaChangesSince` の通し番号の順に届く。参加する集約をまたぐ順序は保証しない（モデルどおり、入力はどの順に届いてもよい）。
+- 検証: e2e `TestCleanArchitecture`（Subscription のシナリオに、`sagaId` つきの受理、送り直し、`sagaId` のない追記、不正な `sagaId`、相関の一覧を加えた。TypeScript の 2 つのバックエンドと Python で同じ結果）、`TestRuntimeConformance`・`TestSqliteAdapters`（`eventStore.sagaIds` に合格する。相関を記録しない変異を検出する。以前の版のファイルに表が加わる）、`TestSagaRunner`（配達、読み直し、チェックポイントの喪失、結果への変換の拒否、不正な `feed` の名前を加え、メモリ上と SQLite のストアの両方で、TypeScript と Python が同じ結果を返す。SQLite では途中でファイルを開き直す）、`mypy --strict`。
+
+### 段階 3c でしていないこと（3d）
+- プロジェクト側の `[[saga]]`。
+- 生成した層とモデルのトレースによる対応の検査。`testgen --runtime` は Saga を拒否する。
 
 ## 主張の範囲（重要）
 - **分離性（Isolation）はない**。Saga の途中の状態（引当は済んだが注文は未確定）は、ほかの処理とクエリから見える。集約をまたぐ不変条件は、途中では成り立たない。成り立たせたい場合は、利用者が「確定前」を表す状態（セマンティックロック）を集約の仕様に書く。

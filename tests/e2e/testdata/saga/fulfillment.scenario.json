@@ -13,5 +13,17 @@
   {"op": "run", "saga": "s4", "outcomes": ["accepted"], "crash": true},
   {"op": "run", "saga": "s4", "outcomes": ["refused", "accepted"]},
   {"op": "record", "saga": "s5", "id": "bad", "input": {"kind": "replied", "c": {"kind": "order", "id": "5", "c": "approve"}, "ok": true}},
-  {"op": "record", "saga": "s5", "id": "bad", "input": {"kind": "nonsense"}}
+  {"op": "record", "saga": "s5", "id": "bad", "input": {"kind": "nonsense"}},
+  {"op": "deliver", "feed": "orders", "saga": "s6", "changes": [{"sequence": 1, "aggregateId": "order-6", "sagaId": "s6", "version": 0, "events": [{"input": {"kind": "submitted", "order": "6", "sku": "12", "qty": "3"}}, {"note": "not for the saga"}]}]},
+  {"op": "deliver", "feed": "orders", "saga": "s6"},
+  {"op": "run", "saga": "s6", "outcomes": ["accepted", "accepted"]},
+  {"op": "deliver", "feed": "orders", "saga": "s7", "changes": [{"sequence": 2, "aggregateId": "order-7", "sagaId": "s7", "version": 0, "events": [{"input": {"kind": "submitted", "order": "7", "sku": "12", "qty": "1"}}]}, {"sequence": 4, "aggregateId": "order-6", "sagaId": "s6", "version": 2, "events": [{"input": {"kind": "timedOut"}}]}]},
+  {"op": "deliver", "feed": "orders", "saga": "s7", "fromStart": true},
+  {"op": "reopen"},
+  {"op": "deliver", "feed": "orders", "saga": "s7", "fromStart": true},
+  {"op": "run", "saga": "s7", "outcomes": ["refused", "accepted"]},
+  {"op": "deliver", "feed": "orders", "saga": "s8", "changes": [{"sequence": 5, "aggregateId": "order-8", "sagaId": "s8", "version": 0, "events": [{"input": {"kind": "submitted", "order": "8", "sku": "13", "qty": "1"}}]}, {"sequence": 6, "aggregateId": "order-8", "sagaId": "s8", "version": 1, "events": [{"input": {"kind": "replied", "c": {"kind": "order", "id": "8", "c": "approve"}, "ok": true}}]}]},
+  {"op": "deliver", "feed": "orders", "saga": "s8"},
+  {"op": "deliver", "feed": "a/b", "saga": "s8"},
+  {"op": "run", "saga": "s1"}
 ]

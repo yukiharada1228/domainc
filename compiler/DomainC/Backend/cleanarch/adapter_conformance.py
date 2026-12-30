@@ -493,6 +493,37 @@ def _direct_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
         _expect(isinstance(late, ports.Duplicate), "a refusal of an applied id returned %r" % (late,))
         _expect(not es.is_refused("a", "k"), "an applied id is reported as refused")
 
+    def saga_ids(s: StoreSet) -> None:
+        es = s.events
+        if getattr(es, "saga_changes_since", None) is None:
+            raise _Skip("the store has no `saga_changes_since` (usable only for requests without a saga id)")
+        _expect(len(es.saga_changes_since(0)) == 0, "an empty store lists appends with a saga id")
+        _expect(isinstance(es.append("a", 0, (ev(0),)), ports.Appended), "an append to an empty stream was refused")
+        _expect(isinstance(es.append("b", 0, (ev(1), ev(2)), None, saga_id="s1"), ports.Appended), "an append with a saga id was refused")
+        _expect(not isinstance(es.append("b", 0, (ev(3),), None, saga_id="s2"), ports.Appended), "an append at the wrong version was accepted")
+        _expect(isinstance(es.append("a", 1, (ev(3),), "k", saga_id="s2"), ports.Appended), "an append with a command id and a saga id was refused")
+        _expect(not isinstance(es.append("a", 2, (ev(4),), "k", saga_id="s3"), ports.Appended), "a re-sent command id was appended again")
+        listed = list(es.saga_changes_since(0))
+        plain = [(c.aggregate_id, c.saga_id, c.version, _events_plain(c.events)) for c in listed]
+        want = [("b", "s1", 0, _events_plain((ev(1), ev(2)))), ("a", "s2", 1, _events_plain((ev(3),)))]
+        _expect(plain == want, "two accepted appends with a saga id: saga_changes_since(0) lists %r" % (plain,))
+        if changes_of(es) is not None:
+            seq = [c.sequence for c in es.changes_since(0)]
+            _expect([c.sequence for c in listed] == seq[1:3], "the sequence numbers %r are not those of changes_since %r" % ([c.sequence for c in listed], seq))
+        first = listed[0].sequence if listed else 0
+        _expect(
+            [(c.sequence, c.aggregate_id, c.saga_id) for c in es.saga_changes_since(first)] == [(c.sequence, c.aggregate_id, c.saga_id) for c in listed[1:]],
+            "saga_changes_since(n) must list exactly the appends with a saga id after n",
+        )
+        if s.reopen is not None:
+            again = s.reopen().events
+            if getattr(again, "saga_changes_since", None) is not None:
+                _expect(
+                    [(c.sequence, c.aggregate_id, c.saga_id, c.version, _events_plain(c.events)) for c in again.saga_changes_since(0)]
+                    == [(c.sequence, c.aggregate_id, c.saga_id, c.version, _events_plain(c.events)) for c in listed],
+                    "after reopening, saga_changes_since lists other appends",
+                )
+
     def changes(s: StoreSet) -> None:
         es = s.events
         if changes_of(es) is None:
@@ -518,6 +549,11 @@ def _direct_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
         "eventStore.refusals",
         "event store: a refusal is recorded with its command id, at the expected version only; an id recorded as refused or applied is never recorded again, and a refused id is never applied (optional; ADR-0067)",
         refusals,
+    )
+    run(
+        "eventStore.sagaIds",
+        "event store: a saga id is recorded with its append; sagaChangesSince lists exactly the appends recorded with one, in order, with their events, the version before them and the sequence numbers of changesSince (optional; ADR-0067)",
+        saga_ids,
     )
     run("eventStore.changes", "event store: changesSince lists every append once, in order, with increasing sequence numbers", changes)
 
