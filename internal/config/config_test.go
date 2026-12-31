@@ -113,6 +113,11 @@ func TestParseDomainRejects(t *testing.T) {
 		"other table":     "[[project]]\n",
 		"dup key":         "[[domain]]\nname = \"A\"\nname = \"B\"\n",
 		"bool elsewhere":  "[project]\nentry = true\n",
+		// ADR-0065
+		"legacy schema without schemas": "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nlegacy_event_schema = 1\n",
+		"legacy schema 0":               "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nevent_schemas = [\"A.E\"]\nlegacy_event_schema = 0\n",
+		"legacy schema past the last":   "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nevent_schemas = [\"A.E\", \"A.E2\"]\nlegacy_event_schema = 3\n",
+		"legacy schema string":          "[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nevent_schemas = [\"A.E\"]\nlegacy_event_schema = \"1\"\n",
 	}
 	for name, in := range bad {
 		if _, err := Parse([]byte(in)); !errors.Is(err, ErrConfig) {
@@ -207,5 +212,19 @@ net_effect = ["stock", "Shop.stock_kept"]
 		if _, err := Parse([]byte(in)); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: expected ErrConfig, got %v", name, err)
 		}
+	}
+}
+
+// ADR-0065: the event schema of the events stored without one.
+func TestLegacyEventSchema(t *testing.T) {
+	c, err := Parse([]byte("[[domain]]\nname = \"A\"\nmodule = \"A\"\nsource = \"A.lean\"\nevent_schemas = [\"A.E\", \"A.E2\"]\nlegacy_event_schema = 2\n[[domain]]\nname = \"B\"\nmodule = \"B\"\nsource = \"B.lean\"\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := c.FindDomain("A"); a.LegacyEventSchema == nil || *a.LegacyEventSchema != 2 {
+		t.Fatalf("%+v", a)
+	}
+	if b, _ := c.FindDomain("B"); b.LegacyEventSchema != nil {
+		t.Fatalf("%+v", b)
 	}
 }

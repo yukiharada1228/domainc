@@ -32,7 +32,7 @@ import (
 func TestStoredEventShapeChanges(t *testing.T) {
 	var names []string
 	for name := range eventShapeVariants {
-		if name != "v1_schemas" && name != "advice_renamed" && name != "changed_schemas" {
+		if name != "v1_schemas" && name != "advice_renamed" && name != "advice_declared" && name != "changed_schemas" {
 			names = append(names, name)
 		}
 	}
@@ -46,7 +46,7 @@ func TestStoredEventShapeChanges(t *testing.T) {
 // schemas, or knows only earlier ones, refuses them. (A test of its own so
 // that neither test is heavy: ADR-0060.)
 func TestStoredEventSchemas(t *testing.T) {
-	storedEventShapes(t, []string{"v1", "v1_schemas", "advice", "advice_renamed", "changed_schemas"}, true)
+	storedEventShapes(t, []string{"v1", "v1_schemas", "advice", "advice_renamed", "advice_declared", "changed_schemas"}, true)
 }
 
 // storedEventShapes generates the layers of the variants named (v1 among
@@ -104,6 +104,23 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 		}
 	}
 	t.Chdir(ws)
+	// ADR-0065: a declared schema that is not one of the event schemas is
+	// refused before anything is generated
+	if schemas {
+		dir := filepath.Join(ws, "advice_declared")
+		toml, _ := os.ReadFile(filepath.Join(dir, "domainc.toml"))
+		bad := strings.Replace(string(toml), "legacy_event_schema = 1", "legacy_event_schema = 3", 1)
+		if bad == string(toml) {
+			t.Fatal("advice_declared does not declare legacy_event_schema = 1")
+		}
+		os.WriteFile(filepath.Join(dir, "domainc.toml"), []byte(bad), 0o644)
+		t.Chdir(dir)
+		if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--out", "bad"); code == 0 || !strings.Contains(msg, "legacy_event_schema = 3") {
+			t.Errorf("legacy_event_schema = 3 with two event schemas: %d\n%s", code, msg)
+		}
+		os.WriteFile(filepath.Join(dir, "domainc.toml"), toml, 0o644)
+		t.Chdir(ws)
+	}
 	// the Python layers storing events in version 3 (one schema; two, with the
 	// upcast) pass mypy --strict like every generated layer
 	// (TestPythonLayersStrictTypes; skipped without DOMAINC_MYPY)
@@ -304,6 +321,23 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 		}
 		if r := recorded(lang, "advice", db); r != float64(0) {
 			t.Errorf("%s: advice recorded the schema %v for the events stored without one of a new file, want 0", lang, r)
+		}
+		// a declaration does not change a record: refused, the record kept
+		if got := phase(lang, "advice_declared", db, "open"); !refused(got) {
+			t.Errorf("%s: a file recording 0, opened by a layer declaring legacy_event_schema = 1: %v; expected the layer to refuse it", lang, got)
+		}
+		if r := recorded(lang, "advice", db); r != float64(0) {
+			t.Errorf("%s: the refused declaration changed the record to %v", lang, r)
+		}
+		// the declaration is recorded where nothing is (the file of v1 read by
+		// advice_declared in the loop above: here, the record it leaves)
+		db = newDB()
+		phase(lang, "v1", db, "write")
+		if got := phase(lang, "advice_declared", db, "open"); !opened(got) {
+			t.Errorf("%s: the file of v1 opened by advice_declared: %v; expected it to open", lang, got)
+		}
+		if r := recorded(lang, "advice_declared", db); r != float64(1) {
+			t.Errorf("%s: advice_declared recorded %v for the events stored without one, want 1 (declared)", lang, r)
 		}
 	}
 	reads := map[string]map[string][]line{} // language -> case -> read
@@ -664,6 +698,10 @@ var eventShapeVariants = map[string]eventShapeVariant{
 	// once their schema is recorded (ADR-0065)
 	"advice_renamed": {extra: adviceEventV2("credited"), tail: adviceTail, toml: adviceToml, ir: `, "Acct.upcast"`,
 		evolve: strings.ReplaceAll(eventShapeBaseEvolve, ".deposited", ".credited"), dep: ".credited c.amount", fails: "a1 a2 a3", legacyRefused: true},
+	// ADR-0065: advice declaring the schema of the events stored without one
+	// (legacy_event_schema = 1): it reads the file of the first version
+	// through the upcast
+	"advice_declared": {extra: adviceEventV2("deposited"), tail: adviceTail, toml: adviceToml + "legacy_event_schema = 1\n", ir: `, "Acct.upcast"`, sameMeaning: true},
 	// ADR-0062: the first version declaring its event schema: it stores events
 	// in version 3 with schema 1
 	"v1_schemas": {toml: "event_schemas = [\"Acct.Event\"]\n", sameMeaning: true},

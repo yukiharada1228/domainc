@@ -55,6 +55,9 @@ type Domain struct {
 	EventSchemas   []string `json:"eventSchemas,omitempty"`
 	Upcasts        []string `json:"upcasts,omitempty"`
 	UpcastValidity []string `json:"upcastValidity,omitempty"`
+	// LegacyEventSchema (ADR-0065): the event schema (1 to the decider's) of
+	// the events stored without one; nil: not declared.
+	LegacyEventSchema *int `json:"legacyEventSchema,omitempty"`
 	// Projections are read models (ADR-0048) as triples: name, initial, apply.
 	Projections []string `json:"projections,omitempty"`
 	// Queries are pairs: read model name, function (ADR-0048).
@@ -135,8 +138,16 @@ var setters = map[string]func(*Config, value) error{
 	"domain.event_schemas":   darr(func(d *Domain, v []string) { d.EventSchemas = v }),
 	"domain.upcasts":         darr(func(d *Domain, v []string) { d.Upcasts = v }),
 	"domain.upcast_validity": darr(func(d *Domain, v []string) { d.UpcastValidity = v }),
-	"domain.projections":     darr(func(d *Domain, v []string) { d.Projections = v }),
-	"domain.queries":         darr(func(d *Domain, v []string) { d.Queries = v }),
+	"domain.legacy_event_schema": func(c *Config, v value) error {
+		if v.kind != "int" {
+			return errors.New("expected an integer (an event schema, from 1)")
+		}
+		n := v.n
+		c.Domains[len(c.Domains)-1].LegacyEventSchema = &n
+		return nil
+	},
+	"domain.projections": darr(func(d *Domain, v []string) { d.Projections = v }),
+	"domain.queries":     darr(func(d *Domain, v []string) { d.Queries = v }),
 	// ADR-0067 stage 3d: a saga
 	"saga.name":                  dstr(func(d *Domain, v string) { d.Name = v }),
 	"saga.module":                dstr(func(d *Domain, v string) { d.Module = v }),
@@ -418,6 +429,15 @@ func validateDomains(ds []Domain) error {
 		for _, n := range []string{d.Machine, d.Decider, d.InvariantCheck, d.AbstractDomain} {
 			if n != "" && !leanNameRe.MatchString(n) {
 				return fmt.Errorf("%s: %q is not a Lean name", where, n)
+			}
+		}
+		// ADR-0065: the event schema of the events stored without one
+		if d.LegacyEventSchema != nil {
+			if len(d.EventSchemas) == 0 {
+				return fmt.Errorf("%s: legacy_event_schema needs event_schemas (it names one of them)", where)
+			}
+			if n := *d.LegacyEventSchema; n < 1 || n > len(d.EventSchemas) {
+				return fmt.Errorf("%s: legacy_event_schema = %d is not one of the event schemas (1 to %d)", where, n, len(d.EventSchemas))
 			}
 		}
 		// ADR-0048: read models and their queries

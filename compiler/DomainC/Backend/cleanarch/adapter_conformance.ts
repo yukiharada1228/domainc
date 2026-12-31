@@ -32,6 +32,17 @@ export interface StoreSet {
   SQLite stores do it when opened (`checkEventSchemas` of
   `adapters/gateways/sqlite`, with the layer's `EVENT_SCHEMA_FINGERPRINTS`). */
   checkEventSchemas?(fingerprints: ReadonlyArray<{ readonly version: number; readonly type: string; readonly sha256: string }>): Promise<void> | void;
+  /** Optional (ADR-0065): checks the fingerprints as `checkEventSchemas` does
+  and returns the event schema of the events stored without one (versions 1
+  and 2 of the stored shape), deciding and recording it when none is recorded;
+  `declared`: the domain's `legacy_event_schema`, refused (throws, recording
+  nothing) when another one is recorded. Undefined when `fingerprints` is
+  empty. The generated SQLite stores do it when opened (`checkEventSchemas` of
+  `adapters/gateways/sqlite` with its third argument). */
+  legacyEventSchema?(
+    fingerprints: ReadonlyArray<{ readonly version: number; readonly type: string; readonly sha256: string }>,
+    declared?: number,
+  ): Promise<number | undefined> | number | undefined;
 }
 
 /** Makes new, empty stores. Called once per trace and once per check. */
@@ -744,6 +755,64 @@ async function fingerprintCheck(subject: Subject, checks: Check[]): Promise<void
   }
 }
 
+/** Only the check of the event schema of the events stored without one
+(ADR-0065; also part of `checkAdapters`), without the traces. */
+export async function checkLegacyEventSchema(subject: Subject = inMemory): Promise<Check> {
+  const checks: Check[] = [];
+  await legacyCheck(subject, checks);
+  return checks[0]!;
+}
+
+/** ADR-0065 (optional): the event schema of the events stored without one.
+On a new storage with the layer's own fingerprints: 1 when the layer knows
+schema 1 only, else 0 (no such events), and nothing for a domain declaring no
+event schemas; the same schema declared is accepted; another one is refused,
+changing nothing; reopened, the storage still has it. */
+async function legacyCheck(subject: Subject, checks: Check[]): Promise<void> {
+  const id = "eventSchemas.legacy";
+  const requirement = "event schemas: the storage records the event schema of the events stored without one and refuses another one declared (optional; ADR-0065)";
+  let set: StoreSet | undefined;
+  try {
+    set = await open(subject);
+    const decide = set.legacyEventSchema?.bind(set);
+    if (decide === undefined) {
+      checks.push({ id, requirement, status: "skipped", detail: "the subject has no `legacyEventSchema` (optional)" });
+    } else {
+      const own = app.EVENT_SCHEMA_FINGERPRINTS;
+      const first = await decide(own);
+      if (own.length === 0) {
+        expect(first === undefined, `a domain declaring no event schemas got the schema ${String(first)} for the events stored without one`);
+      } else {
+        const want = own.length === 1 ? 1 : 0;
+        expect(first === want, `a new storage: the schema of the events stored without one is ${String(first)}, want ${want}`);
+        expect((await decide(own, want === 0 ? undefined : want)) === want, "the schema recorded, declared again, is not accepted as it is");
+        let refused = false;
+        try {
+          await decide(own, want === 1 ? 2 : 1);
+        } catch {
+          refused = true;
+        }
+        expect(refused, "a declaration other than the schema recorded was accepted");
+        expect((await decide(own)) === want, "after a refused declaration, the schema recorded changed");
+        if (set.reopen !== undefined) {
+          const again = await set.reopen();
+          const decideAgain = again.legacyEventSchema?.bind(again);
+          if (decideAgain !== undefined) expect((await decideAgain(own)) === want, "after reopening, the schema recorded is lost");
+          if (again.close !== undefined) await again.close();
+        }
+      }
+      checks.push({ id, requirement, status: "passed", detail: "" });
+    }
+  } catch (e) {
+    checks.push({ id, requirement, status: "failed", detail: e instanceof Mismatch ? e.message : `threw: ${text(e)}` });
+  }
+  try {
+    if (set?.close !== undefined) await set.close();
+  } catch {
+    // closing is not what is checked
+  }
+}
+
 /** The generated layers on the stores under test, where a trace cannot go:
 a store without command ids, and a dispatcher whose read model store fails. */
 async function layerChecks(fx: Fixtures, subject: Subject, checks: Check[]): Promise<void> {
@@ -933,6 +1002,7 @@ export async function checkAdapters(fixtures: unknown, subject: Subject = inMemo
   await directChecks(fx, subject, checks);
   await layerChecks(fx, subject, checks);
   await fingerprintCheck(subject, checks);
+  await legacyCheck(subject, checks);
   for (const c of checks) if (c.status === "failed" && c.id !== "traces") tally.note(`${c.id}: ${c.detail}`);
   return {
     ok: checks.every((c) => c.status !== "failed"),

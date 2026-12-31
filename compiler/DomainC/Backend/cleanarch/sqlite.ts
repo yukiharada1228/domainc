@@ -136,10 +136,12 @@ export interface EventSchemaFingerprint {
 }
 
 /** How a layer of a domain declaring its event schemas reads the events
-stored without a schema (ADR-0065): `fits(json, schema)` tells whether such a
-stored value can be read in event schema `schema` (1 to k); it names the
-schemas to declare when the database is refused. */
+stored without a schema (ADR-0065): `declared`, the schema the domain declares
+for them (`legacy_event_schema`; undefined: none); `fits(json, schema)` tells
+whether such a stored value can be read in event schema `schema` (1 to k); it
+names the schemas to declare when the database is refused. */
 export interface LegacyEventSchemaOptions {
+  readonly declared?: number | undefined;
   fits(json: unknown, schema: number): boolean;
 }
 
@@ -159,11 +161,12 @@ fingerprints, or new) is accepted.
 With `legacy` (and k >= 1), in the same transaction, it also decides the
 event schema L of the events stored without one (versions 1 and 2: written
 before a layer that declared the event schemas used the database; ADR-0065)
-and returns it: the one recorded; else 1 when the database knew no other
-schema before (the versions recorded were 1 only, or none and k is 1), which
-is recorded; else 0 (recorded) when there are no such events. Otherwise which
-schema they were written in is not known: it throws, recording nothing, and
-names the schemas that can read them. */
+and returns it: the one recorded (throws, recording nothing, when another one
+is declared); else the one declared, which is recorded; else 1 when the
+database knew no other schema before (the versions recorded were 1 only, or
+none and k is 1), which is recorded; else 0 (recorded) when there are no such
+events. Otherwise which schema they were written in is not known: it throws,
+recording nothing, and names the schemas that can read them. */
 export function checkEventSchemas(db: SqliteDatabase, fingerprints: ReadonlyArray<EventSchemaFingerprint>): void;
 export function checkEventSchemas(db: SqliteDatabase, fingerprints: ReadonlyArray<EventSchemaFingerprint>, legacy: LegacyEventSchemaOptions): number;
 export function checkEventSchemas(db: SqliteDatabase, fingerprints: ReadonlyArray<EventSchemaFingerprint>, legacy?: LegacyEventSchemaOptions): number | void {
@@ -200,12 +203,24 @@ function legacyEventSchema(db: SqliteDatabase, known: ReadonlyArray<number>, k: 
     if (recorded < 0 || recorded > k) {
       throw new Error(`the database records event schema ${recorded} for the events stored without a schema, which this layer does not know (it knows versions 1 to ${k})`);
     }
+    if (legacy.declared !== undefined && legacy.declared !== recorded) {
+      throw new Error(
+        `the database records event schema ${recorded} for the events stored without a schema${recorded === 0 ? " (0: it had none)" : ""}, and this layer declares ${legacy.declared} (legacy_event_schema): ` +
+          `a record is not changed by a declaration; if the record is wrong, remove it (DELETE FROM domainc_legacy_event_schema) and open the database again`,
+      );
+    }
     return recorded;
   }
   const record = (schema: number): number => {
     db.prepare("INSERT INTO domainc_legacy_event_schema (id, schema) VALUES (1, ?)").run(schema);
     return schema;
   };
+  if (legacy.declared !== undefined) {
+    if (!Number.isInteger(legacy.declared) || legacy.declared < 1 || legacy.declared > k) {
+      throw new Error(`legacy_event_schema = ${legacy.declared} is not one of the event schemas this layer knows (1 to ${k})`);
+    }
+    return record(legacy.declared);
+  }
   // the database knew no other schema: the events stored without one are in schema 1
   const onlySchemaOne = known.length > 0 ? known.every((v) => v === 1) : k === 1;
   if (onlySchemaOne) return record(1);
@@ -220,7 +235,7 @@ function legacyEventSchema(db: SqliteDatabase, known: ReadonlyArray<number>, k: 
   }
   throw new Error(
     `the database has events stored without an event schema (written before a layer that declares the event schemas used it), and which schema they were written in is not known: ` +
-      `this layer knows schemas 1 to ${k}, and the database ${known.length === 0 ? "recorded none" : `recorded ${known.join(", ")}`}. Declare it. ` +
+      `this layer knows schemas 1 to ${k}, and the database ${known.length === 0 ? "recorded none" : `recorded ${known.join(", ")}`}. Declare it with legacy_event_schema in domainc.toml. ` +
       (candidates.length === 0
         ? `No schema can read the first ${stored.length} of them.`
         : `Schemas that can read the first ${stored.length} of them: ${candidates.join(", ")}.`),

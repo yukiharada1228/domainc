@@ -146,7 +146,9 @@ LEGACY_SAMPLE = 1000
 LegacyFits = Callable[[Any, int], bool]
 
 
-def check_event_schemas(connection: Connection, fingerprints: Sequence[EventSchemaFingerprint], legacy: Optional[LegacyFits] = None) -> Optional[int]:
+def check_event_schemas(
+    connection: Connection, fingerprints: Sequence[EventSchemaFingerprint], legacy: Optional[LegacyFits] = None, declared: Optional[int] = None
+) -> Optional[int]:
     """Checks the event schemas recorded in the database against those of the
     layer (`fingerprints`: versions 1 to k, in order; empty for a domain that
     declares no event schemas), and records those not recorded yet. In one
@@ -159,12 +161,13 @@ def check_event_schemas(connection: Connection, fingerprints: Sequence[EventSche
     With `legacy` (and k >= 1), in the same transaction, it also decides the
     event schema L of the events stored without one (versions 1 and 2: written
     before a layer that declared the event schemas used the database; ADR-0065)
-    and returns it: the one recorded; else 1 when the database knew no other
-    schema before (the versions recorded were 1 only, or none and k is 1), which
-    is recorded; else 0 (recorded) when there are no such events. Otherwise
-    which schema they were written in is not known: it raises ValueError,
-    recording nothing, and names the schemas that can read them. Without
-    `legacy`, None."""
+    and returns it: the one recorded (raises ValueError, recording nothing, when
+    another one is `declared`: the domain's `legacy_event_schema`); else the one
+    declared, which is recorded; else 1 when the database knew no other schema
+    before (the versions recorded were 1 only, or none and k is 1), which is
+    recorded; else 0 (recorded) when there are no such events. Otherwise which
+    schema they were written in is not known: it raises ValueError, recording
+    nothing, and names the schemas that can read them. Without `legacy`, None."""
 
     def body() -> Optional[int]:
         rows = connection.execute("SELECT version, sha256 FROM domainc_event_schemas ORDER BY version").fetchall()
@@ -186,12 +189,12 @@ def check_event_schemas(connection: Connection, fingerprints: Sequence[EventSche
             connection.execute("INSERT OR IGNORE INTO domainc_event_schemas (version, sha256) VALUES (?, ?)", (f.version, f.sha256))
         if legacy is None or not fingerprints:
             return None
-        return _legacy_event_schema(connection, known, len(fingerprints), legacy)
+        return _legacy_event_schema(connection, known, len(fingerprints), legacy, declared)
 
     return transaction(connection, body)
 
 
-def _legacy_event_schema(connection: Connection, known: Sequence[int], k: int, fits: LegacyFits) -> int:
+def _legacy_event_schema(connection: Connection, known: Sequence[int], k: int, fits: LegacyFits, declared: Optional[int]) -> int:
     """The event schema of the events stored without one (see
     `check_event_schemas`; inside its transaction). `known`: the versions
     recorded before this layer recorded its own; `k`: the versions this layer
@@ -203,11 +206,22 @@ def _legacy_event_schema(connection: Connection, known: Sequence[int], k: int, f
             raise ValueError(
                 "the database records event schema %d for the events stored without a schema, which this layer does not know (it knows versions 1 to %d)" % (recorded, k)
             )
+        if declared is not None and declared != recorded:
+            raise ValueError(
+                "the database records event schema %d for the events stored without a schema%s, and this layer declares %d (legacy_event_schema): "
+                "a record is not changed by a declaration; if the record is wrong, remove it (DELETE FROM domainc_legacy_event_schema) and open the database again"
+                % (recorded, " (0: it had none)" if recorded == 0 else "", declared)
+            )
         return recorded
 
     def record(schema: int) -> int:
         connection.execute("INSERT INTO domainc_legacy_event_schema (id, schema) VALUES (1, ?)", (schema,))
         return schema
+
+    if declared is not None:
+        if not 1 <= declared <= k:
+            raise ValueError("legacy_event_schema = %d is not one of the event schemas this layer knows (1 to %d)" % (declared, k))
+        return record(declared)
 
     # the database knew no other schema: the events stored without one are in schema 1
     only_schema_one = all(v == 1 for v in known) if known else k == 1
@@ -224,7 +238,7 @@ def _legacy_event_schema(connection: Connection, known: Sequence[int], k: int, f
     candidates = [schema for schema in range(1, k + 1) if all(fits(value, schema) for value in stored)]
     raise ValueError(
         "the database has events stored without an event schema (written before a layer that declares the event schemas used it), and which schema they were written in is not known: "
-        + "this layer knows schemas 1 to %d, and the database %s. Declare it. " % (k, "recorded none" if not known else "recorded " + ", ".join(str(v) for v in known))
+        + "this layer knows schemas 1 to %d, and the database %s. Declare it with legacy_event_schema in domainc.toml. " % (k, "recorded none" if not known else "recorded " + ", ".join(str(v) for v in known))
         + (
             "No schema can read the first %d of them." % len(stored)
             if not candidates
