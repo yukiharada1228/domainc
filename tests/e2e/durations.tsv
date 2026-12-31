@@ -10,7 +10,7 @@
 # TestRuntimeConformance, TestStoredEventSchemas and TestEventSchemasWarning
 # from CI run 52891497887 (PR #345), same environment; TestSagaRunner,
 # TestProjectSaga and TestSagaTwoInFlight measured locally (ADR-0067 stages
-# 3c to 4), not in CI.
+# 3c to 5), not in CI.
 # macOS is the environment with the least room: ubuntu-latest runs 4
 # processes. The same runner type can be about 1.5 times slower from one run
 # to another; the shares still hold.
@@ -63,7 +63,7 @@ TestRustFacadeErgonomics	6.41
 TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
 TestSagaRunner	64.00
-TestSagaTwoInFlight	67.00
+TestSagaTwoInFlight	81.40
 TestSarifDiagnostics	0.46
 TestSqliteAdapters	340.99
 TestStoredEventSchemas	83.46

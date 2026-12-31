@@ -1,4 +1,4 @@
-// Replays the traces of the model of driving a saga (ADR-0067 stages 3d and 4,
+// Replays the traces of the model of driving a saga (ADR-0067 stages 3d to 5,
 // `domainc testgen --runtime` on a saga) against the compiled layers that
 // drive it, and compares the saga store after every step with the model's.
 //
@@ -16,6 +16,10 @@
 // ("crashAt": its sequence), or with the other process delivering everything
 // between reading the feed and recording ("interrupt"). After every step, no
 // input id (so no event of the feed) is recorded twice in the saga store.
+// Stage 5: two feeds ("feed": "parts", or "timer", whose events are the
+// timeouts the timer's `fired` is translated to), each with its own
+// checkpoint; a send marked "race" lets the other process deliver the timer
+// feed before the runner records the result.
 // Prints one JSON line per trace ("ok" or the first difference) and a summary.
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -38,7 +42,7 @@ function canonical(v) {
 }
 const show = (v) => JSON.stringify(canonical(v));
 class Mismatch extends Error {}
-const FEED = "parts";
+const FEEDS = ["parts", "timer"];
 
 const fixtures = JSON.parse(readFileSync(fixturesPath, "utf8"));
 let failed = 0;
@@ -69,26 +73,27 @@ for (const [t, trace] of fixtures.traces.entries()) {
       if (show(got) !== show({ commandId: want.commandId, command: want.command }))
         throw new Mismatch(`sent ${show(got)}; the model sends ${show({ commandId: want.commandId, command: want.command })}`);
       if (want.interrupt !== undefined) await runners[want.interrupt].runOnce(sagaId);
+      if (want.race !== undefined) await runners[want.race].deliver("timer", sources.timer, translate);
       if (want.crash === true) throw new Error("crashed after the participant recorded the command");
       return want.answer;
     },
   };
   for (let p = 0; p < fixtures.processes; p++) runners.push(createSagaRunner(gateway, stores[p].store, stores[p].checkpoints));
-  // the participant feed
-  const feed = [];
+  // the feeds
+  const feeds = Object.fromEntries(FEEDS.map((f) => [f, []]));
   let crashAt;
   let interruptBy;
-  const source = {
+  const sources = Object.fromEntries(FEEDS.map((f) => [f, {
     async sagaChangesSince(sequence) {
-      const read = feed.filter((c) => c.sequence > sequence);
+      const read = feeds[f].filter((c) => c.sequence > sequence);
       if (interruptBy !== undefined) {
         const q = interruptBy;
         interruptBy = undefined;
-        await runners[q].deliver(FEED, source, translate);
+        await runners[q].deliver(f, sources[f], translate);
       }
       return read;
     },
-  };
+  }]));
   function translate(event, change) {
     if (crashAt !== undefined && change.sequence === crashAt) throw new Error("crashed while delivering");
     if (event === null) return undefined;
@@ -117,13 +122,13 @@ for (const [t, trace] of fixtures.traces.entries()) {
         }
         if (queue.length > 0) throw new Mismatch(`the model also sends ${show(queue)}`);
       } else if (step.op === "emit") {
-        feed.push({ sequence: step.sequence, aggregateId: step.aggregateId, sagaId: step.sagaId, version: step.version, events: step.events });
+        feeds[step.feed].push({ sequence: step.sequence, aggregateId: step.aggregateId, sagaId: step.sagaId, version: step.version, events: step.events });
       } else if (step.op === "deliver") {
-        if (step.lose === true) await stores[step.proc].checkpoints.save(`saga-feed:${FEED}`, 0);
+        if (step.lose === true) await stores[step.proc].checkpoints.save(`saga-feed:${step.feed}`, 0);
         crashAt = step.crashAt;
         interruptBy = step.interrupt;
         try {
-          const r = await runner.deliver(FEED, source, translate);
+          const r = await runner.deliver(step.feed, sources[step.feed], translate);
           result = { changes: r.changes, recorded: r.recorded, checkpoint: r.checkpoint, sagas: r.sagas };
         } catch (e) {
           if (e instanceof Mismatch) throw e;

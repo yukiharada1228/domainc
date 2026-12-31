@@ -1,4 +1,4 @@
-"""Replays the traces of the model of driving a saga (ADR-0067 stages 3d and 4)
+"""Replays the traces of the model of driving a saga (ADR-0067 stages 3d to 5)
 against the generated Python layers that drive it: the twin of
 saga_conformance.mjs (same fixtures, same output).
 
@@ -10,7 +10,7 @@ import os
 import sys
 import tempfile
 
-FEED = "parts"
+FEEDS = ("parts", "timer")
 
 
 class Mismatch(Exception):
@@ -77,6 +77,8 @@ def main() -> int:
                     raise Mismatch("sent %s; the model sends %s" % (show(got), show(expected)))
                 if "interrupt" in want:
                     runners[want["interrupt"]].run_once(saga_id)
+                if "race" in want:
+                    runners[want["race"]].deliver("timer", sources["timer"], translate)
                 if want.get("crash") is True:
                     raise RuntimeError("crashed after the participant recorded the command")
                 return want["answer"]
@@ -84,20 +86,23 @@ def main() -> int:
         gateway = Gateway()
         for p in range(fixtures["processes"]):
             runners.append(app.create_saga_runner(gateway, stores[p].store, stores[p].checkpoints))
-        # the participant feed
-        feed = []
+        # the feeds
+        feeds = {f: [] for f in FEEDS}
         ctl = {"crash_at": None, "interrupt": None}
 
         class Source:
+            def __init__(self, name):
+                self.name = name
+
             def saga_changes_since(self, sequence):
-                read = [c for c in feed if c.sequence > sequence]
+                read = [c for c in feeds[self.name] if c.sequence > sequence]
                 if ctl["interrupt"] is not None:
                     q = ctl["interrupt"]
                     ctl["interrupt"] = None
-                    runners[q].deliver(FEED, source, translate)
+                    runners[q].deliver(self.name, self, translate)
                 return read
 
-        source = Source()
+        sources = {f: Source(f) for f in FEEDS}
 
         def translate(event, change):
             if ctl["crash_at"] is not None and change.sequence == ctl["crash_at"]:
@@ -133,14 +138,14 @@ def main() -> int:
                     if queue:
                         raise Mismatch("the model also sends %s" % show(queue))
                 elif step["op"] == "emit":
-                    feed.append(Change(step["sequence"], step["aggregateId"], step["sagaId"], step["version"], step["events"]))
+                    feeds[step["feed"]].append(Change(step["sequence"], step["aggregateId"], step["sagaId"], step["version"], step["events"]))
                 elif step["op"] == "deliver":
                     if step.get("lose") is True:
-                        stores[step["proc"]].checkpoints.save("saga-feed:" + FEED, 0)
+                        stores[step["proc"]].checkpoints.save("saga-feed:" + step["feed"], 0)
                     ctl["crash_at"] = step.get("crashAt")
                     ctl["interrupt"] = step.get("interrupt")
                     try:
-                        r = runner.deliver(FEED, source, translate)
+                        r = runner.deliver(step["feed"], sources[step["feed"]], translate)
                         result = {"changes": r.changes, "recorded": r.recorded, "checkpoint": r.checkpoint, "sagas": list(r.sagas)}
                     except Mismatch:
                         raise
