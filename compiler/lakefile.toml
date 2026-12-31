@@ -85,5 +85,9 @@ name = "Payment"
 srcDir = "../examples/checkout"
 
 [[lean_lib]]
+name = "Timer"
+srcDir = "../examples/checkout"
+
+[[lean_lib]]
 name = "Checkout"
 srcDir = "../examples/checkout"

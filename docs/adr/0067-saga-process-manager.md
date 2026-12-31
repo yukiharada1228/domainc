@@ -83,6 +83,7 @@ ADR-0064 §1 は純粋性を譲らないと決めた。この ADR は、その�
    - 3c: 参加する集約のイベントを相関で Saga に届けること、Saga のストアの SQLite のアダプタ。
    - 3d: プロジェクト側の `[[saga]]`、生成した層とモデルの対応の検査（トレース）。3c の着手時に、3c を 2 つに分けた。
 4. 対応の検査を広げる（段階 3 の完了後に加えた）。段階 3d の主張の範囲に残った 3 つの穴を埋める: SQLite の Saga のストアとチェックポイントもトレースで照合する、`deliver` をトレースに入れる、結果を待つコマンドが同時に 2 つ以上ある例を加えて送る順序を見えるようにする。期限（タイムアウト）は、案と既定案を書くところまでとする。
+5. 期限を案 B（タイマーという参加する集約）で実装する（段階 4 の追認後に加えた）。タイマーの例、Checkout の期限の予約と取り消し、2 つの feed（参加する集約とタイマー）を別々のチェックポイントで配達すること、返信と期限切れの競合をトレースに入れる。Saga のモデルと既存の定理は変えない。
 各段階で ADR を改訂し、所有者の追認を受けてから次へ進む。
 
 ## 段階 1 の実装（2026-12-30。同日、所有者が追認）
@@ -288,6 +289,61 @@ ADR-0064 §1 は純粋性を譲らないと決めた。この ADR は、その�
 - 期限の実装（上の案）。
 - 複数のスレッド・プロセスから同時に SQLite に書き込む競合の検査。
 - 参加する集約のイベントストア（`sagaChangesSince`）をトレースに入れること。
+
+## 段階 5 の実装（2026-12-31。2027-01-01 に所有者が追認）: 期限（案 B: タイマーという参加する集約）
+段階 4 の既定案のとおり、期限を案 B で実装した。Saga は期限の予約を、タイマーという参加する集約へのコマンドとして出す。期限が来たらタイマーが相関つきのイベント `fired` を追記し、`deliver` が利用者の `translate` を通して期限切れの事実（Checkout の `timedOut`）として届ける。Saga のモデル（`Saga`・`SagaRuntime`）と既存の定理、生成器の公開 API は変えていない。
+
+### 時刻はどこから入るか
+- **期限の時刻**は、Saga の入力（Checkout の `placed` の `deadline`）として入り、予約のコマンド `schedule (deadline, due)` の引数としてタイマーに渡る。
+- **いまの時刻**は、タイマーへのコマンド `fire (deadline, now)` の引数 `now` として入る。`fire` を出すのは domainc の外のもの（cron、スケジューラ）で、生成の対象にしない。
+- `react` は時刻を問い合わせない。§1 の「時間は入力」のまま、時刻は 2 つの経路（Saga の入力とタイマーのコマンドの引数）でしか入らない。
+
+### 加えたもの
+| 対象 | 内容 |
+|---|---|
+| `examples/checkout/Timer.lean` | 参加する集約 Timer。コマンドは `schedule (deadline due)`・`cancel (deadline)`・`fire (deadline now)`、イベントは `scheduled`・`cancelled`・`fired`。`fire` は、予約があり、期限が来ていて（`due ≤ now`）、取り消されておらず、まだ発火していないときだけ受理する。予約の時刻の名前は `due`（`at` は Lean の予約語） |
+| `examples/checkout/Checkout.lean` | `placed` で引当・仮押さえと一緒に `timer.schedule` を出す。決着したら（完了でも断念でも、期限切れによる断念でも）`timer.cancel` を出す。タイマーへのコマンドの結果は状態を変えない（取り消しの拒否は、タイマーがすでに発火したことを意味する）。取り消しは補償ではない（`compensation` は `none`） |
+| `compiler/DomainC/SagaGen.lean` | トレースに 2 つ目の feed `timer` を加えた（下記） |
+| `tests/differential/saga_conformance.mjs` / `.py` | feed ごとに `sagaChangesSince` を演じ、`deliver(feed, …)` をその feed のチェックポイントで実行する。送信の `race` で、もう一方のプロセスにタイマーの feed を配達させる |
+
+### Checkout の形の変化（段階 4 との互換）
+- 入力 `placed` に `deadline` が加わり（5 つの引数）、状態に `deadline` が加わり、コマンドの型に `timer` の場合が加わった。段階 4 で生成した Checkout の層・フィクスチャ・Saga のストアの中身とは互換がない（Checkout は段階 4 で加えた例で、利用者はいない）。生成器の公開 API（ポート、`createSagaRunner`、`deliver`、SQLite のスキーマ）は変わっておらず、既存の SQLite ファイルはそのまま開ける。
+- Fulfillment とプロジェクト側の Saga の形は変わらない。
+
+### 例で証明したこと
+| 定理 | 内容 |
+|---|---|
+| `Checkout.compensates`・`terminates` | 証明し直した（不変条件を、「各相で何が受理されていないか」と「決着したら取り消しを出した」の形に改めた） |
+| `release_accepted`・`cancelHold_accepted` | 変わらない（段階 4 のまま） |
+| `timedOut_after_completed` | 完了したあとに届いた `timedOut` は、構成（状態・未着・発行・受理）を変えない（`feed cfg .timedOut = cfg`） |
+| `timedOut_gives_up_only_unsettled` | `timedOut` が状態を変えるなら、元の状態は決着しておらず、結果は断念である |
+| `timer_cancelled` | 到達できるすべての構成で、決着したら `timer.cancel` を出している |
+| `compensation_timer` | タイマーへのコマンドに補償はない |
+| `deadline_fires_once` | Checkout が予約した期限は高々 1 回しか発火しない（`fire` が受理されたあと、どのイベントが追記されても、同じ期限の `fire` は拒否される）。Timer の `fire_at_most_once` から |
+| `deadline_cancelled_no_fire` | Checkout の出す取り消しが受理されたら、その期限は発火しない（あとに何が追記されても）。Timer の `fire_after_cancel` から |
+| `deadline_not_early` | Checkout の出す予約が受理されたら、`now < deadline` の `fire` は拒否される（あとに何が追記されても）。Timer の `fire_not_before` から。予約がなければ `fire` はそもそも拒否される |
+Timer の定理は Checkout の定義に触れないので（`E_UNRELATED_STATEMENT`）、Checkout の予約・取り消しについての定理として `safety` に登録した。
+
+### 2 つの feed と、返信と期限切れの競合（トレース）
+- **feed**: 参加する集約の feed（`parts`）とタイマーの feed（`timer`）を、別々のチェックポイント `saga-feed:<feed>` で配達する（生成した `deliver` は段階 3c から feed ごとのチェックポイントを使っている）。`emit` と `deliver` の 3 回に 1 回がタイマーの feed。タイマーの追記のイベントは、事実のうちデータを持たないもの（例では `timedOut`。利用者の `translate` が `fired` を写したものにあたる）。事実の ID は段階 4 のまま `<feed>/<集約の ID>/<版>`。
+- **手**: タイマーの feed でも、チェックポイントの喪失・クラッシュ・並行の配達が起こる。送信の新しい計画 `race`: 参加する集約がコマンドを記録したあと、駆動する層が結果を記録する前に、もう一方のプロセスがタイマーの feed を配達する。期限切れが先に記録されれば、結果の記録は版の衝突になり、読み直して続ける。どちらが先でも、モデル（段階 2 の `recordFact` と `recordReply`）と一致することを照合する。
+- **フィクスチャに現れること**（Checkout）: タイマーの追記と配達、タイマーのチェックポイントの喪失のあとの配達、完了したあとに届いた期限切れ（`timer.after_completed`）、返信と期限切れの競合で期限切れが記録されたもの（`send.race.recorded`）。e2e がこれらの件数が 0 でないことを確かめる。
+
+### 検証
+- `domainc check --entry Domain.Checkout`: `saga.*`、`safety`（上の定理を含む）、`runtime.saga.*` がすべて証明済み。
+- e2e `TestSagaTwoInFlight`: トレースを、TypeScript の 2 つのバックエンドと Python で、メモリ上と SQLite の両方で再生し、失敗 0。段階 4 の変異に加えて、次を両言語で検出する: **2 つの feed が 1 つのチェックポイントを共有する** `deliver`（TypeScript はメモリ上、Python は SQLite）、**決着したあとに `timer.cancel` を出さない** Saga のコード（生成した `react` から `cancelTimerCmd` の呼び出しを除く。モデル側では `timer_cancelled` が、この性質を証明している）。
+- e2e `TestSagaRunner`（Fulfillment）と `TestProjectSaga`: 2 つの feed と `race` を含むトレースで、段階 3d・4 の変異を引き続き検出する。
+
+### 主張の範囲
+- 生成した層・アダプタについては、段階 4 と同じく**検査であって証明ではない**。
+- **タイマーを動かすもの**（期限の来た予約を見つけて `fire` を出す cron やスケジューラ）は対象外。`fire` が出されなければ期限切れは届かない（`saga.terminates` は「行き詰まらない」ことで、期限切れが届くことは主張しない）。時計の正しさ・遅れも対象外。
+- タイマーの feed はトレースでは道具が演じる。タイマーのイベントストア・`translate`（`fired` から `timedOut` への写し）は利用者のコードで、検証しない。
+- タイマーを参加する集約として生成するかどうか（タイマーの層の生成）は、段階 4 の既定案のとおり、利用例が集まってから別に決める。
+
+### 段階 5 でしていないこと
+- タイマーを動かすもの（cron など）の生成。
+- 複数のスレッド・プロセスから同時に SQLite に書き込む競合の検査（段階 4 から残っている）。
+- 参加する集約・タイマーのイベントストア（`sagaChangesSince`）をトレースに入れること（段階 4 から残っている）。
 
 ## 主張の範囲（重要）
 - **分離性（Isolation）はない**。Saga の途中の状態（引当は済んだが注文は未確定）は、ほかの処理とクエリから見える。集約をまたぐ不変条件は、途中では成り立たない。成り立たせたい場合は、利用者が「確定前」を表す状態（セマンティックロック）を集約の仕様に書く。

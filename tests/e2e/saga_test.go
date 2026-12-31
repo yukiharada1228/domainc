@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -147,12 +148,12 @@ func TestSagaRunner(t *testing.T) {
 	}
 	// the replay detects a runner that departs from the model
 	checkSagaMutations(t, ws, runners, []sagaMutation{
-		{"command ids in another order", "ts_default/dist/application/saga_runner.js", [][2]string{{"return `${sagaId}/${c.input}/${c.index}`;", "return `${sagaId}/${c.index}/${c.input}`;"}}, "typescript default"},
-		{"command ids in another order", "fulfillment_py/application/saga_runner.py", [][2]string{{`return "%s/%d/%d" % (saga_id, c.input, c.index)`, `return "%s/%d/%d" % (saga_id, c.index, c.input)`}}, "python"},
-		{"no reading again after a refused record", "ts_default/dist/application/saga_runner.js", [][2]string{{"else {\n                stream = await this.store.load(sagaId);", "else {\n                return { sent, recorded, retry: false, view: v };"}}, "typescript default"},
-		{"no reading again after a refused record", "fulfillment_py/application/saga_runner.py", [][2]string{{"else:\n                stream = self._store.load(saga_id)", "else:\n                return RunResult(sent, recorded, False, v)"}}, "python"},
-		{"every result recorded as accepted", "ts_default/dist/application/saga_runner.js", [][2]string{{`domain.reply(next.command, delivery === "accepted")`, `domain.reply(next.command, true)`}}, "typescript default"},
-		{"every result recorded as accepted", "fulfillment_py/application/saga_runner.py", [][2]string{{`domain.reply(nxt.command, delivery == "accepted")`, `domain.reply(nxt.command, True)`}}, "python"},
+		{"command ids in another order", "ts_default/dist/application/saga_runner.js", [][2]string{{"return `${sagaId}/${c.input}/${c.index}`;", "return `${sagaId}/${c.index}/${c.input}`;"}}, "typescript default", false},
+		{"command ids in another order", "fulfillment_py/application/saga_runner.py", [][2]string{{`return "%s/%d/%d" % (saga_id, c.input, c.index)`, `return "%s/%d/%d" % (saga_id, c.index, c.input)`}}, "python", false},
+		{"no reading again after a refused record", "ts_default/dist/application/saga_runner.js", [][2]string{{"else {\n                stream = await this.store.load(sagaId);", "else {\n                return { sent, recorded, retry: false, view: v };"}}, "typescript default", false},
+		{"no reading again after a refused record", "fulfillment_py/application/saga_runner.py", [][2]string{{"else:\n                stream = self._store.load(saga_id)", "else:\n                return RunResult(sent, recorded, False, v)"}}, "python", false},
+		{"every result recorded as accepted", "ts_default/dist/application/saga_runner.js", [][2]string{{`domain.reply(next.command, delivery === "accepted")`, `domain.reply(next.command, true)`}}, "typescript default", false},
+		{"every result recorded as accepted", "fulfillment_py/application/saga_runner.py", [][2]string{{`domain.reply(nxt.command, delivery == "accepted")`, `domain.reply(nxt.command, True)`}}, "python", false},
 	})
 }
 
@@ -163,6 +164,10 @@ func TestSagaRunner(t *testing.T) {
 // runner that sends the last pending command first is detected, as are a
 // `deliver` that numbers the events of an append wrongly and a SQLite
 // checkpoint store that does not move the checkpoint.
+// Stage 5: the checkout books its deadline with the Timer participant and
+// cancels it once decided; the timeout arrives as the timer feed, delivered
+// with its own checkpoint, sometimes racing a result. Detected too: one
+// checkpoint for both feeds, and a saga that does not cancel the deadline.
 func TestSagaTwoInFlight(t *testing.T) {
 	root := repoRoot(t)
 	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
@@ -196,7 +201,11 @@ func TestSagaTwoInFlight(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"saga.terminates", "saga.compensates", "saga.compensation_accepted.release",
-		"saga.compensation_accepted.cancel_hold", "runtime.saga.exec_sound", "runtime.saga.compensates_stored"} {
+		"saga.compensation_accepted.cancel_hold", "runtime.saga.exec_sound", "runtime.saga.compensates_stored",
+		// stage 5: the deadline (option B: the Timer participant)
+		"safety.Domain.Checkout.timedOut_after_completed", "safety.Domain.Checkout.timedOut_gives_up_only_unsettled",
+		"safety.Domain.Checkout.timer_cancelled", "safety.Domain.Checkout.deadline_fires_once",
+		"safety.Domain.Checkout.deadline_cancelled_no_fire", "safety.Domain.Checkout.deadline_not_early"} {
 		if !proved[id] {
 			t.Errorf("the checkout manifest lacks the proved obligation %s (%v)", id, proved)
 		}
@@ -206,6 +215,7 @@ func TestSagaTwoInFlight(t *testing.T) {
 	}
 	fixtures := filepath.Join(ws, "fx", "checkout.saga.fixtures.json")
 	checkSagaFixtures(t, fixtures)
+	checkTimerFixtures(t, fixtures)
 	// two commands await their results at once somewhere in the traces
 	var fx struct {
 		Traces []struct {
@@ -236,21 +246,50 @@ func TestSagaTwoInFlight(t *testing.T) {
 		}
 	}
 	checkSagaMutations(t, ws, runners, []sagaMutation{
-		{"the last pending command sent first", "ts_default/dist/application/saga_runner.js", [][2]string{{"const next = v.pending[0];", "const next = v.pending[v.pending.length - 1];"}}, "typescript default"},
-		{"the last pending command sent first", "checkout_py/application/saga_runner.py", [][2]string{{"nxt = v.pending[0]", "nxt = v.pending[-1]"}}, "python"},
-		{"events of an append numbered alike", "ts_default/dist/application/saga_runner.js", [][2]string{{"change.version + i + 1", "change.version + 1"}}, "typescript default"},
-		{"events of an append numbered alike", "checkout_py/application/saga_runner.py", [][2]string{{"change.version + i + 1", "change.version + 1"}}, "python sqlite"},
-		{"a SQLite checkpoint that does not move", "ts_default/dist/adapters/gateways/sqlite_checkpoint_store.js", [][2]string{{"DO UPDATE SET sequence = excluded.sequence", "DO NOTHING"}}, "typescript default sqlite"},
-		{"a SQLite checkpoint that does not move", "checkout_py/adapters/gateways/sqlite_checkpoint_store.py", [][2]string{{"DO UPDATE SET sequence = excluded.sequence", "DO NOTHING"}}, "python sqlite"},
+		{"the last pending command sent first", "ts_default/dist/application/saga_runner.js", [][2]string{{"const next = v.pending[0];", "const next = v.pending[v.pending.length - 1];"}}, "typescript default", false},
+		{"the last pending command sent first", "checkout_py/application/saga_runner.py", [][2]string{{"nxt = v.pending[0]", "nxt = v.pending[-1]"}}, "python", false},
+		{"events of an append numbered alike", "ts_default/dist/application/saga_runner.js", [][2]string{{"change.version + i + 1", "change.version + 1"}}, "typescript default", false},
+		{"events of an append numbered alike", "checkout_py/application/saga_runner.py", [][2]string{{"change.version + i + 1", "change.version + 1"}}, "python sqlite", false},
+		{"a SQLite checkpoint that does not move", "ts_default/dist/adapters/gateways/sqlite_checkpoint_store.js", [][2]string{{"DO UPDATE SET sequence = excluded.sequence", "DO NOTHING"}}, "typescript default sqlite", false},
+		{"a SQLite checkpoint that does not move", "checkout_py/adapters/gateways/sqlite_checkpoint_store.py", [][2]string{{"DO UPDATE SET sequence = excluded.sequence", "DO NOTHING"}}, "python sqlite", false},
+		// stage 5: the two feeds share one checkpoint
+		{name: "one checkpoint for both feeds", file: "ts_default/dist/application/saga_runner.js", edits: [][2]string{{"const key = `saga-feed:${feed}`;", "const key = `saga-feed:parts`;"}}, who: "typescript default"},
+		{name: "one checkpoint for both feeds", file: "checkout_py/application/saga_runner.py", edits: [][2]string{{"key = \"saga-feed:\" + feed", "key = \"saga-feed:parts\""}}, who: "python sqlite"},
+		// stage 5: the deadline is not cancelled once the outcome is decided
+		// (every call of cancelTimerCmd in the generated react dropped)
+		{name: "no timer.cancel after the outcome", file: "ts_default/dist/domain/checkout.js", edits: [][2]string{{`Domain_Checkout_cancelTimerCmd\(_arg\[0\]\), `, ""}}, who: "typescript default", re: true},
+		{name: "no timer.cancel after the outcome", file: "checkout_py/domain/checkout.py", edits: [][2]string{{`\(Domain_Checkout_cancelTimerCmd\(arg\[0\]\),\) \+ `, "() + "}}, who: "python", re: true},
 	})
 }
 
-// sagaMutation: an edit of a generated file that makes the runner, or an
-// adapter, depart from the model; `who` names the replay that must detect it.
+// checkTimerFixtures: the traces reach the cases of the deadline (ADR-0067
+// stage 5): the timer feed delivered, again after its checkpoint was lost, a
+// timeout delivered after the checkout completed, and a result racing a
+// timeout (the other process delivered the timer feed between the send and
+// the recording of its result).
+func checkTimerFixtures(t *testing.T, path string) {
+	t.Helper()
+	var fx struct {
+		Outcomes map[string]int `json:"outcomes"`
+	}
+	b, _ := os.ReadFile(path)
+	json.Unmarshal(b, &fx)
+	for _, k := range []string{"timer.emit", "timer.recorded", "timer.lost", "timer.after_completed", "send.race", "send.race.recorded"} {
+		if fx.Outcomes[k] == 0 {
+			t.Errorf("the checkout traces never reach %s (%v)", k, fx.Outcomes)
+		}
+	}
+}
+
+// sagaMutation: an edit of a generated file that makes the runner, an
+// adapter, or the saga's code depart from the model; `who` names the replay
+// that must detect it. With `re`, each edit is a regular expression replaced
+// everywhere (at least once); otherwise a string found exactly once.
 type sagaMutation struct {
 	name, file string
 	edits      [][2]string
 	who        string
+	re         bool
 }
 
 // checkSagaMutations: each mutation is detected by the replay of the traces.
@@ -264,6 +303,14 @@ func checkSagaMutations(t *testing.T, ws string, runners map[string]func() (stri
 		}
 		mutated := string(orig)
 		for _, e := range m.edits {
+			if m.re {
+				rx := regexp.MustCompile(e[0])
+				if !rx.MatchString(mutated) {
+					t.Fatalf("mutation %q: %q does not match %s", m.name, e[0], m.file)
+				}
+				mutated = rx.ReplaceAllLiteralString(mutated, e[1])
+				continue
+			}
 			if strings.Count(mutated, e[0]) != 1 {
 				t.Fatalf("mutation %q: %q is not in %s exactly once", m.name, e[0], m.file)
 			}
