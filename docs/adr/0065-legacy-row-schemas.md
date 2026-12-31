@@ -1,6 +1,6 @@
 # ADR-0065: 版の印のない行・版 2 の行のスキーマを決める
 
-- 状態: Proposed（2026-12-31 所有者が下の 7 項目をすべて推奨どおりに決定。実装が済んでから Accepted にする）
+- 状態: Accepted（2026-12-31）
 - 関連: ADR-0028（`event_schemas`・`upcasts`）、ADR-0057（SQLite のアダプタ）、ADR-0058（作り直し）、ADR-0062（イベントの形の移行。この ADR はその「残る制約」の 1 つめを扱う）
 
 ## 背景
@@ -12,7 +12,50 @@ ADR-0062 で、保存するイベントに保存の形の版を付けた。`even
 
 そのため、これらの行には upcast を適用せず、decider のいまの型として読む（ADR-0062「残る制約」）。古い行が残っているあいだは、イベントの型を変えられない。変えると、古い行は誤って読まれるか、読めずに失敗する。この ADR では、古い行がどのスキーマで書かれたかを決める方法を設計する。
 
-この ADR は設計と調査だけを扱い、コードは変えない。
+この ADR は、まず調査と選択肢と推奨を示し（下の「経緯」）、所有者の決定（2026-12-31、7 項目すべて推奨どおり）を受けて実装し、2026-12-31 に Accepted にした。決まったことは、すぐ下の「決定」にまとめる。
+
+## 決定（2026-12-31 に Accepted）
+### 古い行のスキーマ L
+- 版の印のない行（版 1）と版 2 の行は、ファイルごとに 1 つのスキーマ L で書かれたとみなす（版 1 と版 2 を分けない）。
+- `event_schemas` を宣言したドメインの層の、生成する SQLite のストアは、開いたときに、指紋の照合と同じトランザクションの中で L を決め、表 `domainc_legacy_event_schema(id INTEGER PRIMARY KEY CHECK (id = 1), schema INTEGER NOT NULL)` に記録する。
+  1. 記録があれば、それを使う。`legacy_event_schema` の宣言が記録と違えば、開くのを拒否する（記録が 0 のときも同じ）。上書きの設定は作らない。
+  2. 記録がなく、宣言があれば、宣言を記録する。
+  3. どちらもなく、この層が開く前にファイルが知っていたスキーマが 1 だけ（指紋の記録が版 1 だけ、または記録がなく層の版 k が 1）なら、L = 1 を記録する。
+  4. それ以外で古い行がなければ、L = 0（古い行なし）を記録する。古い行があるかは、`json_type(data, '$.v')`・`json_extract` で調べる（TypeScript と Python で JSON の空白が違うため）。
+  5. それ以外は拒否し、何も記録しない。例外の文言で宣言を求め、古い行の最初の 1000 件を読めるスキーマを候補として示す（選択肢 D を診断にだけ使う）。
+- 読むとき: 古い行は L 番目のスキーマの形で読み（版 2 はそのスキーマのプレーンな JSON、版 1 はそのスキーマの型の façade の codec。codec のないドメインはプレーンな JSON）、upcast を L → … → k の順に適用する。版 3 の読み方は変えない。L = 0 のファイルで古い行を読むと拒否する。古いスキーマの型の codec は、upcast の引数の型として façade に出るので、新しく生成するものはない。
+- `event_schemas` を宣言しないドメインの層（k = 0）は、何も変えない。
+
+### 宣言
+- `domainc.toml` の `[[domain]]` の `legacy_event_schema = N`（Registry の Entry では `legacyEventSchema`）。`event_schemas` がない、1 未満、`event_schemas` の数を超える場合は設定の読み込みで、decider の版 k を超える場合は `generate --arch clean` で、エラーにする。
+- 生成物の `main` に `LEGACY_EVENT_SCHEMA` として埋め込む。
+
+### 利用者のアダプタと検査の道具（任意）
+- ポートの形は変えない。`main` が `storedEventCodecFor(L)` / `decode_stored_event(stored, L)` を公開する。既定の `storedEventCodec` / `decode_stored_event(stored)` は、宣言した L、なければ k で読む。
+- 静的な `checkEventSchemas` / `check_event_schemas` に、省略できる引数（宣言、試しに読む関数、決め方を受け取る関数）を足した。
+- 検査の道具: `StoreSet` の任意の `legacyEventSchema` / `legacy_event_schema`、検査 `eventSchemas.legacy`、この検査だけの `checkLegacyEventSchema` / `check_legacy_event_schema`。
+
+### 診断
+- `sqliteStores` / `sqlite_stores` は、L と決め方（`"recorded"`・`"declared"`・`"inferred"`・`"none"`）を `legacyEventSchema` / `legacy_event_schema` として返す。`checkStoredEvents` / `check_stored_events` は、2 つ目の引数に渡すと、結果に含める。
+- 警告 `W_EVENT_SCHEMAS_MISSING` の文言で、型を変える前に `event_schemas` を宣言するよう勧める（そうすれば L = 1 が自動で記録される）。
+
+### 誤りの回復
+- 保存済みのイベントは書き換えない。L が誤っていたときは、層を止め、記録を消して（`DELETE FROM domainc_legacy_event_schema;`）、正しい `legacy_event_schema` を宣言して開き直し、`checkStoredEvents` で確かめてから Read Model を作り直す（手引き）。
+
+### 証明との関係
+- Lean のモデルと定理は変えていない。L が正しければ、古い行は「スキーマ L の版 3 の行」と同じに扱われ、ADR-0062 の upcast の互換性・正当性の定理の前提（スキーマの混ざった履歴）に含まれる。「保存された値が本当にスキーマ L で書かれたこと」は証明できない（記録・宣言・推定の前提）。
+
+### 残る制約
+- 古い行に 2 つ以上のスキーマが混ざったファイル（宣言する前に型を変えた）は、どの L でも一部を読めない。読めない集約は `checkStoredEvents` に載る（選択肢 E は採らない）。
+- この ADR より前に生成した層は、L の表を見ない。同じ版を知っていれば開けて、古い行をいまの型で読む（古い層に戻すこと、2 つの版の層を同時に動かすことは、ADR-0062 と同じく範囲外）。
+- 推定は、ファイルが知っていたスキーマが 1 だけのときに限る。domainc の更新・宣言・型の変更を同時に行った場合は、宣言が要る。
+
+### 実装と検証
+- 実装: #343（生成する SQLite のストアでの記録と読み方）、#344（設定 `legacy_event_schema`、利用者向けの codec、検査の道具）、診断と文書（この ADR を Accepted にした PR）。
+- e2e（TypeScript と Python で同じ結果）: `TestStoredEventSchemas`（推定、拒否、宣言、記録との食い違い、版 1 の行を並べ替えた型へ正しく読む、2 つの言語、推定の条件を外す変異の検出、`checkStoredEvents` の L と決め方）、`TestStoredEventShapeChanges`（宣言しない層は変わらない）、`TestSqliteAdapters`（`eventSchemas.legacy` と、宣言と記録を比べない変異の検出）、`TestEventSchemasWarning`（警告の文言）、`internal/config` の単体テスト。
+
+## 経緯
+以下は、Accepted に至るまでの調査、選択肢、推奨、決定の記録である。上の「決定」と食い違うところは、上が優先する。
 
 ## 調査（2026-12-30 時点の develop）
 ### 読み方
@@ -111,7 +154,7 @@ ADR-0062 で、保存するイベントに保存の形の版を付けた。`even
 
 実装は、下の「実装の分け方」の 1〜3 の順に進める。状態は、3 が済んでから Accepted にする。
 
-## 実装の分け方（決定に従う）
+## 実装の分け方（決定に従う。→ #343・#344 と、この ADR を Accepted にした PR で実装した）
 1. **生成する SQLite のストアでの記録と読み方**（TypeScript と Python）: 表 `domainc_legacy_event_schema`、開くときの決め方（推定と拒否）、L を閉じ込めた codec、古い行への upcast。codec のあるドメインでは、古いスキーマの型の fixture の値の形式の codec を生成する（必要かどうかを、まずここで確かめる）。
 2. **設定 `legacy_event_schema`**: `internal/config`・ワーカー・生成物の定数、宣言と記録の食い違いの拒否、利用者向けの codec の作り方、検査の道具の任意の口。
 3. **診断と文書**: `checkStoredEvents` の L、`W_EVENT_SCHEMAS_MISSING` の文言、手引き（順序、回復の手順）。ADR-0062 の「残る制約」の更新と、この ADR の Accepted。

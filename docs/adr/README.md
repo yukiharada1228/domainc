@@ -66,6 +66,6 @@
 | [0062](0062-event-schema-migration.md) | イベントの形の移行（保存済みのイベントを、形が変わった仕様でどう読むか） | Accepted |
 | [0063](0063-ci-gmp-cache.md) | CI で GMP のビルド結果をキャッシュする | Accepted |
 | [0064](0064-ddd-trilemma-purity-first.md) | ドメインモデルの純粋性・完全性・性能のトリレンマに対する立場（純粋性を優先し、完全性は集約の範囲で保証する） | Accepted |
-| [0065](0065-legacy-row-schemas.md) | 版の印のない行・版 2 の行のスキーマを決める | Proposed（方式は決定済み） |
+| [0065](0065-legacy-row-schemas.md) | 版の印のない行・版 2 の行のスキーマを決める | Accepted |
 | [0066](0066-saga-orchestrator-as-decider.md) | Saga の進行役を Decider として書く（判断は証明の範囲、配信は範囲の外） | Accepted |
 | [0067](0067-saga-process-manager.md) | 複数の集約の連携（Saga）を、純粋なプロセスマネージャとしてモデル化し、生成する | Accepted |

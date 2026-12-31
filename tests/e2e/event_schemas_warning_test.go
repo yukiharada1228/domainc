@@ -43,6 +43,7 @@ func TestEventSchemasWarning(t *testing.T) {
 			Diagnostics []struct {
 				Code     string `json:"code"`
 				Severity string `json:"severity"`
+				Message  string `json:"message"`
 			} `json:"diagnostics"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil {
@@ -52,6 +53,10 @@ func TestEventSchemasWarning(t *testing.T) {
 			if d.Code == "W_EVENT_SCHEMAS_MISSING" {
 				if d.Severity != "warning" {
 					t.Errorf("%s: W_EVENT_SCHEMAS_MISSING has severity %q", name, d.Severity)
+				}
+				// ADR-0065: it says when to declare them
+				if !strings.Contains(d.Message, "before the event type changes") || !strings.Contains(d.Message, "schema 1") {
+					t.Errorf("%s: W_EVENT_SCHEMAS_MISSING does not say to declare the schemas before the event type changes: %s", name, d.Message)
 				}
 				return true
 			}

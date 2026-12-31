@@ -57,13 +57,13 @@ TestProofFailureRefusesGenerationAndKeepsOutputs	5.35
 TestPythonIRBackend	17.58
 TestPythonLayersStrictTypes	49.23
 TestPythonModulesStrictTypes	27.04
-TestRuntimeConformance	155.84
+TestRuntimeConformance	160.29
 TestRustFacadeErgonomics	6.41
 TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
 TestSagaRunner	64.00
 TestSarifDiagnostics	0.46
-TestSqliteAdapters	271.93
+TestSqliteAdapters	301.90
 TestStoredEventSchemas	72.16
 TestStoredEventShapeChanges	110.13
 TestSubscriptionApp	16.90

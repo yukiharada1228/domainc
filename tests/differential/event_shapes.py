@@ -76,10 +76,17 @@ else:
             out({"step": "events", "id": i, "r": attempt(lambda: [pj.to_plain(schema.EVENT, e) for e in stores.events.load(i).events])})
 
         def check() -> Any:
-            c = main.check_stored_events(stores.events)
+            # ADR-0065: the schema of the events stored without one (layers declaring event schemas)
+            legacy = getattr(stores, "legacy_event_schema", None)
+            c = main.check_stored_events(stores.events) if legacy is None else main.check_stored_events(stores.events, legacy)
             for u in c.unreadable:
                 print(u.aggregate_id + ": " + u.reason, file=sys.stderr)
-            return {"aggregates": c.aggregates, "unreadable": [u.aggregate_id for u in c.unreadable]}
+            got = getattr(c, "legacy_event_schema", None)
+            return {
+                "aggregates": c.aggregates,
+                "unreadable": [u.aggregate_id for u in c.unreadable],
+                "legacy": None if got is None else {"schema": got.schema, "decided": got.decided},
+            }
 
         out({"step": "check", "r": attempt(check)})
 
