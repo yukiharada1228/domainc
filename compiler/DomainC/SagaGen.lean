@@ -34,6 +34,13 @@ facts without data: in the examples, the timeout that the Timer's `fired`
 is translated to). A send may also race a timer delivery: the other process
 delivers the timer feed after the participant recorded the command and
 before the runner records its result (`Plan.race`).
+
+Stage 6: an `emit` also carries its events as the participant appends them
+(`stored`: `{"fact": input}`, the timer's `{"fired": …}`, or `{"other":
+null}`), and the fixtures carry the input `fired` is translated to
+(`timerInput`), so that a harness can append to the participants' generated
+event stores and let `deliver` read their `sagaChangesSince`. Sequence
+numbers skipped by an append are appends without a saga id.
 -/
 namespace DomainC.SagaGen
 open Lean DomainC DomainC.IR DomainC.Backend DomainC.Runtime
@@ -300,7 +307,9 @@ def fixtures (m : SagaArch.Model) (defs : List Def) (nTraces : Nat := 48) (len :
   -- the timer's facts: those that carry the least data (the timeout)
   let size (j : Json) : Nat := j.compress.length
   let least := facts.foldl (fun n j => min n (size j)) (size facts[0]!)
-  let timerFacts := facts.filter (size · == least)
+  -- one of them: the input the timer's `fired` is translated to (stage 6)
+  let timerFacts := (facts.filter (size · == least)).extract 0 1
+  let timerInput ← CleanArch.plainOfWire m.input timerFacts[0]!
   let mut counts : List (String × Nat) := []
   let bump (cs : List (String × Nat)) (k : String) : List (String × Nat) :=
     if cs.any (·.1 == k) then cs.map fun (a, n) => if a == k then (a, n + 1) else (a, n) else cs ++ [(k, 1)]
@@ -353,8 +362,16 @@ def fixtures (m : SagaArch.Model) (defs : List Def) (nTraces : Nat := 48) (len :
         let evJs ← evs.toList.mapM fun e => match e with
           | none => pure Json.null
           | some inp => CleanArch.plainOfWire m.input inp
+        -- stage 6: the events as the participant appends them (the harness's
+        -- event type): the timer's `fired`, a participant's event carrying a
+        -- fact, or an event that `translate` turns into nothing
+        let stored := evJs.map fun e =>
+          if e.isNull then Json.mkObj [("other", Json.null)]
+          else if fi == 1 then Json.mkObj [("fired", Json.mkObj [("deadline", Json.str agg)])]
+          else Json.mkObj [("fact", e)]
         step := step ++ [("op", Json.str "emit"), ("feed", Json.str f.name), ("sagaId", Json.str target),
-          ("aggregateId", Json.str agg), ("sequence", (seq : Nat)), ("version", (v : Nat)), ("events", Json.arr evJs.toArray)]
+          ("aggregateId", Json.str agg), ("sequence", (seq : Nat)), ("version", (v : Nat)), ("events", Json.arr evJs.toArray),
+          ("stored", Json.arr stored.toArray)]
       else if pick < 20 then
         -- `deliver`: normally; after losing the checkpoint; crashing at an
         -- append; or with the other process delivering everything between
@@ -433,7 +450,7 @@ def fixtures (m : SagaArch.Model) (defs : List Def) (nTraces : Nat := 48) (len :
         step := step ++ [("op", Json.str "other")]
       steps := steps.push (Json.mkObj (step ++ [("expect", ← expectOf m d s)]))
     traces := traces.push (Json.mkObj [("sagaId", Json.str sagaId), ("steps", Json.arr steps)])
-  return Json.mkObj [("kind", "saga"), ("entry", m.entry), ("processes", (nProc : Nat)),
+  return Json.mkObj [("kind", "saga"), ("entry", m.entry), ("processes", (nProc : Nat)), ("timerInput", timerInput),
     ("outcomes", Json.mkObj (counts.map fun (k, n) => (k, (n : Nat)))), ("traces", Json.arr traces)]
 
 end DomainC.SagaGen

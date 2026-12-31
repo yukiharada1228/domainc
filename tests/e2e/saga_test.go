@@ -47,6 +47,7 @@ func TestSagaRunner(t *testing.T) {
 	ws := t.TempDir()
 	t.Chdir(ws)
 	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	participantLayers(t, root, ws, true)
 	checkManifest := func(who, dir string) {
 		var m project.Manifest
 		mb, err := os.ReadFile(filepath.Join(dir, "domainc-manifest.json"))
@@ -177,6 +178,7 @@ func TestSagaTwoInFlight(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Fatal("python3 is required for the saga test (3.9 or later)")
 	}
+	participantLayers(t, root, ws, true)
 	for _, backend := range []string{"default", "verified"} {
 		base := filepath.Join(ws, "ts_"+backend)
 		if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--backend", backend, "--entry", "Domain.Checkout", "--out", "ts_"+backend+"/gen"); code != 0 {
@@ -259,7 +261,37 @@ func TestSagaTwoInFlight(t *testing.T) {
 		// (every call of cancelTimerCmd in the generated react dropped)
 		{name: "no timer.cancel after the outcome", file: "ts_default/dist/domain/checkout.js", edits: [][2]string{{`Domain_Checkout_cancelTimerCmd\(_arg\[0\]\), `, ""}}, who: "typescript default", re: true},
 		{name: "no timer.cancel after the outcome", file: "checkout_py/domain/checkout.py", edits: [][2]string{{`\(Domain_Checkout_cancelTimerCmd\(arg\[0\]\),\) \+ `, "() + "}}, who: "python", re: true},
+		// stage 6: the participants' generated event stores
+		{name: "sagaChangesSince lists the append at the checkpoint", file: "inventory_ts/dist/adapters/gateways/in_memory_event_store.js", edits: [][2]string{{"change.sequence > sequence", "change.sequence >= sequence"}}, who: "typescript default"},
+		{name: "sagaChangesSince lists the append at the checkpoint", file: "inventory_py/adapters/gateways/sqlite_event_store.py", edits: [][2]string{{"WHERE s.sequence > ?", "WHERE s.sequence >= ?"}}, who: "python sqlite"},
+		{name: "an append recorded with another saga id", file: "inventory_ts/dist/adapters/gateways/in_memory_event_store.js", edits: [][2]string{{"aggregateId, sagaId, version: expectedVersion", "aggregateId, sagaId: aggregateId, version: expectedVersion"}}, who: "typescript default"},
+		{name: "an append recorded with another saga id", file: "inventory_py/adapters/gateways/sqlite_event_store.py", edits: [][2]string{{"(cursor.lastrowid, saga_id)", "(cursor.lastrowid, aggregate_id)"}}, who: "python sqlite"},
+		{name: "SQLite appends not in sequence order", file: "inventory_ts/dist/adapters/gateways/sqlite_event_store.js", edits: [][2]string{{"ORDER BY s.sequence", "ORDER BY s.sequence DESC"}}, who: "typescript default sqlite"},
+		{name: "SQLite appends not in sequence order", file: "inventory_py/adapters/gateways/sqlite_event_store.py", edits: [][2]string{{"ORDER BY s.sequence", "ORDER BY s.sequence DESC"}}, who: "python sqlite"},
 	})
+}
+
+// participantLayers: the --arch clean output of the aggregate entry
+// Domain.Inventory, whose generated event stores (in memory, SQLite) are the
+// feeds the saga traces append to and `deliver` reads (ADR-0067 stage 6): the
+// Python package ws/inventory_py and, with ts, the compiled TypeScript in
+// ws/inventory_ts/dist (the working directory is ws). Generated before any
+// domainc.toml is written to ws.
+func participantLayers(t *testing.T, root, ws string, ts bool) {
+	t.Helper()
+	if ts {
+		base := filepath.Join(ws, "inventory_ts")
+		if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--entry", "Domain.Inventory", "--out", "inventory_ts/gen"); code != 0 {
+			t.Fatalf("participant typescript: %d\n%s", code, msg)
+		}
+		os.Remove(filepath.Join(base, "gen", "domainc-manifest.json"))
+		cfg, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "cleanarch", "tsconfig.json"))
+		os.WriteFile(filepath.Join(base, "tsconfig.json"), cfg, 0o644)
+		run(t, base, filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc"), "-p", filepath.Join(base, "tsconfig.json"))
+	}
+	if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--target", "python", "--entry", "Domain.Inventory", "--out", "inventory_py"); code != 0 {
+		t.Fatalf("participant python: %d\n%s", code, msg)
+	}
 }
 
 // checkTimerFixtures: the traces reach the cases of the deadline (ADR-0067
@@ -326,19 +358,22 @@ func checkSagaMutations(t *testing.T, ws string, runners map[string]func() (stri
 
 // sagaTraceRunners: replays of the saga traces on the compiled TypeScript
 // (each backend; the default one also over SQLite) and the Python package
-// (in memory and over SQLite). ADR-0067 stage 4.
+// (in memory and over SQLite). ADR-0067 stage 4. Stage 6: the feeds are the
+// event stores of the participant layers of participantLayers.
 func sagaTraceRunners(root, ws, fixtures string, ts map[string]string, pyPkg string) map[string]func() (string, error) {
 	node := func(dir string, extra ...string) func() (string, error) {
 		return func() (string, error) {
-			args := append([]string{filepath.Join(root, "tests", "differential", "saga_conformance.mjs"), filepath.Join(ws, dir, "dist"), fixtures}, extra...)
+			args := append([]string{filepath.Join(root, "tests", "differential", "saga_conformance.mjs"), filepath.Join(ws, dir, "dist"), filepath.Join(ws, "inventory_ts", "dist"), fixtures}, extra...)
 			out, err := exec.Command("node", args...).Output()
 			return string(out), err
 		}
 	}
 	python := func(extra ...string) func() (string, error) {
 		return func() (string, error) {
-			exec.Command("find", filepath.Join(ws, pyPkg), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
-			args := append([]string{"-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, pyPkg, fixtures}, extra...)
+			for _, pkg := range []string{pyPkg, "inventory_py"} {
+				exec.Command("find", filepath.Join(ws, pkg), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
+			}
+			args := append([]string{"-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, pyPkg, "inventory_py", fixtures}, extra...)
 			out, err := exec.Command("python3", args...).Output()
 			return string(out), err
 		}
@@ -392,6 +427,7 @@ func TestProjectSaga(t *testing.T) {
 	ws := t.TempDir()
 	t.Chdir(ws)
 	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	participantLayers(t, root, ws, false)
 	src, err := os.ReadFile(filepath.Join(root, "examples", "fulfillment", "Fulfillment.lean"))
 	if err != nil {
 		t.Fatal(err)
@@ -457,7 +493,7 @@ compensates = "Domain.Fulfillment.compensates"
 	fixtures := filepath.Join(ws, "fx", "shop.saga.fixtures.json")
 	checkSagaFixtures(t, fixtures)
 	for _, mode := range []string{"memory", "sqlite"} {
-		if out, err := exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, "shop_py", fixtures, mode).Output(); err != nil {
+		if out, err := exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, "shop_py", "inventory_py", fixtures, mode).Output(); err != nil {
 			t.Errorf("the project saga's layers do not follow the model's traces (%s): %v\n%s", mode, err, out)
 		}
 	}
