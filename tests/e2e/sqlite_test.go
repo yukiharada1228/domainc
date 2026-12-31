@@ -20,19 +20,32 @@ import (
 //
 // ADR-0060: one test took longest of all (384s on macOS in CI); it is split
 // so that none is heavy. TestSqliteAdapters keeps the kit, the processes
-// other than the killed ones and the mutations they detect; the killed
-// processes and the mutations they detect have tests of their own.
+// other than the killed ones and the mutations they detect on the domain
+// where mutations are tried; TestSqliteAdaptersTrickyToggle the same on the
+// other two domains; the killed processes and the mutations only they
+// detect have tests of their own, per domain and language.
 func TestSqliteAdapters(t *testing.T) {
-	sqliteAdapters(t, []string{"subscription", "tricky", "toggle"}, sqlitePart{kit: true})
+	sqliteAdapters(t, []string{"subscription"}, sqlitePart{kit: true})
+}
+
+// The kit and the processes other than the killed ones on the domain with two
+// read models (the race mutation) and on the one without read models.
+func TestSqliteAdaptersTrickyToggle(t *testing.T) {
+	sqliteAdapters(t, []string{"tricky", "toggle"}, sqlitePart{kit: true})
 }
 
 // A process killed before each of its SQL statements (one process per
-// statement, twice), in both languages, on the domain with read models.
-func TestSqliteAdaptersCrashSubscription(t *testing.T) {
-	sqliteAdapters(t, []string{"subscription"}, sqlitePart{crash: []string{"typescript", "python"}})
+// statement, twice), on the domain with read models, in TypeScript.
+func TestSqliteAdaptersCrashSubscriptionTypeScript(t *testing.T) {
+	sqliteAdapters(t, []string{"subscription"}, sqlitePart{crash: []string{"typescript"}})
 }
 
-// The same on the domain without read models.
+// The same in Python.
+func TestSqliteAdaptersCrashSubscriptionPython(t *testing.T) {
+	sqliteAdapters(t, []string{"subscription"}, sqlitePart{crash: []string{"python"}})
+}
+
+// The same on the domain without read models, in both languages.
 func TestSqliteAdaptersCrashToggle(t *testing.T) {
 	sqliteAdapters(t, []string{"toggle"}, sqlitePart{crash: []string{"typescript", "python"}})
 }
