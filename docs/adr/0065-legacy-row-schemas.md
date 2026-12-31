@@ -51,7 +51,7 @@ ADR-0062 で、保存するイベントに保存の形の版を付けた。`even
 - 推定は、ファイルが知っていたスキーマが 1 だけのときに限る。domainc の更新・宣言・型の変更を同時に行った場合は、宣言が要る。
 
 ### 実装と検証
-- 実装: #343（生成する SQLite のストアでの記録と読み方）、#344（設定 `legacy_event_schema`、利用者向けの codec、検査の道具）、診断と文書（PR3）。
+- 実装: #343（生成する SQLite のストアでの記録と読み方）、#344（設定 `legacy_event_schema`、利用者向けの codec、検査の道具）、診断と文書（この ADR を Accepted にした PR）。
 - e2e（TypeScript と Python で同じ結果）: `TestStoredEventSchemas`（推定、拒否、宣言、記録との食い違い、版 1 の行を並べ替えた型へ正しく読む、2 つの言語、推定の条件を外す変異の検出、`checkStoredEvents` の L と決め方）、`TestStoredEventShapeChanges`（宣言しない層は変わらない）、`TestSqliteAdapters`（`eventSchemas.legacy` と、宣言と記録を比べない変異の検出）、`TestEventSchemasWarning`（警告の文言）、`internal/config` の単体テスト。
 
 ## 経緯
@@ -154,7 +154,7 @@ ADR-0062 で、保存するイベントに保存の形の版を付けた。`even
 
 実装は、下の「実装の分け方」の 1〜3 の順に進める。状態は、3 が済んでから Accepted にする。
 
-## 実装の分け方（決定に従う。→ #343・#344・PR3 で実装した）
+## 実装の分け方（決定に従う。→ #343・#344 と、この ADR を Accepted にした PR で実装した）
 1. **生成する SQLite のストアでの記録と読み方**（TypeScript と Python）: 表 `domainc_legacy_event_schema`、開くときの決め方（推定と拒否）、L を閉じ込めた codec、古い行への upcast。codec のあるドメインでは、古いスキーマの型の fixture の値の形式の codec を生成する（必要かどうかを、まずここで確かめる）。
 2. **設定 `legacy_event_schema`**: `internal/config`・ワーカー・生成物の定数、宣言と記録の食い違いの拒否、利用者向けの codec の作り方、検査の道具の任意の口。
 3. **診断と文書**: `checkStoredEvents` の L、`W_EVENT_SCHEMAS_MISSING` の文言、手引き（順序、回復の手順）。ADR-0062 の「残る制約」の更新と、この ADR の Accepted。
