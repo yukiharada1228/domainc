@@ -17,7 +17,74 @@ import (
 // processes writing at once keep the stream a valid history; a process killed
 // before any of its SQL statements leaves the stores in a state the runtime
 // model reaches, and a new process carries on to the same end.
+//
+// ADR-0060: one test took longest of all (384s on macOS in CI); it is split
+// so that none is heavy. TestSqliteAdapters keeps the kit, the processes
+// other than the killed ones and the mutations they detect on the domain
+// where mutations are tried; TestSqliteAdaptersTrickyToggle the same on the
+// other two domains; the killed processes and the mutations only they
+// detect have tests of their own, per domain and language.
 func TestSqliteAdapters(t *testing.T) {
+	sqliteAdapters(t, []string{"subscription"}, sqlitePart{kit: true})
+}
+
+// The kit and the processes other than the killed ones on the domain with two
+// read models (the race mutation) and on the one without read models.
+func TestSqliteAdaptersTrickyToggle(t *testing.T) {
+	sqliteAdapters(t, []string{"tricky", "toggle"}, sqlitePart{kit: true})
+}
+
+// A process killed before each of its SQL statements (one process per
+// statement, twice), on the domain with read models, in TypeScript.
+func TestSqliteAdaptersCrashSubscriptionTypeScript(t *testing.T) {
+	sqliteAdapters(t, []string{"subscription"}, sqlitePart{crash: []string{"typescript"}})
+}
+
+// The same in Python.
+func TestSqliteAdaptersCrashSubscriptionPython(t *testing.T) {
+	sqliteAdapters(t, []string{"subscription"}, sqlitePart{crash: []string{"python"}})
+}
+
+// The same on the domain without read models, in both languages.
+func TestSqliteAdaptersCrashToggle(t *testing.T) {
+	sqliteAdapters(t, []string{"toggle"}, sqlitePart{crash: []string{"typescript", "python"}})
+}
+
+// The mutations only killed processes detect (writes that are not one
+// transaction), in TypeScript.
+func TestSqliteAdaptersCrashMutationsTypeScript(t *testing.T) {
+	sqliteAdapters(t, []string{"subscription"}, sqlitePart{crashMutations: []string{"typescript"}})
+}
+
+// The same in Python.
+func TestSqliteAdaptersCrashMutationsPython(t *testing.T) {
+	sqliteAdapters(t, []string{"subscription"}, sqlitePart{crashMutations: []string{"python"}})
+}
+
+// What a test of the SQLite gateways runs (on the domains named).
+type sqlitePart struct {
+	// the kit, the processes race, rebuild, stale and legacy, the mutations
+	// the kit or those processes detect, and the kit after restoring the
+	// sources (Python)
+	kit bool
+	// the languages in which processes are killed before each SQL statement
+	// (on the domains where that test runs)
+	crash []string
+	// the languages of the mutations the killed processes detect (crash,
+	// crash-rebuild; on the domain where mutations are tried), and then the
+	// kit after restoring the sources (Python)
+	crashMutations []string
+}
+
+func sqliteAdapters(t *testing.T, names []string, part sqlitePart) {
+	has := func(langs []string, lang string) bool {
+		for _, l := range langs {
+			if l == lang {
+				return true
+			}
+		}
+		return false
+	}
 	root := repoRoot(t)
 	data := filepath.Join(root, "tests", "e2e", "testdata", "cleanarch")
 	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
@@ -54,6 +121,9 @@ func TestSqliteAdapters(t *testing.T) {
 		{"tricky", []string{"--entry", "Tricky"}, shapes, []string{"tally", "total"}, false, true, false},
 		{"toggle", []string{"--entry", "Toggle"}, shapes, nil, true, true, false},
 	} {
+		if !has(names, d.name) {
+			continue
+		}
 		ws := t.TempDir()
 		if d.project != "" {
 			for _, f := range []string{"spec", "domainc.toml"} {
@@ -121,61 +191,63 @@ func TestSqliteAdapters(t *testing.T) {
 			return parse(out)
 		}
 		for _, lang := range []string{"typescript", "python"} {
-			// the kit: every trace, and every check that can be made from outside
-			// (the stores can be reopened, so durability and other connections are checked)
-			r := kit[lang]()
-			if !r.Ok || r.Failures != 0 || r.Traces == 0 || r.Steps == 0 {
-				t.Errorf("%s %s: the SQLite gateways do not pass the conformance kit: %+v", d.name, lang, r)
-			}
-			for id, status := range r.Checks {
-				want := "passed"
-				if id == "readModelStore.damageDetected" || (id == "checkpointStore.roundTrip" && len(d.models) == 0) {
-					want = "skipped"
+			if part.kit {
+				// the kit: every trace, and every check that can be made from outside
+				// (the stores can be reopened, so durability and other connections are checked)
+				r := kit[lang]()
+				if !r.Ok || r.Failures != 0 || r.Traces == 0 || r.Steps == 0 {
+					t.Errorf("%s %s: the SQLite gateways do not pass the conformance kit: %+v", d.name, lang, r)
 				}
-				if status != want {
-					t.Errorf("%s %s: check %s is %s, want %s", d.name, lang, id, status, want)
-				}
-			}
-			for _, id := range []string{"traces", "eventSchemas.fingerprints", "eventSchemas.legacy", "eventStore.allOrNothing", "eventStore.conditionalAppend", "eventStore.versionCountsEvents", "eventStore.durable", "eventStore.commandIds", "eventStore.refusals", "eventStore.sagaIds", "eventStore.changes"} {
-				if r.Checks[id] != "passed" {
-					t.Errorf("%s %s: check %s did not run: %v", d.name, lang, id, r.Checks)
-				}
-			}
-			for _, m := range d.models {
-				for _, c := range []string{"conditionalSave", "durable", "discard", "generation"} {
-					if r.Checks["readModelStore."+m+"."+c] != "passed" {
-						t.Errorf("%s %s: check readModelStore.%s.%s did not run: %v", d.name, lang, m, c, r.Checks)
+				for id, status := range r.Checks {
+					want := "passed"
+					if id == "readModelStore.damageDetected" || (id == "checkpointStore.roundTrip" && len(d.models) == 0) {
+						want = "skipped"
+					}
+					if status != want {
+						t.Errorf("%s %s: check %s is %s, want %s", d.name, lang, id, status, want)
 					}
 				}
-			}
-			// several processes, each on its own connection, on one aggregate
-			race := processes(lang, "race")
-			if !race.Ok || race.Accepted == 0 || len(race.OneId) != 4 {
-				t.Errorf("%s %s: processes writing at the same time: %+v", d.name, lang, race)
-			}
-			if d.races && race.Conflict == 0 {
-				t.Errorf("%s %s: no command met a conflict (no race took place): %+v", d.name, lang, race)
-			}
-			// ADR-0058: read models damaged with SQL behind the gateways (a wrong
-			// position; a row that cannot be read) are rebuilt from the events
-			if rebuilt := processes(lang, "rebuild"); !rebuilt.Ok || (len(d.models) > 0 && rebuilt.Aggregates != 2) {
-				t.Errorf("%s %s: rebuilding damaged read models: %+v", d.name, lang, rebuilt)
-			}
-			if len(d.models) > 0 && r.Checks["layers.rebuild"] != "passed" {
-				t.Errorf("%s %s: check layers.rebuild did not run: %v", d.name, lang, r.Checks)
-			}
-			// ADR-0059: a process that read a damaged read model before a rebuild
-			// (another process) saves after it: refused, the read model stays the
-			// projection. What it held was at the stored position.
-			if stale := processes(lang, "stale"); !stale.Ok || (len(d.models) > 0 && stale.Damaged == 0) {
-				t.Errorf("%s %s: a save from before a rebuild: %+v", d.name, lang, stale)
-			}
-			// ADR-0059: a database file of before generations is opened and used as it is
-			if legacy := processes(lang, "legacy"); !legacy.Ok || legacy.Version == 0 {
-				t.Errorf("%s %s: a database file of before generations: %+v", d.name, lang, legacy)
+				for _, id := range []string{"traces", "eventSchemas.fingerprints", "eventSchemas.legacy", "eventStore.allOrNothing", "eventStore.conditionalAppend", "eventStore.versionCountsEvents", "eventStore.durable", "eventStore.commandIds", "eventStore.refusals", "eventStore.sagaIds", "eventStore.changes"} {
+					if r.Checks[id] != "passed" {
+						t.Errorf("%s %s: check %s did not run: %v", d.name, lang, id, r.Checks)
+					}
+				}
+				for _, m := range d.models {
+					for _, c := range []string{"conditionalSave", "durable", "discard", "generation"} {
+						if r.Checks["readModelStore."+m+"."+c] != "passed" {
+							t.Errorf("%s %s: check readModelStore.%s.%s did not run: %v", d.name, lang, m, c, r.Checks)
+						}
+					}
+				}
+				// several processes, each on its own connection, on one aggregate
+				race := processes(lang, "race")
+				if !race.Ok || race.Accepted == 0 || len(race.OneId) != 4 {
+					t.Errorf("%s %s: processes writing at the same time: %+v", d.name, lang, race)
+				}
+				if d.races && race.Conflict == 0 {
+					t.Errorf("%s %s: no command met a conflict (no race took place): %+v", d.name, lang, race)
+				}
+				// ADR-0058: read models damaged with SQL behind the gateways (a wrong
+				// position; a row that cannot be read) are rebuilt from the events
+				if rebuilt := processes(lang, "rebuild"); !rebuilt.Ok || (len(d.models) > 0 && rebuilt.Aggregates != 2) {
+					t.Errorf("%s %s: rebuilding damaged read models: %+v", d.name, lang, rebuilt)
+				}
+				if len(d.models) > 0 && r.Checks["layers.rebuild"] != "passed" {
+					t.Errorf("%s %s: check layers.rebuild did not run: %v", d.name, lang, r.Checks)
+				}
+				// ADR-0059: a process that read a damaged read model before a rebuild
+				// (another process) saves after it: refused, the read model stays the
+				// projection. What it held was at the stored position.
+				if stale := processes(lang, "stale"); !stale.Ok || (len(d.models) > 0 && stale.Damaged == 0) {
+					t.Errorf("%s %s: a save from before a rebuild: %+v", d.name, lang, stale)
+				}
+				// ADR-0059: a database file of before generations is opened and used as it is
+				if legacy := processes(lang, "legacy"); !legacy.Ok || legacy.Version == 0 {
+					t.Errorf("%s %s: a database file of before generations: %+v", d.name, lang, legacy)
+				}
 			}
 			// a process killed before each of its SQL statements
-			if d.crash {
+			if d.crash && has(part.crash, lang) {
 				crash := processes(lang, "crash")
 				if !crash.Ok || crash.Statements == 0 || crash.KilledRuns != crash.Statements || crash.Accepted < 3 ||
 					(len(d.models) > 0 && crash.AppliedButNotReplied == 0) {
@@ -239,6 +311,10 @@ func TestSqliteAdapters(t *testing.T) {
 			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{`db.exec("BEGIN IMMEDIATE")`, `db.exec("SELECT 1")`}, {`db.exec("COMMIT")`, `db.exec("SELECT 1")`}, {`db.exec("ROLLBACK")`, `db.exec("SELECT 1")`}}, "crash", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{`connection.execute("BEGIN IMMEDIATE")`, `connection.execute("SELECT 1")`}, {`connection.execute("COMMIT")`, `connection.execute("SELECT 1")`}, {`connection.execute("ROLLBACK")`, `connection.execute("SELECT 1")`}}, "crash", d.mutate},
 		} {
+			// the mutations killed processes detect, or the others
+			if crashes := mu.by == "crash" || mu.by == "crash-rebuild"; crashes && !has(part.crashMutations, mu.lang) || !crashes && !part.kit {
+				continue
+			}
 			if !mu.on {
 				continue
 			}
@@ -274,9 +350,11 @@ func TestSqliteAdapters(t *testing.T) {
 				t.Errorf("%s: %v was not detected by %s", mu.file, mu.edits, mu.by)
 			}
 		}
-		clean()
-		if r := kit["python"](); !r.Ok {
-			t.Errorf("python after restoring the sources: %+v", r)
+		if part.kit || has(part.crashMutations, "python") {
+			clean()
+			if r := kit["python"](); !r.Ok {
+				t.Errorf("python after restoring the sources: %+v", r)
+			}
 		}
 	}
 }
