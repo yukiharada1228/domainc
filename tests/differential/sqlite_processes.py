@@ -652,6 +652,8 @@ def legacy():
     connection.execute("DROP TABLE domainc_read_model_generations")
     # nor of event schema fingerprints (ADR-0062: also later than the file)
     connection.execute("DROP TABLE domainc_event_schemas")
+    # nor of the schema of events stored without one (ADR-0065: also later than the file)
+    connection.execute("DROP TABLE domainc_legacy_event_schema")
     # nor of refusals (ADR-0067: also later than the file)
     connection.execute("DROP TABLE domainc_refusals")
     # nor of saga ids and saga inputs (ADR-0067 stage 3c)
@@ -667,6 +669,8 @@ def legacy():
         problems.append("opening the file did not add the table of generations")
     if "domainc_event_schemas" not in tables():
         problems.append("opening the file did not add the table of event schema fingerprints")
+    if "domainc_legacy_event_schema" not in tables():
+        problems.append("opening the file did not add the table of the schema of events stored without one")
     if "domainc_refusals" not in tables():
         problems.append("opening the file did not add the table of refusals")
     for t in ("domainc_saga_appends", "domainc_saga_inputs"):

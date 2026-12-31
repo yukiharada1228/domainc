@@ -1,5 +1,6 @@
 import sqlite3
-from typing import Any, Callable, NamedTuple, Protocol, Sequence, TypeVar
+import json
+from typing import Any, Callable, List, NamedTuple, Optional, Protocol, Sequence, TypeVar
 
 T = TypeVar("T")
 
@@ -23,6 +24,9 @@ T = TypeVar("T")
 # - domainc_checkpoints: how far a dispatcher got.
 # - domainc_event_schemas: the fingerprint of every event schema version a
 #   layer that used the database knew (ADR-0062; see `check_event_schemas`).
+# - domainc_legacy_event_schema: at most one row: the event schema of the events
+#   stored without one (versions 1 and 2 of the stored shape), 0 when there are
+#   none (ADR-0065; see `check_event_schemas`).
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS domainc_appends (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -76,6 +80,10 @@ CREATE TABLE IF NOT EXISTS domainc_event_schemas (
   version INTEGER PRIMARY KEY,
   sha256 TEXT NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS domainc_legacy_event_schema (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  schema INTEGER NOT NULL
+) WITHOUT ROWID;
 """
 
 
@@ -127,7 +135,18 @@ class EventSchemaFingerprint(NamedTuple):
     sha256: str
 
 
-def check_event_schemas(connection: Connection, fingerprints: Sequence[EventSchemaFingerprint]) -> None:
+#: How many events stored without a schema `check_event_schemas` tries to read
+#: when it names the schemas that could be declared for them.
+LEGACY_SAMPLE = 1000
+
+#: How a layer of a domain declaring its event schemas reads the events stored
+#: without a schema (ADR-0065): `fits(stored, schema)` tells whether such a
+#: stored value can be read in event schema `schema` (1 to k); it names the
+#: schemas to declare when the database is refused.
+LegacyFits = Callable[[Any, int], bool]
+
+
+def check_event_schemas(connection: Connection, fingerprints: Sequence[EventSchemaFingerprint], legacy: Optional[LegacyFits] = None) -> Optional[int]:
     """Checks the event schemas recorded in the database against those of the
     layer (`fingerprints`: versions 1 to k, in order; empty for a domain that
     declares no event schemas), and records those not recorded yet. In one
@@ -135,10 +154,21 @@ def check_event_schemas(connection: Connection, fingerprints: Sequence[EventSche
     recorded with another fingerprint (its type has changed since a layer used
     the database), or a version the layer does not know is recorded (a layer of
     a later schema used the database). A database without records (made before
-    ADR-0062's fingerprints, or new) is accepted."""
+    ADR-0062's fingerprints, or new) is accepted.
 
-    def body() -> None:
+    With `legacy` (and k >= 1), in the same transaction, it also decides the
+    event schema L of the events stored without one (versions 1 and 2: written
+    before a layer that declared the event schemas used the database; ADR-0065)
+    and returns it: the one recorded; else 1 when the database knew no other
+    schema before (the versions recorded were 1 only, or none and k is 1), which
+    is recorded; else 0 (recorded) when there are no such events. Otherwise
+    which schema they were written in is not known: it raises ValueError,
+    recording nothing, and names the schemas that can read them. Without
+    `legacy`, None."""
+
+    def body() -> Optional[int]:
         rows = connection.execute("SELECT version, sha256 FROM domainc_event_schemas ORDER BY version").fetchall()
+        known: List[int] = []
         for version, recorded in rows:
             if not 1 <= version <= len(fingerprints):
                 knows = "it declares no event schemas" if not fingerprints else "it knows versions 1 to %d" % len(fingerprints)
@@ -151,7 +181,53 @@ def check_event_schemas(connection: Connection, fingerprints: Sequence[EventSche
                     "event schema version %d (%s) is not the one recorded in the database: its type has changed (recorded %s, this layer %s)"
                     % (version, mine.type, recorded, mine.sha256)
                 )
+            known.append(version)
         for f in fingerprints:
             connection.execute("INSERT OR IGNORE INTO domainc_event_schemas (version, sha256) VALUES (?, ?)", (f.version, f.sha256))
+        if legacy is None or not fingerprints:
+            return None
+        return _legacy_event_schema(connection, known, len(fingerprints), legacy)
 
-    transaction(connection, body)
+    return transaction(connection, body)
+
+
+def _legacy_event_schema(connection: Connection, known: Sequence[int], k: int, fits: LegacyFits) -> int:
+    """The event schema of the events stored without one (see
+    `check_event_schemas`; inside its transaction). `known`: the versions
+    recorded before this layer recorded its own; `k`: the versions this layer
+    knows."""
+    row = connection.execute("SELECT schema FROM domainc_legacy_event_schema WHERE id = 1").fetchone()
+    if row is not None:
+        recorded: int = row[0]
+        if not 0 <= recorded <= k:
+            raise ValueError(
+                "the database records event schema %d for the events stored without a schema, which this layer does not know (it knows versions 1 to %d)" % (recorded, k)
+            )
+        return recorded
+
+    def record(schema: int) -> int:
+        connection.execute("INSERT INTO domainc_legacy_event_schema (id, schema) VALUES (1, ?)", (schema,))
+        return schema
+
+    # the database knew no other schema: the events stored without one are in schema 1
+    only_schema_one = all(v == 1 for v in known) if known else k == 1
+    if only_schema_one:
+        return record(1)
+    stored = [
+        json.loads(r[0])
+        for r in connection.execute(
+            "SELECT data FROM domainc_events WHERE json_type(data, '$.v') IS NOT 'integer' OR json_extract(data, '$.v') <> 3 LIMIT ?", (LEGACY_SAMPLE,)
+        ).fetchall()
+    ]
+    if not stored:
+        return record(0)
+    candidates = [schema for schema in range(1, k + 1) if all(fits(value, schema) for value in stored)]
+    raise ValueError(
+        "the database has events stored without an event schema (written before a layer that declares the event schemas used it), and which schema they were written in is not known: "
+        + "this layer knows schemas 1 to %d, and the database %s. Declare it. " % (k, "recorded none" if not known else "recorded " + ", ".join(str(v) for v in known))
+        + (
+            "No schema can read the first %d of them." % len(stored)
+            if not candidates
+            else "Schemas that can read the first %d of them: %s." % (len(stored), ", ".join(str(c) for c in candidates))
+        )
+    )

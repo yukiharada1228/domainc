@@ -1,7 +1,7 @@
 # ADR-0062: the same as event_shapes.mjs on the Python layout (the same steps,
 # the same output).
 #
-# usage: event_shapes.py <workspace> <package> <db> write|legacy|forget|read
+# usage: event_shapes.py <workspace> <package> <db> write|legacy|forget|recorded|open|read
 import importlib
 import json
 import sys
@@ -43,13 +43,21 @@ if phase == "legacy":
     out({"legacy": len(rows)})
 elif phase == "forget":
     conn.execute("DROP TABLE IF EXISTS domainc_event_schemas")
+    conn.execute("DROP TABLE IF EXISTS domainc_legacy_event_schema")
     out({"forget": True})
+elif phase == "recorded":
+    row = conn.execute("SELECT schema FROM domainc_legacy_event_schema WHERE id = 1").fetchone()
+    out({"recorded": None if row is None else row[0]})
 else:
     try:
         stores = main.sqlite_stores(conn)
     except Exception as e:  # noqa: BLE001 - the same as in event_shapes.mjs
         print(type(e).__name__ + ": " + str(e), file=sys.stderr)
         out({"step": "open", "r": {"thrown": True}})
+        conn.close()
+        sys.exit(0)
+    if phase == "open":
+        out({"step": "open", "r": {"thrown": False}})
         conn.close()
         sys.exit(0)
     c = main.create_controller(stores.events, stores.read_models)

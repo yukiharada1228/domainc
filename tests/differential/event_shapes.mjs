@@ -2,14 +2,19 @@
 // e2e test generates a layer from the first version of a small account spec
 // and from each changed version, and runs this on one SQLite file:
 //
-// usage: event_shapes.mjs <dist of a layer> <db> write|legacy|read
+// usage: event_shapes.mjs <dist of a layer> <db> write|legacy|forget|recorded|open|read
 //   write   commands through the controller (a1: deposit 10, withdraw 3,
 //           deposit 5; a2: deposit 7, close; a3: deposit 4)
 //   legacy  rewrites every stored event in the value format of the fixtures
 //           without a version (version 1: how layers before ADR-0062 stored
 //           events), with this layer's domain module
-//   forget  drops the table of event schema fingerprints, as in a file of a
-//           layer before them (ADR-0062)
+//   forget  drops the table of event schema fingerprints and the one of the
+//           schema of events stored without one, as in a file of a layer
+//           before them (ADR-0062, ADR-0065)
+//   recorded prints the event schema recorded for the events stored without
+//           one ({"recorded": n}, null: none; ADR-0065)
+//   open    opens the stores and prints {"step": "open", "r": {"thrown": false}}
+//           (or true, refused)
 //   read    opens the stores (a layer that refuses the database prints
 //           {"step": "open", "r": {"thrown": true}} and nothing more); per
 //           aggregate the events as read; a deposit of 1; the read
@@ -55,7 +60,12 @@ if (phase === "legacy") {
   out({ legacy: rows.length });
 } else if (phase === "forget") {
   db.exec("DROP TABLE IF EXISTS domainc_event_schemas");
+  db.exec("DROP TABLE IF EXISTS domainc_legacy_event_schema");
   out({ forget: true });
+} else if (phase === "recorded") {
+  const table = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'domainc_legacy_event_schema'").get();
+  const row = table === undefined ? undefined : db.prepare("SELECT schema FROM domainc_legacy_event_schema WHERE id = 1").get();
+  out({ recorded: row === undefined ? null : Number(row.schema) });
 } else {
   let stores;
   try {
@@ -63,6 +73,11 @@ if (phase === "legacy") {
   } catch (e) {
     console.error(String(e?.message ?? e));
     out({ step: "open", r: { thrown: true } });
+    db.close();
+    process.exit(0);
+  }
+  if (phase === "open") {
+    out({ step: "open", r: { thrown: false } });
     db.close();
     process.exit(0);
   }
