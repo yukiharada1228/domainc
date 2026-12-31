@@ -6,9 +6,10 @@
 # 52231241165 (PR #285), TestPythonModulesStrictTypes from CI run 52270674501
 # (PR #297), TestUpcastValidity from CI run 52547192382 (PR #318),
 # TestStoredEventShapeChanges from CI run 52671043696 (PR #323),
-# TestOrderSagaApp from CI run 52685689358 (PR #331), TestSqliteAdapters,
-# TestRuntimeConformance, TestStoredEventSchemas and TestEventSchemasWarning
-# from CI run 52891497887 (PR #345), same environment; TestSagaRunner,
+# TestOrderSagaApp from CI run 52685689358 (PR #331), TestRuntimeConformance,
+# TestStoredEventSchemas and TestEventSchemasWarning from CI run 52891497887
+# (PR #345), the TestSqliteAdapters* tests from CI run 52988271680 (PR #348),
+# same environment; TestSagaRunner,
 # TestProjectSaga and TestSagaTwoInFlight measured locally (ADR-0067 stages
 # 3c to 4), not in CI.
 # macOS is the environment with the least room: ubuntu-latest runs 4
@@ -65,13 +66,13 @@ TestRustPreludeJSON	0.37
 TestSagaRunner	64.00
 TestSagaTwoInFlight	67.00
 TestSarifDiagnostics	0.46
-TestSqliteAdapters	42.86
-TestSqliteAdaptersCrashMutationsPython	63.29
-TestSqliteAdaptersCrashMutationsTypeScript	50.10
-TestSqliteAdaptersCrashSubscriptionPython	121.88
-TestSqliteAdaptersCrashSubscriptionTypeScript	30.57
-TestSqliteAdaptersCrashToggle	74.19
-TestSqliteAdaptersTrickyToggle	32.00
+TestSqliteAdapters	50.14
+TestSqliteAdaptersCrashMutationsPython	58.55
+TestSqliteAdaptersCrashMutationsTypeScript	42.80
+TestSqliteAdaptersCrashSubscriptionPython	64.83
+TestSqliteAdaptersCrashSubscriptionTypeScript	35.05
+TestSqliteAdaptersCrashToggle	61.38
+TestSqliteAdaptersTrickyToggle	46.47
 TestStoredEventSchemas	83.46
 TestStoredEventShapeChanges	110.13
 TestSubscriptionApp	16.90
