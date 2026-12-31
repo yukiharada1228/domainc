@@ -33,6 +33,11 @@ import (
 // (`DomainC.Runtime.sexec`, proved to take steps of the model); the same
 // layers replay them, two runners over one store, and hold what the model
 // holds after every step. Runners that depart from the model are detected.
+//
+// Stage 4: the traces also append to a participant feed and deliver it (again
+// after a lost checkpoint, a crash at an append, or with the other process
+// delivering in between), and are replayed over the SQLite saga store and
+// checkpoints too, each process with its own connection to one file.
 func TestSagaRunner(t *testing.T) {
 	root := repoRoot(t)
 	data := filepath.Join(root, "tests", "e2e", "testdata", "saga")
@@ -134,39 +139,124 @@ func TestSagaRunner(t *testing.T) {
 	}
 	fixtures := filepath.Join(ws, "fx", "fulfillment.saga.fixtures.json")
 	checkSagaFixtures(t, fixtures)
-	runners := map[string]func() (string, error){
-		"typescript default": func() (string, error) {
-			out, err := exec.Command("node", filepath.Join(root, "tests", "differential", "saga_conformance.mjs"), filepath.Join(ws, "ts_default", "dist"), fixtures).Output()
-			return string(out), err
-		},
-		"typescript verified": func() (string, error) {
-			out, err := exec.Command("node", filepath.Join(root, "tests", "differential", "saga_conformance.mjs"), filepath.Join(ws, "ts_verified", "dist"), fixtures).Output()
-			return string(out), err
-		},
-		"python": func() (string, error) {
-			exec.Command("find", filepath.Join(ws, "fulfillment_py"), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
-			out, err := exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, "fulfillment_py", fixtures).Output()
-			return string(out), err
-		},
-	}
+	runners := sagaTraceRunners(root, ws, fixtures, map[string]string{"default": "ts_default", "verified": "ts_verified"}, "fulfillment_py")
 	for who, r := range runners {
 		if out, err := r(); err != nil {
 			t.Errorf("%s does not follow the model's traces: %v\n%s", who, err, out)
 		}
 	}
 	// the replay detects a runner that departs from the model
-	for _, m := range []struct {
-		name, file string
-		edits      [][2]string
-		who        string
-	}{
+	checkSagaMutations(t, ws, runners, []sagaMutation{
 		{"command ids in another order", "ts_default/dist/application/saga_runner.js", [][2]string{{"return `${sagaId}/${c.input}/${c.index}`;", "return `${sagaId}/${c.index}/${c.input}`;"}}, "typescript default"},
 		{"command ids in another order", "fulfillment_py/application/saga_runner.py", [][2]string{{`return "%s/%d/%d" % (saga_id, c.input, c.index)`, `return "%s/%d/%d" % (saga_id, c.index, c.input)`}}, "python"},
 		{"no reading again after a refused record", "ts_default/dist/application/saga_runner.js", [][2]string{{"else {\n                stream = await this.store.load(sagaId);", "else {\n                return { sent, recorded, retry: false, view: v };"}}, "typescript default"},
 		{"no reading again after a refused record", "fulfillment_py/application/saga_runner.py", [][2]string{{"else:\n                stream = self._store.load(saga_id)", "else:\n                return RunResult(sent, recorded, False, v)"}}, "python"},
 		{"every result recorded as accepted", "ts_default/dist/application/saga_runner.js", [][2]string{{`domain.reply(next.command, delivery === "accepted")`, `domain.reply(next.command, true)`}}, "typescript default"},
 		{"every result recorded as accepted", "fulfillment_py/application/saga_runner.py", [][2]string{{`domain.reply(nxt.command, delivery == "accepted")`, `domain.reply(nxt.command, True)`}}, "python"},
-	} {
+	})
+}
+
+// ADR-0067 stage 4: a saga with two commands in flight at once
+// (Domain.Checkout: reserve the stock and hold the amount together; undo
+// whichever was accepted when the other is refused or the checkout times
+// out). The order in which a runner sends them shows in the traces, so a
+// runner that sends the last pending command first is detected, as are a
+// `deliver` that numbers the events of an append wrongly and a SQLite
+// checkpoint store that does not move the checkpoint.
+func TestSagaTwoInFlight(t *testing.T) {
+	root := repoRoot(t)
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatal("python3 is required for the saga test (3.9 or later)")
+	}
+	for _, backend := range []string{"default", "verified"} {
+		base := filepath.Join(ws, "ts_"+backend)
+		if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--backend", backend, "--entry", "Domain.Checkout", "--out", "ts_"+backend+"/gen"); code != 0 {
+			t.Fatalf("typescript %s: %d\n%s", backend, code, msg)
+		}
+		checkDependencyRule(t, filepath.Join(base, "gen"))
+		os.Remove(filepath.Join(base, "gen", "domainc-manifest.json"))
+		cfg, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "cleanarch", "tsconfig.json"))
+		os.WriteFile(filepath.Join(base, "tsconfig.json"), cfg, 0o644)
+		run(t, base, tsc, "-p", filepath.Join(base, "tsconfig.json"))
+	}
+	if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--target", "python", "--entry", "Domain.Checkout", "--out", "checkout_py"); code != 0 {
+		t.Fatalf("python: %d\n%s", code, msg)
+	}
+	var m project.Manifest
+	mb, _ := os.ReadFile(filepath.Join(ws, "checkout_py", "domainc-manifest.json"))
+	json.Unmarshal(mb, &m)
+	proved := map[string]bool{}
+	for _, o := range m.Obligations {
+		if o.Status == "proved" {
+			proved[o.ID] = true
+		}
+	}
+	for _, id := range []string{"saga.terminates", "saga.compensates", "saga.compensation_accepted.release",
+		"saga.compensation_accepted.cancel_hold", "runtime.saga.exec_sound", "runtime.saga.compensates_stored"} {
+		if !proved[id] {
+			t.Errorf("the checkout manifest lacks the proved obligation %s (%v)", id, proved)
+		}
+	}
+	if code, msg := runCLIHere(t, "testgen", "--entry", "Domain.Checkout", "--runtime", "--out", "fx"); code != 0 {
+		t.Fatalf("testgen --runtime: %d\n%s", code, msg)
+	}
+	fixtures := filepath.Join(ws, "fx", "checkout.saga.fixtures.json")
+	checkSagaFixtures(t, fixtures)
+	// two commands await their results at once somewhere in the traces
+	var fx struct {
+		Traces []struct {
+			Steps []struct {
+				Expect struct {
+					Pending []string `json:"pending"`
+				} `json:"expect"`
+			} `json:"steps"`
+		} `json:"traces"`
+	}
+	b, _ := os.ReadFile(fixtures)
+	json.Unmarshal(b, &fx)
+	two := 0
+	for _, tr := range fx.Traces {
+		for _, st := range tr.Steps {
+			if len(st.Expect.Pending) >= 2 {
+				two++
+			}
+		}
+	}
+	if two == 0 {
+		t.Error("no step of the checkout traces has two commands in flight")
+	}
+	runners := sagaTraceRunners(root, ws, fixtures, map[string]string{"default": "ts_default", "verified": "ts_verified"}, "checkout_py")
+	for who, r := range runners {
+		if out, err := r(); err != nil {
+			t.Errorf("%s does not follow the model's traces: %v\n%s", who, err, out)
+		}
+	}
+	checkSagaMutations(t, ws, runners, []sagaMutation{
+		{"the last pending command sent first", "ts_default/dist/application/saga_runner.js", [][2]string{{"const next = v.pending[0];", "const next = v.pending[v.pending.length - 1];"}}, "typescript default"},
+		{"the last pending command sent first", "checkout_py/application/saga_runner.py", [][2]string{{"nxt = v.pending[0]", "nxt = v.pending[-1]"}}, "python"},
+		{"events of an append numbered alike", "ts_default/dist/application/saga_runner.js", [][2]string{{"change.version + i + 1", "change.version + 1"}}, "typescript default"},
+		{"events of an append numbered alike", "checkout_py/application/saga_runner.py", [][2]string{{"change.version + i + 1", "change.version + 1"}}, "python sqlite"},
+		{"a SQLite checkpoint that does not move", "ts_default/dist/adapters/gateways/sqlite_checkpoint_store.js", [][2]string{{"DO UPDATE SET sequence = excluded.sequence", "DO NOTHING"}}, "typescript default sqlite"},
+		{"a SQLite checkpoint that does not move", "checkout_py/adapters/gateways/sqlite_checkpoint_store.py", [][2]string{{"DO UPDATE SET sequence = excluded.sequence", "DO NOTHING"}}, "python sqlite"},
+	})
+}
+
+// sagaMutation: an edit of a generated file that makes the runner, or an
+// adapter, depart from the model; `who` names the replay that must detect it.
+type sagaMutation struct {
+	name, file string
+	edits      [][2]string
+	who        string
+}
+
+// checkSagaMutations: each mutation is detected by the replay of the traces.
+func checkSagaMutations(t *testing.T, ws string, runners map[string]func() (string, error), ms []sagaMutation) {
+	t.Helper()
+	for _, m := range ms {
 		path := filepath.Join(ws, filepath.FromSlash(m.file))
 		orig, err := os.ReadFile(path)
 		if err != nil {
@@ -187,6 +277,38 @@ func TestSagaRunner(t *testing.T) {
 	}
 }
 
+// sagaTraceRunners: replays of the saga traces on the compiled TypeScript
+// (each backend; the default one also over SQLite) and the Python package
+// (in memory and over SQLite). ADR-0067 stage 4.
+func sagaTraceRunners(root, ws, fixtures string, ts map[string]string, pyPkg string) map[string]func() (string, error) {
+	node := func(dir string, extra ...string) func() (string, error) {
+		return func() (string, error) {
+			args := append([]string{filepath.Join(root, "tests", "differential", "saga_conformance.mjs"), filepath.Join(ws, dir, "dist"), fixtures}, extra...)
+			out, err := exec.Command("node", args...).Output()
+			return string(out), err
+		}
+	}
+	python := func(extra ...string) func() (string, error) {
+		return func() (string, error) {
+			exec.Command("find", filepath.Join(ws, pyPkg), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
+			args := append([]string{"-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, pyPkg, fixtures}, extra...)
+			out, err := exec.Command("python3", args...).Output()
+			return string(out), err
+		}
+	}
+	runners := map[string]func() (string, error){
+		"python":        python(),
+		"python sqlite": python("sqlite"),
+	}
+	for backend, dir := range ts {
+		runners["typescript "+backend] = node(dir)
+		if backend == "default" {
+			runners["typescript default sqlite"] = node(dir, "sqlite")
+		}
+	}
+	return runners
+}
+
 // checkSagaFixtures: the traces reach every kind of event they are about.
 func checkSagaFixtures(t *testing.T, path string) {
 	t.Helper()
@@ -203,7 +325,9 @@ func checkSagaFixtures(t *testing.T, path string) {
 		t.Fatalf("saga fixtures: %v kind=%q traces=%d", err, fx.Kind, len(fx.Traces))
 	}
 	for _, k := range []string{"fact.recorded", "fact.duplicate", "send.accepted", "send.refused", "send.retry", "send.crash",
-		"send.interrupt", "reply.done", "reply.duplicate", "other.accepted", "other.refused"} {
+		"send.interrupt", "reply.done", "reply.duplicate", "other.accepted", "other.refused",
+		// stage 4: appends delivered, again after a lost checkpoint, a crash, or by the other process
+		"emit", "deliver.recorded", "deliver.duplicate", "deliver.lost", "deliver.crash", "deliver.interrupt"} {
 		if fx.Outcomes[k] == 0 {
 			t.Errorf("the saga traces never reach %s (%v)", k, fx.Outcomes)
 		}
@@ -285,7 +409,9 @@ compensates = "Domain.Fulfillment.compensates"
 	}
 	fixtures := filepath.Join(ws, "fx", "shop.saga.fixtures.json")
 	checkSagaFixtures(t, fixtures)
-	if out, err := exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, "shop_py", fixtures).Output(); err != nil {
-		t.Errorf("the project saga's layers do not follow the model's traces: %v\n%s", err, out)
+	for _, mode := range []string{"memory", "sqlite"} {
+		if out, err := exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_conformance.py"), ws, "shop_py", fixtures, mode).Output(); err != nil {
+			t.Errorf("the project saga's layers do not follow the model's traces (%s): %v\n%s", mode, err, out)
+		}
 	}
 }

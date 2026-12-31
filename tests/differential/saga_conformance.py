@@ -1,16 +1,31 @@
-"""Replays the traces of the model of driving a saga (ADR-0067 stage 3d)
+"""Replays the traces of the model of driving a saga (ADR-0067 stages 3d and 4)
 against the generated Python layers that drive it: the twin of
 saga_conformance.mjs (same fixtures, same output).
 
-usage: saga_conformance.py <parent dir of the package> <package name> <fixtures.json>
+usage: saga_conformance.py <parent dir of the package> <package name> <fixtures.json> [sqlite]
 """
 import importlib
 import json
+import os
 import sys
+import tempfile
+
+FEED = "parts"
 
 
 class Mismatch(Exception):
     pass
+
+
+class Change:
+    """An append recorded with a saga id, as `saga_changes_since` returns it."""
+
+    def __init__(self, sequence, aggregate_id, saga_id, version, events):
+        self.sequence = sequence
+        self.aggregate_id = aggregate_id
+        self.saga_id = saga_id
+        self.version = version
+        self.events = tuple(events)
 
 
 def show(v):
@@ -19,17 +34,35 @@ def show(v):
 
 def main() -> int:
     parent, package, fixtures_path = sys.argv[1], sys.argv[2], sys.argv[3]
+    mode = sys.argv[4] if len(sys.argv) > 4 else "memory"
     sys.path.insert(0, parent)
     app = importlib.import_module(package + ".main")
     plain = importlib.import_module(package + ".adapters.plain_json")
     schema = importlib.import_module(package + ".adapters.schema")
     memory = importlib.import_module(package + ".adapters.gateways.in_memory_saga_store")
+    memory_checkpoints = importlib.import_module(package + ".adapters.gateways.in_memory_checkpoint_store")
+    sqlite = importlib.import_module(package + ".adapters.gateways.sqlite") if mode == "sqlite" else None
     with open(fixtures_path, encoding="utf-8") as f:
         fixtures = json.load(f)
     failed = 0
     steps = 0
     for t, trace in enumerate(fixtures["traces"]):
-        store = memory.InMemorySagaStore()
+        # one store and one set of checkpoints per process (the same ones in memory)
+        stores = []
+        connections = []
+        if sqlite is not None:
+            path = os.path.join(tempfile.mkdtemp(prefix="saga-conf-"), "saga.db")
+            for _ in range(fixtures["processes"]):
+                connection = sqlite.connect(path)
+                connections.append(connection)
+                stores.append(app.sqlite_saga_stores(connection))
+        else:
+
+            class Kept:
+                store = memory.InMemorySagaStore()
+                checkpoints = memory_checkpoints.InMemoryCheckpointStore()
+
+            stores = [Kept for _ in range(fixtures["processes"])]
         queue = []
         runners = []
 
@@ -49,8 +82,33 @@ def main() -> int:
                 return want["answer"]
 
         gateway = Gateway()
-        for _ in range(fixtures["processes"]):
-            runners.append(app.create_saga_runner(gateway, store))
+        for p in range(fixtures["processes"]):
+            runners.append(app.create_saga_runner(gateway, stores[p].store, stores[p].checkpoints))
+        # the participant feed
+        feed = []
+        ctl = {"crash_at": None, "interrupt": None}
+
+        class Source:
+            def saga_changes_since(self, sequence):
+                read = [c for c in feed if c.sequence > sequence]
+                if ctl["interrupt"] is not None:
+                    q = ctl["interrupt"]
+                    ctl["interrupt"] = None
+                    runners[q].deliver(FEED, source, translate)
+                return read
+
+        source = Source()
+
+        def translate(event, change):
+            if ctl["crash_at"] is not None and change.sequence == ctl["crash_at"]:
+                raise RuntimeError("crashed while delivering")
+            if event is None:
+                return None
+            try:
+                return plain.from_plain(schema.INPUT, event)
+            except plain.PlainJsonError as e:
+                raise Mismatch("the trace's event does not parse: %s" % e)
+
         problem = None
         for k, step in enumerate(trace["steps"]):
             steps += 1
@@ -74,9 +132,28 @@ def main() -> int:
                         result = {"error": str(e)}
                     if queue:
                         raise Mismatch("the model also sends %s" % show(queue))
+                elif step["op"] == "emit":
+                    feed.append(Change(step["sequence"], step["aggregateId"], step["sagaId"], step["version"], step["events"]))
+                elif step["op"] == "deliver":
+                    if step.get("lose") is True:
+                        stores[step["proc"]].checkpoints.save("saga-feed:" + FEED, 0)
+                    ctl["crash_at"] = step.get("crashAt")
+                    ctl["interrupt"] = step.get("interrupt")
+                    try:
+                        r = runner.deliver(FEED, source, translate)
+                        result = {"changes": r.changes, "recorded": r.recorded, "checkpoint": r.checkpoint, "sagas": list(r.sagas)}
+                    except Mismatch:
+                        raise
+                    except RuntimeError as e:
+                        result = {"error": str(e)}
+                    ctl["crash_at"] = None
+                    ctl["interrupt"] = None
                 if "result" in step and show(result) != show(step["result"]):
                     raise Mismatch("result %s; the model's is %s" % (show(result), show(step["result"])))
-                stream = store.load(trace["sagaId"])
+                stream = stores[0].store.load(trace["sagaId"])
+                ids = [x.id for x in stream.inputs]
+                if len(set(ids)) != len(ids):
+                    raise Mismatch("an input is recorded twice: %s" % show(ids))
                 v = runners[0].view(trace["sagaId"])
                 got = {
                     "version": stream.version,
@@ -94,6 +171,8 @@ def main() -> int:
             except Exception as e:  # noqa: BLE001 - any other failure is a difference too
                 problem = "step %d (%s, process %d): threw: %s" % (k, step["op"], step["proc"], e)
                 break
+        for connection in connections:
+            connection.close()
         if problem is not None:
             failed += 1
         out = {"trace": t, "ok": problem is None}

@@ -20,6 +20,13 @@ other process run a whole round before the result is recorded. Every step
 records what the saga store must then hold. A harness replays the steps
 against the generated TypeScript / Python, answering the sends as the trace
 says, and compares.
+
+Stage 4: a participant feed (appends recorded with a saga id) and `deliver`
+are in the traces too. `emit` appends to the feed; `deliver` is
+`recordFact` for each event after the checkpoint, the checkpoint moving past
+each append, run normally, after losing the checkpoint, crashing at an
+append, or with the other process delivering everything between reading the
+feed and recording (`deliverModel`).
 -/
 namespace DomainC.SagaGen
 open Lean DomainC DomainC.IR DomainC.Backend DomainC.Runtime
@@ -171,6 +178,66 @@ def expectOf (m : SagaArch.Model) (d : Defs) (s : Sys) : Except String Json := d
     ("state", ← CleanArch.plainOfWire m.state st), ("terminal", Json.bool t), ("completed", Json.bool c),
     ("pending", Json.arr pend.toArray)]
 
+/-- An append of a participant recorded with a saga id (what `deliver` reads
+from a `ParticipantFeed`): its events are inputs of the saga, or `none` for
+an event that `translate` turns into nothing. -/
+structure Change where
+  seq : Nat
+  sagaId : String
+  agg : String
+  version : Nat
+  events : Array (Option Json)
+  deriving Inhabited
+
+/-- The feed name of the traces. -/
+def feedName : String := "parts"
+
+/-- What `deliver` of the generated runner does with the appends `changes`
+read after the checkpoint `from`, as actions of the model: for each event
+that is an input, `recordFact` (read, then record) under the id
+`<feed>/<aggregate id>/<version of the event>`; the checkpoint moves past each
+append. Inputs of other saga instances are kept as a set of ids (`others`).
+`crashAt`: the runner stops at that append (its events are not recorded,
+the checkpoint stays before it). Returns the system, `others`, the
+checkpoint and (changes, recorded, checkpoint, sagas) or the crash. -/
+def deliverModel (x : Ctx) (sagaId : String) (p : Nat) (s0 : Sys) (others0 : List String) (fromCp : Nat)
+    (changes : Array Change) (crashAt : Option Nat) (counts0 : List (String × Nat)) :
+    Sys × List String × Nat × List (String × Nat) × Except String (Nat × Nat × Nat × List String) := Id.run do
+  let bump (cs : List (String × Nat)) (k : String) : List (String × Nat) :=
+    if cs.any (·.1 == k) then cs.map fun (a, n) => if a == k then (a, n + 1) else (a, n) else cs ++ [(k, 1)]
+  let mut s := s0
+  let mut others := others0
+  let mut cp := fromCp
+  let mut recorded := 0
+  let mut sagas : List String := []
+  let mut counts := counts0
+  for ch in changes do
+    if crashAt == some ch.seq then
+      return (s, others, cp, counts, .error "crashed while delivering")
+    for i in [0:ch.events.size] do
+      match ch.events[i]! with
+      | none => pure ()
+      | some inp =>
+        let fid := s!"{feedName}/{ch.agg}/{ch.version + i + 1}"
+        let mut fresh := false
+        if ch.sagaId == sagaId then
+          let s₁ := (ex x s (.read p)).1
+          let (s₂, o) := ex x s₁ (.recordFact p fid inp)
+          s := s₂
+          fresh := o == .done
+        else
+          let key := ch.sagaId ++ " " ++ fid
+          fresh := !others.contains key
+          if fresh then others := others ++ [key]
+          counts := bump counts "deliver.other_saga"
+        if fresh then
+          recorded := recorded + 1
+          unless sagas.contains ch.sagaId do sagas := sagas ++ [ch.sagaId]
+          counts := bump counts "deliver.recorded"
+        else counts := bump counts "deliver.duplicate"
+    cp := ch.seq
+  return (s, others, cp, counts, .ok (changes.size, recorded, cp, sagas))
+
 def rnd (seed k j : Nat) : Nat := (TestGen.mix64 (UInt64.ofNat (seed * 7919 + k * 104729 + j * 15485863 + 1))).toNat
 
 /-- The saga fixtures of an entry: `nTraces` traces of `len` steps of two
@@ -199,12 +266,70 @@ def fixtures (m : SagaArch.Model) (defs : List Def) (nTraces : Nat := 48) (len :
     let mut s : Sys := SSys.init
     let mut steps : Array Json := #[]
     let mut factIds : Array (String × Json) := #[]
+    -- the participant feed read by `deliver`, its checkpoint, the versions of
+    -- its aggregates, and the inputs recorded for other saga instances
+    let mut feed : Array Change := #[]
+    let mut seq := 0
+    let mut cp := 0
+    let mut versions : List (String × Nat) := []
+    let mut others : List String := []
     for k in [0:len] do
       let r := rnd t k 0
       let p := (r / 100) % nProc
       let pick := r % 100
       let mut step : List (String × Json) := [("proc", (p : Nat))]
-      if pick < 28 then
+      if pick < 10 then
+        -- a participant appends with a saga id (mostly this instance's): one
+        -- or two events, each an input of the saga or nothing
+        let agg := s!"a{(r / 1000) % 2}"
+        let target := if (r / 10000) % 10 == 0 then sagaId ++ "-other" else sagaId
+        let n := 1 + (r / 100000) % 2
+        let mut evs : Array (Option Json) := #[]
+        for i in [0:n] do
+          let ri := rnd t k (i + 50)
+          evs := evs.push (if ri % 7 == 0 then none else some facts[(ri / 10) % facts.size]!)
+        let v := (versions.lookup agg).getD 0
+        seq := seq + 1 + (r / 1000000) % 2
+        feed := feed.push { seq, sagaId := target, agg, version := v, events := evs }
+        versions := (agg, v + n) :: versions.filter (·.1 != agg)
+        counts := bump counts "emit"
+        let evJs ← evs.toList.mapM fun e => match e with
+          | none => pure Json.null
+          | some inp => CleanArch.plainOfWire m.input inp
+        step := step ++ [("op", Json.str "emit"), ("sagaId", Json.str target), ("aggregateId", Json.str agg),
+          ("sequence", (seq : Nat)), ("version", (v : Nat)), ("events", Json.arr evJs.toArray)]
+      else if pick < 20 then
+        -- `deliver`: normally; after losing the checkpoint; crashing at an
+        -- append; or with the other process delivering everything between
+        -- reading the feed and recording
+        let q := (r / 1000) % 100
+        let lose := q < 15
+        if lose then
+          cp := 0
+          counts := bump counts "deliver.lost"
+        let snapshot := feed.filter (·.seq > cp)
+        let crashAt : Option Nat := if 15 ≤ q && q < 30 && snapshot.size > 0 then
+          some snapshot[(r / 100000) % snapshot.size]!.seq else none
+        let interrupt : Option Nat := if 30 ≤ q && q < 45 then some ((p + 1) % nProc) else none
+        if crashAt.isSome then counts := bump counts "deliver.crash"
+        let mut c₀ := counts
+        let cp0 := cp
+        if let some q' := interrupt then
+          c₀ := bump c₀ "deliver.interrupt"
+          let (s₁, o₁, cp₁, c₁, _) := deliverModel x sagaId q' s others cp snapshot none c₀
+          s := s₁; others := o₁; c₀ := c₁
+          cp := cp₁
+        -- the runner read its checkpoint and the feed before the other process ran
+        let (s₂, o₂, cp₂, c₂, res) := deliverModel x sagaId p s others cp0 snapshot crashAt c₀
+        s := s₂; others := o₂; cp := cp₂; counts := c₂
+        let result : Json := match res with
+          | .ok (n, rc, c, sg) => Json.mkObj [("changes", (n : Nat)), ("recorded", (rc : Nat)), ("checkpoint", (c : Nat)),
+              ("sagas", Json.arr (sg.map Json.str).toArray)]
+          | .error e => Json.mkObj [("error", Json.str e)]
+        step := step ++ [("op", Json.str "deliver"), ("lose", Json.bool lose)] ++
+          (crashAt.map fun c => [("crashAt", ((c : Nat) : Json))]).toList.flatten ++
+          (interrupt.map fun q' => [("interrupt", ((q' : Nat) : Json))]).toList.flatten ++ [("result", result)]
+      else if pick < 34 then
         -- a fact: mostly new; sometimes an id recorded before (with any input)
         let x0 := facts[(r / 1000) % facts.size]!
         let again := (r / 100000) % 5 == 0 && factIds.size > 0
@@ -217,7 +342,7 @@ def fixtures (m : SagaArch.Model) (defs : List Def) (nTraces : Nat := 48) (len :
         s := s₂
         step := step ++ [("op", Json.str "fact"), ("id", Json.str f), ("input", ← CleanArch.plainOfWire m.input x0),
           ("result", Json.str result)]
-      else if pick < 85 then
+      else if pick < 88 then
         let plan : Nat → Plan := fun j =>
           let q := (rnd t k (j + 1)) % 100
           if q < 10 then .retry else if q < 20 then .crash else if q < 34 then .interrupt ((p + 1) % nProc) else .answer

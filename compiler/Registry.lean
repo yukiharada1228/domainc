@@ -7,6 +7,7 @@ import Bank
 import Subscription
 import Inventory
 import Fulfillment
+import Checkout
 /-!
 # Production entry-point registry (P1)
 
@@ -102,6 +103,18 @@ def entries : List DomainC.Worker.Entry := [
     irDecls := [``Domain.Fulfillment.initial, ``Domain.Fulfillment.react, ``Domain.Fulfillment.terminal,
                 ``Domain.Fulfillment.completed, ``Domain.Fulfillment.replyTo, ``Domain.Fulfillment.reply,
                 ``Domain.Fulfillment.compensation],
-    fileStem := "fulfillment", source := some "../examples/fulfillment/Fulfillment.lean" } ]
+    fileStem := "fulfillment", source := some "../examples/fulfillment/Fulfillment.lean" },
+  -- ADR-0067 stage 4: two commands in flight at once
+  { name := "Domain.Checkout", module := `Checkout, saga := true,
+    sagaObligations := [("saga.terminates", ``Domain.Checkout.terminates),
+                        ("saga.compensates", ``Domain.Checkout.compensates),
+                        ("saga.compensation_accepted.release", ``Domain.Checkout.release_accepted),
+                        ("saga.compensation_accepted.cancel_hold", ``Domain.Checkout.cancelHold_accepted)],
+    safety := [``Domain.Checkout.compensation_reserve, ``Domain.Checkout.compensation_hold,
+               ``Domain.Checkout.replyTo_reply, ``Domain.Checkout.runtime_compensates],
+    irDecls := [``Domain.Checkout.initial, ``Domain.Checkout.react, ``Domain.Checkout.terminal,
+                ``Domain.Checkout.completed, ``Domain.Checkout.replyTo, ``Domain.Checkout.reply,
+                ``Domain.Checkout.compensation],
+    fileStem := "checkout", source := some "../examples/checkout/Checkout.lean" } ]
 
 end DomainC.Registry

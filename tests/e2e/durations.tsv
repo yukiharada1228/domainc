@@ -8,8 +8,9 @@
 # TestStoredEventShapeChanges from CI run 52671043696 (PR #323),
 # TestOrderSagaApp from CI run 52685689358 (PR #331), TestSqliteAdapters,
 # TestRuntimeConformance, TestStoredEventSchemas and TestEventSchemasWarning
-# from CI run 52891497887 (PR #345), same environment; TestSagaRunner and
-# TestProjectSaga measured locally (ADR-0067 stages 3c and 3d), not in CI.
+# from CI run 52891497887 (PR #345), same environment; TestSagaRunner,
+# TestProjectSaga and TestSagaTwoInFlight measured locally (ADR-0067 stages
+# 3c to 4), not in CI.
 # macOS is the environment with the least room: ubuntu-latest runs 4
 # processes. The same runner type can be about 1.5 times slower from one run
 # to another; the shares still hold.
@@ -52,7 +53,7 @@ TestOrderEndToEnd	2.22
 TestOrderSagaApp	87.73
 TestProductionWorkerHasNoTestFixtures	0.09
 TestProjectDomains	10.24
-TestProjectSaga	8.00
+TestProjectSaga	11.00
 TestProofFailureRefusesGenerationAndKeepsOutputs	5.35
 TestPythonIRBackend	17.58
 TestPythonLayersStrictTypes	49.23
@@ -62,6 +63,7 @@ TestRustFacadeErgonomics	6.41
 TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
 TestSagaRunner	64.00
+TestSagaTwoInFlight	67.00
 TestSarifDiagnostics	0.46
 TestSqliteAdapters	340.99
 TestStoredEventSchemas	83.46
