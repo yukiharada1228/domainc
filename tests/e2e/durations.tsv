@@ -59,7 +59,9 @@ TestProofFailureRefusesGenerationAndKeepsOutputs	5.35
 TestPythonIRBackend	17.58
 TestPythonLayersStrictTypes	49.23
 TestPythonModulesStrictTypes	27.04
-TestRuntimeConformance	184.95
+TestRuntimeConformance	51.90
+TestRuntimeConformanceApprovalMeter	56.52
+TestRuntimeConformanceTrickyToggle	44.17
 TestRustFacadeErgonomics	6.41
 TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37

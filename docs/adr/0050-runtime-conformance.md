@@ -35,6 +35,7 @@ ADR-0049 の証明はモデルについてのもので、生成した TypeScript
 
 ## 検証
 e2e `TestRuntimeConformance`:
+（注記: 重いテストを軽くするため（ADR-0060）、ドメインごとに分けた。Subscription（変異のすべて）は `TestRuntimeConformance`、Approval・Meter は `TestRuntimeConformanceApprovalMeter`、Tricky・Toggle と、実行時のトレースのないエントリの確認は `TestRuntimeConformanceTrickyToggle`。確かめる内容は同じである。）
 - Subscription、Approval、Tricky、Toggle、Meter（コマンドの形 4 種類、Read Model が 0・1・2 個）について、すべての手のあとの状態が、TypeScript と Python の両方で一致する（各ドメイン 624 手）。
 - トレースが、受理・拒否・競合・保存・保存の拒否のすべてを含む。
 - 生成したコードを書き換えると、検出される。両言語で、次の 3 つの変異が失敗になる。
