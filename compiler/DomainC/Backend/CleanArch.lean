@@ -1169,11 +1169,14 @@ def sqliteWiring (m : Model) (info : TSApi.Info) (nm : String → String) (event
   (if m.schemas.isEmpty then "];\n\n" else "\n" ++ String.join ((m.schemaNames.zip m.schemaFingerprints).zipIdx.map fun ((n, h), i) =>
     s!"  \{ version: {i + 1}, type: {q n}, sha256: {q h} },\n") ++ "];\n\n") ++
   "export interface SqliteStores {\n  readonly events: SqliteEventStore<handler.Event>;\n" ++
-  (if hasQ then "  readonly readModels: ReadModelStores;\n  readonly checkpoints: SqliteCheckpointStore;\n" else "") ++ "}\n\n" ++
+  (if hasQ then "  readonly readModels: ReadModelStores;\n  readonly checkpoints: SqliteCheckpointStore;\n" else "") ++
+  (if k == 0 then "" else "  /** The event schema of the events stored without one, and how it was decided\n  (ADR-0065; see `checkStoredEvents`). */\n  readonly legacyEventSchema: LegacyEventSchema;\n") ++ "}\n\n" ++
   "/** The stores over a SQLite database (ADR-0057): pass them to `createController`" ++ (if hasQ then "\nand `createDispatcher`" else "") ++ ". Creates the tables that do not exist yet, and\nchecks the event schemas recorded in the database (`EVENT_SCHEMA_FINGERPRINTS`;\nthrows when they are not this layer's). `db` is a `DatabaseSync` of\n`node:sqlite` or anything of that shape; open it with a busy timeout." ++ (if hasQ then " Read models are stored as the plain JSON of `adapters/schema`." else "") ++ " */\n" ++
   "export function sqliteStores(db: SqliteDatabase): SqliteStores {\n  createSchema(db);\n" ++
   (if k == 0 then "  checkEventSchemas(db, EVENT_SCHEMA_FINGERPRINTS);\n  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodec),\n"
-   else "  const legacy = checkEventSchemas(db, EVENT_SCHEMA_FINGERPRINTS, { declared: LEGACY_EVENT_SCHEMA, fits: fitsUnmarked });\n  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodecFor(legacy)),\n") ++
+   else "  let decided: LegacyEventSchema[\"decided\"] = \"recorded\";\n" ++
+     "  const legacy = checkEventSchemas(db, EVENT_SCHEMA_FINGERPRINTS, {\n    declared: LEGACY_EVENT_SCHEMA,\n    fits: fitsUnmarked,\n    decided: (how) => {\n      decided = how;\n    },\n  });\n" ++
+     "  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodecFor(legacy)),\n    legacyEventSchema: { schema: legacy, decided },\n") ++
   (if hasQ then "    readModels: {\n" ++
     String.join (m.readModels.map fun r => s!"      {r.name}: new SqliteReadModelStore(db, {q r.name}, plainCodec(schema.readModels[{q r.name}] as PlainDesc)),\n") ++
     "    },\n    checkpoints: new SqliteCheckpointStore(db),\n" else "") ++
@@ -1181,16 +1184,25 @@ def sqliteWiring (m : Model) (info : TSApi.Info) (nm : String → String) (event
 
 /-- ADR-0062: reads every stored event, as the layer reads it, and lists the
 aggregates whose events cannot be read (TypeScript). -/
-def storedEventCheck : String :=
-  "\n/** What `checkStoredEvents` found (ADR-0062): how many aggregates the event\nstore lists, and those whose events this layer cannot read, each with the first\nreason. */\n" ++
-  "export interface StoredEventCheck {\n  readonly aggregates: number;\n  readonly unreadable: ReadonlyArray<{ readonly aggregateId: string; readonly reason: string }>;\n}\n\n" ++
-  "/** Reads every stored event as this layer reads it (versions of the stored\nshape, upcasts of earlier event schemas) and lists the aggregates whose events\ncannot be read (ADR-0062). Writes nothing. Run it before a new version of the\nlayer starts on stored events, and before rebuilding read models: an\naggregate it lists cannot be rebuilt, nor take commands, with this layer.\nNeeds the event store's `changesSince` to find the aggregates (throws\nwithout it). */\n" ++
-  "export async function checkStoredEvents(store: EventStore<handler.Event>): Promise<StoredEventCheck> {\n" ++
+def storedEventCheck (k : Nat) : String :=
+  (if k == 0 then "" else
+    "\n/** How `sqliteStores` decided the event schema of the events stored without one\n(versions 1 and 2 of the stored shape; ADR-0065). */\n" ++
+    "export interface LegacyEventSchema {\n  /** The schema they are read in (0: the database has none of them). */\n  readonly schema: number;\n" ++
+    "  /** \"recorded\": recorded in the database before; \"declared\": the domain's\n  `legacy_event_schema`; \"inferred\": 1, as the database knew no other schema;\n  \"none\": 0, as the database has no such events. The last three are recorded now. */\n" ++
+    "  readonly decided: \"recorded\" | \"declared\" | \"inferred\" | \"none\";\n}\n") ++
+  "\n/** What `checkStoredEvents` found (ADR-0062): how many aggregates the event\nstore lists, and those whose events this layer cannot read, each with the first\nreason" ++ (if k == 0 then "" else "; and the schema of the events stored without one, when given\n(ADR-0065)") ++ ". */\n" ++
+  "export interface StoredEventCheck {\n  readonly aggregates: number;\n  readonly unreadable: ReadonlyArray<{ readonly aggregateId: string; readonly reason: string }>;\n" ++
+  (if k == 0 then "" else "  readonly legacyEventSchema?: LegacyEventSchema;\n") ++ "}\n\n" ++
+  "/** Reads every stored event as this layer reads it (versions of the stored\nshape, upcasts of earlier event schemas) and lists the aggregates whose events\ncannot be read (ADR-0062). Writes nothing. Run it before a new version of the\nlayer starts on stored events, and before rebuilding read models: an\naggregate it lists cannot be rebuilt, nor take commands, with this layer.\nNeeds the event store's `changesSince` to find the aggregates (throws\nwithout it)." ++
+  (if k == 0 then "" else " Pass `legacy` (`legacyEventSchema` of the SQLite stores) to\nhave the schema of the events stored without one in the result.") ++ " */\n" ++
+  (if k == 0 then "export async function checkStoredEvents(store: EventStore<handler.Event>): Promise<StoredEventCheck> {\n"
+   else "export async function checkStoredEvents(store: EventStore<handler.Event>, legacy?: LegacyEventSchema): Promise<StoredEventCheck> {\n") ++
   "  if (store.changesSince === undefined) throw new Error(\"the event store does not list its changes (changesSince is missing): checkStoredEvents cannot find the aggregates\");\n" ++
   "  const ids = [...new Set((await store.changesSince(0)).map((change) => change.aggregateId))];\n" ++
   "  const unreadable: Array<{ readonly aggregateId: string; readonly reason: string }> = [];\n" ++
   "  for (const aggregateId of ids) {\n    try {\n      await store.load(aggregateId);\n    } catch (e) {\n      unreadable.push({ aggregateId, reason: e instanceof Error ? e.message : String(e) });\n    }\n  }\n" ++
-  "  return { aggregates: ids.length, unreadable };\n}\n"
+  (if k == 0 then "  return { aggregates: ids.length, unreadable };\n}\n"
+   else "  return { aggregates: ids.length, unreadable, ...(legacy === undefined ? {} : { legacyEventSchema: legacy }) };\n}\n")
 
 def main (m : Model) (info : TSApi.Info) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
@@ -1222,7 +1234,7 @@ def main (m : Model) (info : TSApi.Info) (nm : String → String) (eventCodec : 
   s!"  return new {S}Controller(\{\n" ++
   String.join (m.useCases.map fun u => s!"    {u.name}: (output) => new {capFirst u.name}Interactor(store, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"    {x.name}: (output) => new {capFirst x.name}Interactor(readModels.{r.name}, output),\n") ++
-  "  });\n}\n" ++ storedEventCheck ++ sqliteWiring m info nm eventCodec
+  "  });\n}\n" ++ storedEventCheck m.schemas.length ++ sqliteWiring m info nm eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++ (include_str "cleanarch/plain_json.ts")
@@ -2311,30 +2323,40 @@ def sqliteWiring (m : Model) (f : PythonIR.Facade) (nm : String → String) (eve
   "\"\"\"The event schema versions this layer knows (ADR-0062): versions 1 to\n`EVENT_SCHEMA` of the domain's `event_schemas`, with their fingerprints (the\nSHA-256 of the JSON of each IR type, as in `domainc-manifest.json`). Empty: the\ndomain declares no event schemas. `sqlite_stores` records them in the database\nand refuses a database recorded with others (`check_event_schemas`).\"\"\"\n" ++
   "\n\n@dataclass(frozen=True)\nclass SqliteStores:\n    events: SqliteEventStore[handler.Event]\n" ++
   (if hasQ then "    read_models: ReadModelStores\n    checkpoints: SqliteCheckpointStore\n" else "") ++
+  (if k == 0 then "" else "    legacy_event_schema: LegacyEventSchema\n    \"\"\"The event schema of the events stored without one, and how it was decided\n    (ADR-0065; see `check_stored_events`).\"\"\"\n") ++
   "\n\ndef sqlite_stores(connection: Connection) -> SqliteStores:\n" ++
   "    \"\"\"The stores over a SQLite database (ADR-0057): pass them to `create_controller`" ++ (if hasQ then "\n    and `create_dispatcher`" else "") ++ ". Creates the tables that do not exist yet, and\n    checks the event schemas recorded in the database (`EVENT_SCHEMA_FINGERPRINTS`;\n    raises ValueError when they are not this layer's). Open\n    `connection` with `adapters.gateways.sqlite.connect`. Events are stored\n    with the version of their stored shape (ADR-0062; see `encode_stored_event`)" ++ (if hasQ then ";\n    read models as the plain JSON of `adapters/schema`" else "") ++ ".\"\"\"\n" ++
   "    create_schema(connection)\n" ++
   (if k == 0 then "    check_event_schemas(connection, EVENT_SCHEMA_FINGERPRINTS)\n    return SqliteStores(\n        events=SqliteEventStore(connection, " ++ enc ++ ", " ++ dec ++ "),\n"
-   else "    legacy = check_event_schemas(connection, EVENT_SCHEMA_FINGERPRINTS, _fits_unmarked, LEGACY_EVENT_SCHEMA)\n    assert legacy is not None\n    return SqliteStores(\n" ++
+   else "    decided: List[str] = [\"recorded\"]\n" ++
+     "    legacy = check_event_schemas(connection, EVENT_SCHEMA_FINGERPRINTS, _fits_unmarked, LEGACY_EVENT_SCHEMA, lambda how: decided.__setitem__(0, how))\n    assert legacy is not None\n    return SqliteStores(\n" ++
      "        events=SqliteEventStore(connection, " ++ enc ++ ", lambda stored: " ++ dec ++ "(stored, legacy)),\n") ++
   (if hasQ then "        read_models=ReadModelStores(\n" ++
     String.join (m.readModels.map fun r => s!"            {snake r.name}=SqliteReadModelStore(\n                connection,\n                {q r.name},\n                lambda model: to_plain(schema.READ_MODELS[{q r.name}], model),\n                lambda stored: from_plain(schema.READ_MODELS[{q r.name}], stored),\n            ),\n") ++
     "        ),\n        checkpoints=SqliteCheckpointStore(connection),\n" else "") ++
+  (if k == 0 then "" else "        legacy_event_schema=LegacyEventSchema(legacy, decided[0]),\n") ++
   "    )\n"
 
 /-- ADR-0062: reads every stored event, as the layer reads it, and lists the
 aggregates whose events cannot be read (Python). -/
-def storedEventCheck : String :=
+def storedEventCheck (k : Nat) : String :=
+  (if k == 0 then "" else
+    "\n\n@dataclass(frozen=True)\nclass LegacyEventSchema:\n    \"\"\"How `sqlite_stores` decided the event schema of the events stored without one\n    (versions 1 and 2 of the stored shape; ADR-0065).\"\"\"\n\n" ++
+    "    schema: int\n    \"\"\"The schema they are read in (0: the database has none of them).\"\"\"\n" ++
+    "    decided: str\n    \"\"\"\"recorded\": recorded in the database before; \"declared\": the domain's\n    `legacy_event_schema`; \"inferred\": 1, as the database knew no other schema;\n    \"none\": 0, as the database has no such events. The last three are recorded now.\"\"\"\n") ++
   "\n\n@dataclass(frozen=True)\nclass UnreadableAggregate:\n    \"\"\"An aggregate whose stored events this layer cannot read, and the first reason.\"\"\"\n\n    aggregate_id: str\n    reason: str\n\n\n" ++
-  "@dataclass(frozen=True)\nclass StoredEventCheck:\n    \"\"\"What `check_stored_events` found (ADR-0062).\"\"\"\n\n    aggregates: int\n    unreadable: Tuple[UnreadableAggregate, ...]\n\n\n" ++
-  "def check_stored_events(store: EventStore[handler.Event]) -> StoredEventCheck:\n" ++
-  "    \"\"\"Reads every stored event as this layer reads it (versions of the stored\n    shape, upcasts of earlier event schemas) and lists the aggregates whose events\n    cannot be read (ADR-0062). Writes nothing. Run it before a new version of the\n    layer starts on stored events, and before rebuilding read models: an\n    aggregate it lists cannot be rebuilt, nor take commands, with this layer.\n    Needs the event store's `changes_since` to find the aggregates (raises\n    RuntimeError without it).\"\"\"\n" ++
+  "@dataclass(frozen=True)\nclass StoredEventCheck:\n    \"\"\"What `check_stored_events` found (ADR-0062)" ++ (if k == 0 then "" else "; and the schema of the events stored\n    without one, when given (ADR-0065)") ++ ".\"\"\"\n\n    aggregates: int\n    unreadable: Tuple[UnreadableAggregate, ...]\n" ++
+  (if k == 0 then "" else "    legacy_event_schema: Optional[LegacyEventSchema] = None\n") ++ "\n\n" ++
+  (if k == 0 then "def check_stored_events(store: EventStore[handler.Event]) -> StoredEventCheck:\n"
+   else "def check_stored_events(store: EventStore[handler.Event], legacy: Optional[LegacyEventSchema] = None) -> StoredEventCheck:\n") ++
+  "    \"\"\"Reads every stored event as this layer reads it (versions of the stored\n    shape, upcasts of earlier event schemas) and lists the aggregates whose events\n    cannot be read (ADR-0062). Writes nothing. Run it before a new version of the\n    layer starts on stored events, and before rebuilding read models: an\n    aggregate it lists cannot be rebuilt, nor take commands, with this layer.\n    Needs the event store's `changes_since` to find the aggregates (raises\n    RuntimeError without it)." ++
+  (if k == 0 then "" else " Pass `legacy` (`legacy_event_schema` of the SQLite\n    stores) to have the schema of the events stored without one in the result.") ++ "\"\"\"\n" ++
   "    changes_since = getattr(store, \"changes_since\", None)\n" ++
   "    if changes_since is None:\n        raise RuntimeError(\"the event store does not list its changes (changes_since is missing): check_stored_events cannot find the aggregates\")\n" ++
   "    ids = list(dict.fromkeys(change.aggregate_id for change in changes_since(0)))\n" ++
   "    unreadable: List[UnreadableAggregate] = []\n" ++
   "    for aggregate_id in ids:\n        try:\n            store.load(aggregate_id)\n        except Exception as e:  # noqa: BLE001 - every failure to read is reported\n            unreadable.append(UnreadableAggregate(aggregate_id, str(e)))\n" ++
-  "    return StoredEventCheck(len(ids), tuple(unreadable))\n"
+  (if k == 0 then "    return StoredEventCheck(len(ids), tuple(unreadable))\n" else "    return StoredEventCheck(len(ids), tuple(unreadable), legacy)\n")
 
 def main (m : Model) (f : PythonIR.Facade) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
@@ -2372,7 +2394,7 @@ def main (m : Model) (f : PythonIR.Facade) (nm : String → String) (eventCodec 
   s!"    return {S}Controller(\n        UseCases(\n" ++
   String.join (m.useCases.map fun u => s!"            {ident u.name}=lambda output: {capFirst u.name}Interactor(events, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"            {ident x.name}=lambda output: {capFirst x.name}Interactor(models.{snake r.name}, output),\n") ++
-  "        )\n    )\n" ++ storedEventCheck ++ sqliteWiring m f nm eventCodec
+  "        )\n    )\n" ++ storedEventCheck m.schemas.length ++ sqliteWiring m f nm eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++

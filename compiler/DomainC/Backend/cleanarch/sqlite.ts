@@ -143,6 +143,10 @@ names the schemas to declare when the database is refused. */
 export interface LegacyEventSchemaOptions {
   readonly declared?: number | undefined;
   fits(json: unknown, schema: number): boolean;
+  /** Told how the schema was decided: "recorded" (recorded in the database
+  before), "declared", "inferred" (1: the database knew no other schema) or
+  "none" (0: there are no such events), the last three recorded now. */
+  decided?(how: "recorded" | "declared" | "inferred" | "none"): void;
 }
 
 /** How many events stored without a schema `checkEventSchemas` tries to read
@@ -209,26 +213,28 @@ function legacyEventSchema(db: SqliteDatabase, known: ReadonlyArray<number>, k: 
           `a record is not changed by a declaration; if the record is wrong, remove it (DELETE FROM domainc_legacy_event_schema) and open the database again`,
       );
     }
+    legacy.decided?.("recorded");
     return recorded;
   }
-  const record = (schema: number): number => {
+  const record = (schema: number, how: "declared" | "inferred" | "none"): number => {
     db.prepare("INSERT INTO domainc_legacy_event_schema (id, schema) VALUES (1, ?)").run(schema);
+    legacy.decided?.(how);
     return schema;
   };
   if (legacy.declared !== undefined) {
     if (!Number.isInteger(legacy.declared) || legacy.declared < 1 || legacy.declared > k) {
       throw new Error(`legacy_event_schema = ${legacy.declared} is not one of the event schemas this layer knows (1 to ${k})`);
     }
-    return record(legacy.declared);
+    return record(legacy.declared, "declared");
   }
   // the database knew no other schema: the events stored without one are in schema 1
   const onlySchemaOne = known.length > 0 ? known.every((v) => v === 1) : k === 1;
-  if (onlySchemaOne) return record(1);
+  if (onlySchemaOne) return record(1, "inferred");
   const stored = db
     .prepare("SELECT data FROM domainc_events WHERE json_type(data, '$.v') IS NOT 'integer' OR json_extract(data, '$.v') <> 3 LIMIT ?")
     .all(LEGACY_SAMPLE)
     .map((r) => JSON.parse(text(r, "data")) as unknown);
-  if (stored.length === 0) return record(0);
+  if (stored.length === 0) return record(0, "none");
   const candidates: number[] = [];
   for (let schema = 1; schema <= k; schema++) {
     if (stored.every((json) => legacy.fits(json, schema))) candidates.push(schema);

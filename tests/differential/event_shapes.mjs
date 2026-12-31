@@ -21,7 +21,8 @@
 //           model of every aggregate damaged (its position put 100 past the
 //           stream, so that a rebuild shows: rebuilt or left as it was) and
 //           queried; every read model rebuilt; the query per aggregate. After
-//           the events: what checkStoredEvents finds, and that it refuses an
+//           the events: what checkStoredEvents finds (with the schema of the
+//           events stored without one: ADR-0065), and that it refuses an
 //           event store without changesSince
 // Prints one JSON line per step; a step that throws prints {"thrown": true}
 // (the message goes to stderr: it differs between the languages).
@@ -93,9 +94,11 @@ if (phase === "legacy") {
     out({
       step: "check",
       r: await attempt(async () => {
-        const c = await main.checkStoredEvents(stores.events);
+        // ADR-0065: the schema of the events stored without one (layers declaring event schemas)
+        const c = await main.checkStoredEvents(stores.events, stores.legacyEventSchema);
         for (const u of c.unreadable) console.error(`${u.aggregateId}: ${u.reason}`);
-        return { aggregates: c.aggregates, unreadable: c.unreadable.map((u) => u.aggregateId) };
+        const legacy = c.legacyEventSchema === undefined ? null : { schema: c.legacyEventSchema.schema, decided: c.legacyEventSchema.decided };
+        return { aggregates: c.aggregates, unreadable: c.unreadable.map((u) => u.aggregateId), legacy };
       }),
     });
     const withoutChanges = await attempt(async () => main.checkStoredEvents({ load: (id) => stores.events.load(id), append: async () => { throw new Error("not used"); } }));

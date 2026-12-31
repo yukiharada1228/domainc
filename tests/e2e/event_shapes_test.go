@@ -252,6 +252,31 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 		}
 		return ls[0]["recorded"]
 	}
+	// ADR-0065: the schema of the events stored without one, and how it was
+	// decided, as checkStoredEvents gives it (nil: a layer declaring no schemas)
+	legacyOf := func(got []line) any {
+		c, _ := step(got, "check", "").(map[string]any)
+		return c["legacy"]
+	}
+	legacyIs := func(schema float64, decided string) any { return map[string]any{"schema": schema, "decided": decided} }
+	// a read without the schema of the events stored without one (to compare
+	// reads of layers that decided it differently)
+	withoutLegacy := func(got []line) []line {
+		var out []line
+		for _, l := range got {
+			if r, ok := l["r"].(map[string]any); ok && l["step"] == "check" {
+				c := map[string]any{}
+				for k, v := range r {
+					if k != "legacy" {
+						c[k] = v
+					}
+				}
+				l = line{"step": "check", "r": c}
+			}
+			out = append(out, l)
+		}
+		return out
+	}
 	opened := func(ls []line) bool { return len(ls) == 1 && ls[0]["step"] == "open" && !thrown(ls[0]["r"]) }
 	// ADR-0065: events stored without a schema (version 2, written by v1,
 	// which declares none; version 1, rewritten as layers before ADR-0062
@@ -291,6 +316,9 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 				}
 			}
 			rebuilt(lang, "legacy schema "+c.name, got, "")
+			if l := legacyOf(got); !reflect.DeepEqual(l, legacyIs(1, "recorded")) {
+				t.Errorf("%s %s: checkStoredEvents gives the schema of the events stored without one as %v, want 1, recorded", lang, c.name, l)
+			}
 			if r := recorded(lang, c.name, db); r != float64(1) {
 				t.Errorf("%s %s: the schema recorded for events stored without one became %v, want 1", lang, c.name, r)
 			}
@@ -354,6 +382,9 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 		base := phase(lang, "v1", db, "read")
 		reads[lang]["v1"] = base
 		rebuilt(lang, "v1", base, "")
+		if l := legacyOf(base); l != nil {
+			t.Errorf("%s: checkStoredEvents of a layer declaring no event schemas gives %v for the events stored without one", lang, l)
+		}
 		for _, name := range names {
 			v := eventShapeVariants[name]
 			if name == "v1" {
@@ -368,6 +399,15 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 					t.Errorf("%s %s: the file of the first version (events stored without a schema): %v; expected the layer to refuse it (ADR-0065)", lang, name, got)
 				}
 				continue
+			}
+			var wantLegacy any
+			if strings.Contains(v.toml, "legacy_event_schema = 1") {
+				wantLegacy = legacyIs(1, "declared")
+			} else if strings.Contains(v.toml, "event_schemas") {
+				wantLegacy = legacyIs(1, "inferred")
+			}
+			if l := legacyOf(got); !reflect.DeepEqual(l, wantLegacy) {
+				t.Errorf("%s %s: checkStoredEvents gives the schema of the events stored without one as %v, want %v", lang, name, l, wantLegacy)
 			}
 			for _, id := range ids {
 				r, want := step(got, "events", id), step(base, "events", id)
@@ -413,8 +453,12 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 			}
 			own := phase(lang, "v1_schemas", db, "read")
 			reads[lang]["schemas"] = own
-			if !reflect.DeepEqual(own, base) {
+			if !reflect.DeepEqual(withoutLegacy(own), withoutLegacy(base)) {
 				t.Errorf("%s: events of schema 1 read by the layer that wrote them:\n  %v\nwant\n  %v", lang, own, base)
+			}
+			// ADR-0065: its first open of the new file recorded 1 (it knows schema 1 only)
+			if l := legacyOf(own); !reflect.DeepEqual(l, legacyIs(1, "recorded")) {
+				t.Errorf("%s: v1_schemas on its own file: the schema of the events stored without one is %v, want 1, recorded", lang, l)
 			}
 			for _, c := range []struct{ name, deposit string }{{"advice", "deposited"}, {"advice_renamed", "credited"}} {
 				db := fresh()
@@ -459,8 +503,8 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 			db = fresh()
 			phase(lang, "v1_schemas", db, "write")
 			phase(lang, "v1_schemas", db, "forget")
-			if got := phase(lang, "v1_schemas", db, "read"); !reflect.DeepEqual(got, own) {
-				t.Errorf("%s: a file without fingerprints read by v1_schemas:\n  %v\nwant\n  %v", lang, got, own)
+			if got := phase(lang, "v1_schemas", db, "read"); !reflect.DeepEqual(withoutLegacy(got), withoutLegacy(own)) || !reflect.DeepEqual(legacyOf(got), legacyIs(1, "inferred")) {
+				t.Errorf("%s: a file without fingerprints read by v1_schemas (the schema of the events stored without one inferred again):\n  %v\nwant\n  %v", lang, got, own)
 			}
 			if got := phase(lang, "changed_schemas", db, "read"); !refused(got) {
 				t.Errorf("%s: a file whose fingerprints were recorded again, opened by changed_schemas: %v; expected the layer to refuse it", lang, got)
@@ -528,9 +572,9 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 			edits      [][2]string
 		}{
 			{"typescript", filepath.Join(ws, "dist", "advice", "ts", "adapters", "gateways", "sqlite.js"),
-				[][2]string{{"known.every((v) => v === 1) : k === 1", "true : true"}, {"return record(1);", "return record(k);"}}},
+				[][2]string{{"known.every((v) => v === 1) : k === 1", "true : true"}, {`return record(1, "inferred");`, `return record(k, "inferred");`}}},
 			{"python", filepath.Join(ws, "advice", "acct_py", "adapters", "gateways", "sqlite.py"),
-				[][2]string{{"all(v == 1 for v in known) if known else k == 1", "True"}, {"return record(1)", "return record(k)"}}},
+				[][2]string{{"all(v == 1 for v in known) if known else k == 1", "True"}, {`return record(1, "inferred")`, `return record(k, "inferred")`}}},
 		} {
 			src, err := os.ReadFile(m.file)
 			if err != nil {
