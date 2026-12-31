@@ -623,7 +623,7 @@ func TestRuntimeConformance(t *testing.T) {
 		// stores keep none).
 		wantChecks := map[string]string{"traces": "passed", "eventStore.allOrNothing": "passed", "eventStore.conditionalAppend": "passed",
 			"eventStore.versionCountsEvents": "passed", "eventStore.durable": "skipped", "eventStore.commandIds": "passed", "eventStore.refusals": "passed", "eventStore.sagaIds": "passed", "eventStore.changes": "passed",
-			"checkpointStore.roundTrip": "passed", "layers.commandIdNeedsSupport": "passed", "eventSchemas.fingerprints": "skipped"}
+			"checkpointStore.roundTrip": "passed", "layers.commandIdNeedsSupport": "passed", "eventSchemas.fingerprints": "skipped", "eventSchemas.legacy": "skipped"}
 		if d.models > 0 {
 			wantChecks["layers.dispatcher"] = "passed"
 			wantChecks["layers.rebuild"] = "passed"

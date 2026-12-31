@@ -136,7 +136,7 @@ func TestSqliteAdapters(t *testing.T) {
 					t.Errorf("%s %s: check %s is %s, want %s", d.name, lang, id, status, want)
 				}
 			}
-			for _, id := range []string{"traces", "eventSchemas.fingerprints", "eventStore.allOrNothing", "eventStore.conditionalAppend", "eventStore.versionCountsEvents", "eventStore.durable", "eventStore.commandIds", "eventStore.refusals", "eventStore.sagaIds", "eventStore.changes"} {
+			for _, id := range []string{"traces", "eventSchemas.fingerprints", "eventSchemas.legacy", "eventStore.allOrNothing", "eventStore.conditionalAppend", "eventStore.versionCountsEvents", "eventStore.durable", "eventStore.commandIds", "eventStore.refusals", "eventStore.sagaIds", "eventStore.changes"} {
 				if r.Checks[id] != "passed" {
 					t.Errorf("%s %s: check %s did not run: %v", d.name, lang, id, r.Checks)
 				}
@@ -190,7 +190,7 @@ func TestSqliteAdapters(t *testing.T) {
 		for _, mu := range []struct {
 			lang, file string
 			edits      [][2]string
-			by         string // "kit:<check>", "fingerprints:<check>" (that check of the kit alone), or a mode of sqlite_processes
+			by         string // "kit:<check>", "fingerprints:<check>" or "legacy:<check>" (that check of the kit alone), or a mode of sqlite_processes
 			on         bool   // whether it is tried on this domain
 		}{
 			// an append without the version check (the primary key then refuses the second writer: an error, not a conflict)
@@ -199,6 +199,9 @@ func TestSqliteAdapters(t *testing.T) {
 			// ADR-0062: a check that does not compare the recorded fingerprints
 			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{"if (mine.sha256 !== recorded)", "if (false)"}}, "fingerprints:eventSchemas.fingerprints", d.mutate},
 			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{"if mine.sha256 != recorded:", "if False:"}}, "fingerprints:eventSchemas.fingerprints", d.mutate},
+			// ADR-0065: a record of the schema of events stored without one that is not compared with the declaration
+			{"typescript", "ts/dist/adapters/gateways/sqlite.js", [][2]string{{"legacy.declared !== recorded", "false"}}, "legacy:eventSchemas.legacy", d.mutate},
+			{"python", pkg + "/adapters/gateways/sqlite.py", [][2]string{{"declared is not None and declared != recorded", "False"}}, "legacy:eventSchemas.legacy", d.mutate},
 			{"typescript", "ts/dist/adapters/gateways/sqlite_event_store.js", [][2]string{{"if (actual !== expectedVersion)", "if (false)"}}, "race", d.races && len(d.models) == 2},
 			{"python", pkg + "/adapters/gateways/sqlite_event_store.py", [][2]string{{"if actual != expected_version:", "if False:"}}, "race", d.races && len(d.models) == 2},
 			// a save without the position check
@@ -257,6 +260,9 @@ func TestSqliteAdapters(t *testing.T) {
 			} else if check, ok := strings.CutPrefix(mu.by, "fingerprints:"); ok {
 				// the kit's check alone (the whole kit takes long: ADR-0060)
 				r := kitOnly[mu.lang]("fingerprints")
+				detected = !r.Ok && r.Checks[check] == "failed"
+			} else if check, ok := strings.CutPrefix(mu.by, "legacy:"); ok {
+				r := kitOnly[mu.lang]("legacy")
 				detected = !r.Ok && r.Checks[check] == "failed"
 			} else {
 				r := processes(mu.lang, mu.by)

@@ -85,6 +85,9 @@ structure Entry where
   history of version i, upcast, is a valid history of version i+1
   (`DataDecider.upcast_valid`). Without them a warning is given. -/
   upcastValidity : List Name := []
+  /-- ADR-0065: the event schema (1 to the decider's) of the events stored
+  without one (`legacy_event_schema`); `none`: not declared. -/
+  legacyEventSchema : Option Nat := none
   /-- Pure-logic definitions to lower to IR (allow-list frontend, D08). -/
   irDecls : List Name := []
   /-- Read models (ADR-0048): (name, initial, apply) with `initial : R` and
@@ -485,6 +488,7 @@ def projectEntry (entries : List Entry) (p : Json) (method : String) : IO (Excep
                dataDecider := (d.getObjValAs? Bool "dataDecider").toOption.getD false,
                abstraction := abs, abstractDomain := (dstr "abstractDomain").map (·.toName),
                eventSchemas := dnames "eventSchemas", upcasts := dnames "upcasts", upcastValidity := dnames "upcastValidity", irDecls := dnames "irDecls",
+               legacyEventSchema := (d.getObjValAs? Nat "legacyEventSchema").toOption,
                projectRoot := some (System.FilePath.mk root) }
 
 /-- #211 / #217 (ADR-0043): translation validation with the cache. A hit
@@ -835,7 +839,7 @@ def handle (entries : List Entry) (req : Request) : IO Response := do
                 throw s!"--arch clean: {n} is registered as a projection or query but is not among the IR definitions (ir_decls)"
             let m ← Backend.CleanArch.analyze e.name e.fileStem v.defs
               (e.projections.map fun (n, a, b) => (n, a.toString, b.toString)) (e.queries.map fun (n, f) => (n, f.toString))
-              schemaTys upcastFns (e.eventSchemas.map toString)
+              schemaTys upcastFns (e.eventSchemas.map toString) e.legacyEventSchema
             let _ ← Backend.Native.pkgName e.fileStem
             if target == "python" then
               let (src, f) ← Backend.PythonIR.emitModuleWithFacade v

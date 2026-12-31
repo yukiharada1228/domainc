@@ -20,6 +20,14 @@ class StoreSet:
       recorded. The generated SQLite stores do it when opened
       (`check_event_schemas` of `adapters.gateways.sqlite`, with the layer's
       `EVENT_SCHEMA_FINGERPRINTS`).
+    legacy_event_schema: optional (ADR-0065): checks the fingerprints as
+      `check_event_schemas` does and returns the event schema of the events
+      stored without one (versions 1 and 2 of the stored shape), deciding and
+      recording it when none is recorded; its second argument, the domain's
+      `legacy_event_schema` (or None), is refused (raises, recording nothing)
+      when another one is recorded. None when the fingerprints are empty. The
+      generated SQLite stores do it when opened (`check_event_schemas` of
+      `adapters.gateways.sqlite` with its third argument).
     """
 
     events: Any
@@ -28,6 +36,7 @@ class StoreSet:
     reopen: Optional[Callable[[], "StoreSet"]] = None
     close: Optional[Callable[[], None]] = None
     check_event_schemas: Optional[Callable[[Sequence[EventSchemaFingerprint]], None]] = None
+    legacy_event_schema: Optional[Callable[[Sequence[EventSchemaFingerprint], Optional[int]], Optional[int]]] = None
 
 
 # Makes new, empty stores. Called once per trace and once per check.
@@ -790,6 +799,62 @@ def _fingerprint_check(subject: Subject, checks: List[Check]) -> None:
         pass
 
 
+def check_legacy_event_schema(subject: Subject = in_memory) -> Check:
+    """Only the check of the event schema of the events stored without one
+    (ADR-0065; also part of `check_adapters`), without the traces."""
+    checks: List[Check] = []
+    _legacy_check(subject, checks)
+    return checks[0]
+
+
+def _legacy_check(subject: Subject, checks: List[Check]) -> None:
+    """ADR-0065 (optional): the event schema of the events stored without one.
+    On a new storage with the layer's own fingerprints: 1 when the layer knows
+    schema 1 only, else 0 (no such events), and None for a domain declaring no
+    event schemas; the same schema declared is accepted; another one is
+    refused, changing nothing; reopened, the storage still has it."""
+    ident = "eventSchemas.legacy"
+    requirement = "event schemas: the storage records the event schema of the events stored without one and refuses another one declared (optional; ADR-0065)"
+    s: Optional[StoreSet] = None
+    try:
+        s = _open(subject)
+        decide = s.legacy_event_schema
+        if decide is None:
+            checks.append(Check(ident, requirement, "skipped", "the subject has no `legacy_event_schema` (optional)"))
+        else:
+            own = list(EVENT_SCHEMA_FINGERPRINTS)
+            first = decide(own, None)
+            if not own:
+                _expect(first is None, "a domain declaring no event schemas got the schema %r for the events stored without one" % (first,))
+            else:
+                want = 1 if len(own) == 1 else 0
+                _expect(first == want, "a new storage: the schema of the events stored without one is %r, want %d" % (first, want))
+                _expect(decide(own, None if want == 0 else want) == want, "the schema recorded, declared again, is not accepted as it is")
+                try:
+                    decide(own, 2 if want == 1 else 1)
+                    refused = False
+                except Exception:  # noqa: BLE001 - any refusal will do
+                    refused = True
+                _expect(refused, "a declaration other than the schema recorded was accepted")
+                _expect(decide(own, None) == want, "after a refused declaration, the schema recorded changed")
+                if s.reopen is not None:
+                    again = s.reopen()
+                    if again.legacy_event_schema is not None:
+                        _expect(again.legacy_event_schema(own, None) == want, "after reopening, the schema recorded is lost")
+                    if again.close is not None:
+                        again.close()
+            checks.append(Check(ident, requirement, "passed", ""))
+    except _Mismatch as ex:
+        checks.append(Check(ident, requirement, "failed", str(ex)))
+    except Exception as ex:  # noqa: BLE001 - an adapter that raises fails the check
+        checks.append(Check(ident, requirement, "failed", "raised: " + repr(ex)))
+    try:
+        if s is not None and s.close is not None:
+            s.close()
+    except Exception:  # noqa: BLE001 - closing is not what is checked
+        pass
+
+
 def _layer_checks(fx: Any, subject: Subject, checks: List[Check]) -> None:
     """The generated layers on the stores under test, where a trace cannot go:
     a store without command ids, and a dispatcher whose read model store fails."""
@@ -998,6 +1063,7 @@ def check_adapters(fixtures: Any, subject: Subject = in_memory) -> Report:
     _direct_checks(fx, subject, checks)
     _layer_checks(fx, subject, checks)
     _fingerprint_check(subject, checks)
+    _legacy_check(subject, checks)
     for c in checks:
         if c.status == "failed" and c.id != "traces":
             tally.note(c.id + ": " + c.detail)
