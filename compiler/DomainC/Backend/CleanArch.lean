@@ -1084,6 +1084,10 @@ JSON. -/
 def sqliteWiring (m : Model) (info : TSApi.Info) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let hasQ := !m.readModels.isEmpty
   let k := m.schemas.length
+  -- ADR-0065: the codec of each event schema's type (version 1 of the stored shape)
+  let schemaCodecs : List (Option (String × String)) := m.schemas.map fun t =>
+    ((info.aliases.find? (·.1 == t)).bind fun (_, a) => info.codecs.find? (·.1 == a)).map (·.2)
+  let schemaDesc (n : String) : String := if k == 1 then "schema.event" else s!"(schema.eventSchemas[{n} - 1] as PlainDesc)"
   let v1 := match eventCodec with
     | some _ => "- A value without a version is version 1, as layers before ADR-0062 stored\n  it: the value format of the fixtures (the domain module's codec), where a\n  constructor is stored by its position only.\n"
     | none => "- A value without a version is version 1, as layers before ADR-0062 stored\n  it: the plain JSON of `adapters/schema`.\n"
@@ -1109,21 +1113,40 @@ def sqliteWiring (m : Model) (info : TSApi.Info) (nm : String → String) (event
     else
       let steps := String.join ((List.range (k - 1)).map fun i =>
         s!"  if (version <= {i + 1}) event = domain.{nm m.upcastIds[i]!}(event as {ty info m.schemas[i]!});\n")
+      let readV1Schema := match eventCodec with
+        | some _ =>
+          "  switch (n) {\n" ++
+          String.join (schemaCodecs.zipIdx.map fun (c, i) => match c with
+            | some (_, dec) =>
+              s!"    case {i + 1}: \{\n      const decoded = domain.{dec}(json);\n" ++
+              "      if (decoded._tag !== \"Ok\") throw new Error(`a stored event (version 1) does not have the shape of event schema ${n}: ${decoded.error}`);\n      return decoded.value;\n    }\n"
+            | none => "") ++
+          "  }\n  throw new Error(`a stored event of version 1 cannot be read in event schema ${n}: this layer has no codec of its type`);\n"
+        | none => s!"  return plainCodec<unknown>({schemaDesc "n"}).decode(json);\n"
       "\n/** The version of the stored shape of events written now (ADR-0062). */\nexport const STORED_EVENT_VERSION = 3;\n" ++
       s!"\n/** The position of this layer's event type in the event schemas\n(`event_schemas`, from 1): the schema of the events written now. */\nexport const EVENT_SCHEMA = {k};\n" ++
+      "\n/** A stored event without an event schema (version 2, or version 1), read in\nevent schema `n` (1 to `EVENT_SCHEMA`; ADR-0065). */\nfunction readUnmarked(json: unknown, n: number): unknown {\n" ++
+      "  if (typeof json === \"object\" && json !== null && !Array.isArray(json) && typeof (json as { readonly v?: unknown }).v === \"number\") {\n" ++
+      "    const o = json as { readonly [key: string]: unknown };\n" ++
+      s!"    if (o[\"v\"] === 2 && Object.keys(o).length === 2 && \"event\" in o) return plainCodec<unknown>({schemaDesc "n"}).decode(o[\"event\"]);\n" ++
+      "    throw new Error(`a stored event has a version or shape this layer does not know: ${JSON.stringify(json).slice(0, 200)}`);\n  }\n" ++ readV1Schema ++ "}\n" ++
+      "\n/** Whether a value stored without an event schema can be read in event schema\n`n` (ADR-0065: the schemas named when the database is refused). */\nfunction fitsUnmarked(json: unknown, n: number): boolean {\n  try {\n    readUnmarked(json, n);\n    return true;\n  } catch {\n    return false;\n  }\n}\n" ++
       "\n/** Events are stored with the version of their stored shape (ADR-0062).\n" ++
       "- Version 3 (written now): `{\"v\": 3, \"schema\": EVENT_SCHEMA, \"event\": ...}`, the\n  event as the plain JSON of `adapters/schema` (constructors and fields by\n  name) and the event schema it was written in. An event of an earlier schema\n  is read with that schema's shape and upcast to this layer's (the upcasts of\n  the spec, whose compatibility is proved there). A later schema is refused.\n" ++
-      "- Version 2: `{\"v\": 2, \"event\": ...}` (layers that did not know the event\n  schemas), read as this layer's event type.\n" ++ v1 ++
-      "A version this layer does not know is refused. Use it in your own event store\nadapter too, so that a changed event type does not read your events as\nother ones. */\n" ++
-      "export const storedEventCodec: Codec<handler.Event> = {\n  encode: (event) => ({ v: STORED_EVENT_VERSION, schema: EVENT_SCHEMA, event: toPlain(schema.event, event) }),\n" ++
-      "  decode: (json) => {\n" ++ isVersioned ++
-      "      const n = o[\"schema\"];\n" ++
-      "      if (o[\"v\"] === STORED_EVENT_VERSION && Object.keys(o).length === 3 && \"event\" in o && typeof n === \"number\" && Number.isInteger(n) && n >= 1 && n <= EVENT_SCHEMA) {\n" ++
-      (if k == 1 then "        return plainCodec<handler.Event>(schema.event).decode(o[\"event\"]);\n      }\n"
-       else "        return upcastStoredEvent(n, plainCodec<unknown>(schema.eventSchemas[n - 1] as PlainDesc).decode(o[\"event\"]));\n      }\n") ++
-      "      if (o[\"v\"] === 2 && Object.keys(o).length === 2 && \"event\" in o) return plainCodec<handler.Event>(schema.event).decode(o[\"event\"]);\n" ++
-      unknown ++ "    }\n" ++ readV1 ++
-      "  },\n};\n" ++
+      "- Version 2: `{\"v\": 2, \"event\": ...}` (layers that did not know the event\n  schemas), and version 1, carry no event schema: they are read in event schema\n  `legacy` and upcast (ADR-0065; 0: the database has no such events, and one is\n  refused).\n" ++ v1 ++
+      "A version this layer does not know is refused. */\n" ++
+      "function storedEventCodecWith(legacy: number): Codec<handler.Event> {\n  return {\n    encode: (event) => ({ v: STORED_EVENT_VERSION, schema: EVENT_SCHEMA, event: toPlain(schema.event, event) }),\n" ++
+      "    decode: (json) => {\n  " ++ isVersioned.replace "\n    " "\n      " ++
+      "        const n = o[\"schema\"];\n" ++
+      "        if (o[\"v\"] === STORED_EVENT_VERSION && Object.keys(o).length === 3 && \"event\" in o && typeof n === \"number\" && Number.isInteger(n) && n >= 1 && n <= EVENT_SCHEMA) {\n" ++
+      (if k == 1 then "          return plainCodec<handler.Event>(schema.event).decode(o[\"event\"]);\n        }\n"
+       else "          return upcastStoredEvent(n, plainCodec<unknown>(schema.eventSchemas[n - 1] as PlainDesc).decode(o[\"event\"]));\n        }\n") ++
+      "        if (o[\"v\"] !== 2) {\n          throw new Error(`a stored event has a version or shape this layer does not know: ${JSON.stringify(json).slice(0, 200)}`);\n        }\n      }\n" ++
+      "      if (legacy === 0) throw new Error(\"a stored event has no event schema, and the database records that it has no such events (ADR-0065): it was written after a layer that declares the event schemas used the database\");\n" ++
+      (if k == 1 then "      return readUnmarked(json, legacy) as handler.Event;\n"
+       else "      return upcastStoredEvent(legacy, readUnmarked(json, legacy));\n") ++
+      "    },\n  };\n}\n" ++
+      "\n/** The codec of stored events (see `storedEventCodecWith`) reading events stored\nwithout an event schema as this layer's event type. Use it in your own event\nstore adapter too, so that a changed event type does not read your events as\nother ones. */\nexport const storedEventCodec: Codec<handler.Event> = storedEventCodecWith(EVENT_SCHEMA);\n" ++
       (if k == 1 then "" else
         "\n/** An event of schema `version` upcast to this layer's (ADR-0062). */\nfunction upcastStoredEvent(version: number, value: unknown): handler.Event {\n  let event = value;\n" ++
         steps ++ "  return event as handler.Event;\n}\n")
@@ -1138,7 +1161,9 @@ def sqliteWiring (m : Model) (info : TSApi.Info) (nm : String → String) (event
   "export interface SqliteStores {\n  readonly events: SqliteEventStore<handler.Event>;\n" ++
   (if hasQ then "  readonly readModels: ReadModelStores;\n  readonly checkpoints: SqliteCheckpointStore;\n" else "") ++ "}\n\n" ++
   "/** The stores over a SQLite database (ADR-0057): pass them to `createController`" ++ (if hasQ then "\nand `createDispatcher`" else "") ++ ". Creates the tables that do not exist yet, and\nchecks the event schemas recorded in the database (`EVENT_SCHEMA_FINGERPRINTS`;\nthrows when they are not this layer's). `db` is a `DatabaseSync` of\n`node:sqlite` or anything of that shape; open it with a busy timeout." ++ (if hasQ then " Read models are stored as the plain JSON of `adapters/schema`." else "") ++ " */\n" ++
-  "export function sqliteStores(db: SqliteDatabase): SqliteStores {\n  createSchema(db);\n  checkEventSchemas(db, EVENT_SCHEMA_FINGERPRINTS);\n  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodec),\n" ++
+  "export function sqliteStores(db: SqliteDatabase): SqliteStores {\n  createSchema(db);\n" ++
+  (if k == 0 then "  checkEventSchemas(db, EVENT_SCHEMA_FINGERPRINTS);\n  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodec),\n"
+   else "  const legacy = checkEventSchemas(db, EVENT_SCHEMA_FINGERPRINTS, { fits: fitsUnmarked });\n  return {\n    events: new SqliteEventStore<handler.Event>(db, storedEventCodecWith(legacy)),\n") ++
   (if hasQ then "    readModels: {\n" ++
     String.join (m.readModels.map fun r => s!"      {r.name}: new SqliteReadModelStore(db, {q r.name}, plainCodec(schema.readModels[{q r.name}] as PlainDesc)),\n") ++
     "    },\n    checkpoints: new SqliteCheckpointStore(db),\n" else "") ++
@@ -2199,7 +2224,7 @@ def sqliteCheckpointStore (m : Model) : String :=
 /-- The part of `main` that wires the SQLite gateways; see `TS.sqliteWiring`
 for what is stored in which format (ADR-0062: events with the version of
 their stored shape). -/
-def sqliteWiring (m : Model) (nm : String → String) (eventCodec : Option (String × String)) : String :=
+def sqliteWiring (m : Model) (f : PythonIR.Facade) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let hasQ := !m.readModels.isEmpty
   let (enc, dec) := ("encode_stored_event", "decode_stored_event")
   let k := m.schemas.length
@@ -2210,6 +2235,10 @@ def sqliteWiring (m : Model) (nm : String → String) (eventCodec : Option (Stri
     | some (_, d) => s!"    return domain.{d}(stored)\n"
     | none => "    old: handler.Event = from_plain(schema.EVENT, stored)\n    return old\n"
   let unknown := "        raise ValueError(\"a stored event has a version or shape this layer does not know: \" + json.dumps(stored)[:200])\n"
+  -- ADR-0065: the codec of each event schema's type (version 1 of the stored shape)
+  let schemaCodecs : List (Option (String × String)) := m.schemas.map fun t =>
+    ((f.aliases.find? (·.1 == t)).bind fun (_, a) => f.codecs.find? (·.1 == a)).map (·.2)
+  let schemaDesc : String := if k == 1 then "schema.EVENT" else "schema.EVENT_SCHEMAS[n - 1]"
   let codec :=
     if k == 0 then
       "\n\nSTORED_EVENT_VERSION = 2\n\"\"\"The version of the stored shape of events written now (ADR-0062).\"\"\"\n\n\n" ++
@@ -2226,22 +2255,42 @@ def sqliteWiring (m : Model) (nm : String → String) (eventCodec : Option (Stri
     else
       let steps := String.join ((List.range (k - 1)).map fun i =>
         s!"    if version <= {i + 1}:\n        value = domain.{nm m.upcastIds[i]!}(value)\n")
+      let readV1Schema := match eventCodec with
+        | some _ =>
+          String.join (schemaCodecs.zipIdx.map fun (c, i) => match c with
+            | some (_, d) => s!"    if n == {i + 1}:\n        return domain.{d}(stored)\n"
+            | none => "") ++
+          "    raise ValueError(\"a stored event of version 1 cannot be read in event schema %d: this layer has no codec of its type\" % n)\n"
+        | none => s!"    return from_plain({schemaDesc}, stored)\n"
       "\n\nSTORED_EVENT_VERSION = 3\n\"\"\"The version of the stored shape of events written now (ADR-0062).\"\"\"\n\n" ++
       s!"EVENT_SCHEMA = {k}\n\"\"\"The position of this layer's event type in the event schemas (`event_schemas`,\nfrom 1): the schema of the events written now.\"\"\"\n\n\n" ++
       "def encode_stored_event(event: handler.Event) -> Any:\n" ++
       "    \"\"\"Events are stored with the version of their stored shape (ADR-0062).\n" ++
       "    Version 3 (written now): {\"v\": 3, \"schema\": EVENT_SCHEMA, \"event\": ...}, the\n    event as the plain JSON of `adapters/schema` (constructors and fields by\n    name) and the event schema it was written in. Use it (and\n    `decode_stored_event`) in your own event store adapter too, so that a changed\n    event type does not read your events as other ones.\"\"\"\n" ++
       "    return {\"v\": STORED_EVENT_VERSION, \"schema\": EVENT_SCHEMA, \"event\": to_plain(schema.EVENT, event)}\n\n\n" ++
-      "def decode_stored_event(stored: Any) -> handler.Event:\n" ++
-      "    \"\"\"A stored event (see `encode_stored_event`). An event of an earlier schema is\n    read with that schema's shape and upcast to this layer's (the upcasts of the\n    spec, whose compatibility is proved there); a later schema is refused.\n    Version 2 ({\"v\": 2, \"event\": ...}, layers that did not know the event\n    schemas) is read as this layer's event type. " ++ v1doc ++
+      "def _read_unmarked(stored: Any, n: int) -> Any:\n" ++
+      "    \"\"\"A stored event without an event schema (version 2, or version 1), read in\n    event schema `n` (1 to `EVENT_SCHEMA`; ADR-0065).\"\"\"\n" ++
+      "    if type(stored) is dict and type(stored.get(\"v\")) is int:\n" ++
+      "        if stored[\"v\"] == 2 and len(stored) == 2 and \"event\" in stored:\n" ++
+      s!"            return from_plain({schemaDesc}, stored[\"event\"])\n" ++ unknown ++ readV1Schema ++ "\n\n" ++
+      "def _fits_unmarked(stored: Any, n: int) -> bool:\n" ++
+      "    \"\"\"Whether a value stored without an event schema can be read in event schema\n    `n` (ADR-0065: the schemas named when the database is refused).\"\"\"\n" ++
+      "    try:\n        _read_unmarked(stored, n)\n    except Exception:\n        return False\n    return True\n\n\n" ++
+      "def _decode_stored_event(stored: Any, legacy: int) -> handler.Event:\n" ++
+      "    \"\"\"A stored event (see `encode_stored_event`). An event of an earlier schema is\n    read with that schema's shape and upcast to this layer's (the upcasts of the\n    spec, whose compatibility is proved there); a later schema is refused.\n    Version 2 ({\"v\": 2, \"event\": ...}, layers that did not know the event\n    schemas), and version 1, carry no event schema: they are read in event\n    schema `legacy` and upcast (ADR-0065; 0: the database has no such events,\n    and one is refused). " ++ v1doc ++
       "    A version this layer does not know is refused.\"\"\"\n" ++
       "    if type(stored) is dict and type(stored.get(\"v\")) is int:\n" ++
       "        n = stored.get(\"schema\")\n" ++
       "        if stored[\"v\"] == STORED_EVENT_VERSION and len(stored) == 3 and \"event\" in stored and type(n) is int and 1 <= n <= EVENT_SCHEMA:\n" ++
       (if k == 1 then "            same: handler.Event = from_plain(schema.EVENT, stored[\"event\"])\n            return same\n"
        else "            return _upcast_stored_event(n, from_plain(schema.EVENT_SCHEMAS[n - 1], stored[\"event\"]))\n") ++
-      "        if stored[\"v\"] == 2 and len(stored) == 2 and \"event\" in stored:\n" ++
-      "            event: handler.Event = from_plain(schema.EVENT, stored[\"event\"])\n            return event\n" ++ unknown ++ readV1 ++
+      "        if stored[\"v\"] != 2:\n    " ++ unknown ++
+      "    if legacy == 0:\n        raise ValueError(\"a stored event has no event schema, and the database records that it has no such events (ADR-0065): it was written after a layer that declares the event schemas used the database\")\n" ++
+      (if k == 1 then "    unmarked: handler.Event = _read_unmarked(stored, legacy)\n    return unmarked\n"
+       else "    return _upcast_stored_event(legacy, _read_unmarked(stored, legacy))\n") ++
+      "\n\ndef decode_stored_event(stored: Any) -> handler.Event:\n" ++
+      "    \"\"\"A stored event (see `encode_stored_event` and `_decode_stored_event`), reading\n    events stored without an event schema as this layer's event type.\"\"\"\n" ++
+      "    return _decode_stored_event(stored, EVENT_SCHEMA)\n" ++
       (if k == 1 then "" else
         "\n\ndef _upcast_stored_event(version: int, value: Any) -> handler.Event:\n" ++
         "    \"\"\"An event of schema `version` upcast to this layer's (ADR-0062).\"\"\"\n" ++ steps ++
@@ -2255,8 +2304,10 @@ def sqliteWiring (m : Model) (nm : String → String) (eventCodec : Option (Stri
   (if hasQ then "    read_models: ReadModelStores\n    checkpoints: SqliteCheckpointStore\n" else "") ++
   "\n\ndef sqlite_stores(connection: Connection) -> SqliteStores:\n" ++
   "    \"\"\"The stores over a SQLite database (ADR-0057): pass them to `create_controller`" ++ (if hasQ then "\n    and `create_dispatcher`" else "") ++ ". Creates the tables that do not exist yet, and\n    checks the event schemas recorded in the database (`EVENT_SCHEMA_FINGERPRINTS`;\n    raises ValueError when they are not this layer's). Open\n    `connection` with `adapters.gateways.sqlite.connect`. Events are stored\n    with the version of their stored shape (ADR-0062; see `encode_stored_event`)" ++ (if hasQ then ";\n    read models as the plain JSON of `adapters/schema`" else "") ++ ".\"\"\"\n" ++
-  "    create_schema(connection)\n    check_event_schemas(connection, EVENT_SCHEMA_FINGERPRINTS)\n    return SqliteStores(\n" ++
-  "        events=SqliteEventStore(connection, " ++ enc ++ ", " ++ dec ++ "),\n" ++
+  "    create_schema(connection)\n" ++
+  (if k == 0 then "    check_event_schemas(connection, EVENT_SCHEMA_FINGERPRINTS)\n    return SqliteStores(\n        events=SqliteEventStore(connection, " ++ enc ++ ", " ++ dec ++ "),\n"
+   else "    legacy = check_event_schemas(connection, EVENT_SCHEMA_FINGERPRINTS, _fits_unmarked)\n    assert legacy is not None\n    return SqliteStores(\n" ++
+     "        events=SqliteEventStore(connection, " ++ enc ++ ", lambda stored: _decode_stored_event(stored, legacy)),\n") ++
   (if hasQ then "        read_models=ReadModelStores(\n" ++
     String.join (m.readModels.map fun r => s!"            {snake r.name}=SqliteReadModelStore(\n                connection,\n                {q r.name},\n                lambda model: to_plain(schema.READ_MODELS[{q r.name}], model),\n                lambda stored: from_plain(schema.READ_MODELS[{q r.name}], stored),\n            ),\n") ++
     "        ),\n        checkpoints=SqliteCheckpointStore(connection),\n" else "") ++
@@ -2276,7 +2327,7 @@ def storedEventCheck : String :=
   "    for aggregate_id in ids:\n        try:\n            store.load(aggregate_id)\n        except Exception as e:  # noqa: BLE001 - every failure to read is reported\n            unreadable.append(UnreadableAggregate(aggregate_id, str(e)))\n" ++
   "    return StoredEventCheck(len(ids), tuple(unreadable))\n"
 
-def main (m : Model) (nm : String → String) (eventCodec : Option (String × String)) : String :=
+def main (m : Model) (f : PythonIR.Facade) (nm : String → String) (eventCodec : Option (String × String)) : String :=
   let S := pascalStem m.stem
   let hasQ := !m.readModels.isEmpty
   header m "Composition root: the only module that knows every layer." ++ future ++ "import json\nfrom dataclasses import dataclass\nfrom typing import Any, List, Optional, Tuple\n\n" ++
@@ -2312,7 +2363,7 @@ def main (m : Model) (nm : String → String) (eventCodec : Option (String × St
   s!"    return {S}Controller(\n        UseCases(\n" ++
   String.join (m.useCases.map fun u => s!"            {ident u.name}=lambda output: {capFirst u.name}Interactor(events, {if hasQ then "projector, " else ""}output),\n") ++
   String.join (m.queries.map fun (r, x) => s!"            {ident x.name}=lambda output: {capFirst x.name}Interactor(models.{snake r.name}, output),\n") ++
-  "        )\n    )\n" ++ storedEventCheck ++ sqliteWiring m nm eventCodec
+  "        )\n    )\n" ++ storedEventCheck ++ sqliteWiring m f nm eventCodec
 
 def plainJson (m : Model) : String :=
   header m "Runtime of the plain JSON conversion (the same for every domain)." ++
@@ -2404,7 +2455,7 @@ def files (m : Model) (f : PythonIR.Facade) (domainSrc : String) : Except String
     ⟨"adapters/gateways/in_memory_event_store.py", inMemoryEventStore m⟩,
     ⟨"adapters/gateways/sqlite.py", sqliteCommon m⟩,
     ⟨"adapters/gateways/sqlite_event_store.py", sqliteEventStore m⟩,
-    ⟨"main.py", main m nm eventCodec⟩,
+    ⟨"main.py", main m f nm eventCodec⟩,
     ⟨"conformance/__init__.py", pkgInit m "Conformance kit: checks adapters against the runtime model. Knows every layer; nothing depends on it."⟩,
     ⟨"conformance/adapter_conformance.py", conformance m⟩]
 

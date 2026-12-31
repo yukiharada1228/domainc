@@ -25,8 +25,10 @@ import (
 // (the read fails). Before ADR-0062 constructors were stored by position, and
 // reordering, inserting or splitting constructors read old events silently as
 // other constructors. Rows written that way (version 1, without a version)
-// are still read, and appended to; a changed layer still reads them by
-// position (known: they do not say which schema they were written in).
+// are still read, and appended to; a changed layer of a domain that declares
+// no event schemas still reads them by position (known: they do not say
+// which schema they were written in; a layer declaring the schemas reads
+// them in the schema recorded for them: ADR-0065, TestStoredEventSchemas).
 func TestStoredEventShapeChanges(t *testing.T) {
 	var names []string
 	for name := range eventShapeVariants {
@@ -209,6 +211,101 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 			}
 		}
 	}
+	// the events of `id` the first version read, the deposits named `deposit`
+	// (upcast to EventV2)
+	upcastEvents := func(base []line, id, deposit string) []any {
+		var want []any
+		for _, e := range step(base, "events", id).([]any) {
+			m := map[string]any{}
+			for k, v := range e.(map[string]any) {
+				m[k] = v
+			}
+			if m["kind"] == "deposited" {
+				m["kind"] = deposit
+			}
+			want = append(want, m)
+		}
+		return want
+	}
+	// ADR-0065: the event schema recorded for events stored without one (nil: none)
+	recorded := func(lang, variant, db string) any {
+		ls := phase(lang, variant, db, "recorded")
+		if len(ls) != 1 {
+			t.Fatalf("%s %s recorded: %v", lang, variant, ls)
+		}
+		return ls[0]["recorded"]
+	}
+	opened := func(ls []line) bool { return len(ls) == 1 && ls[0]["step"] == "open" && !thrown(ls[0]["r"]) }
+	// ADR-0065: events stored without a schema (version 2, written by v1,
+	// which declares none; version 1, rewritten as layers before ADR-0062
+	// stored them) are read in the schema recorded for them, and upcast
+	legacySchemas := func(lang string, base []line, rs map[string][]line) {
+		newDB := func() string { return filepath.Join(t.TempDir(), "app.db") }
+		// the file never knew a schema, and the layer knows two: which one the
+		// events are in is not known; refused, nothing recorded
+		db := newDB()
+		phase(lang, "v1", db, "write")
+		if got := phase(lang, "advice", db, "open"); !refused(got) {
+			t.Errorf("%s: events stored without a schema in a file that knew none, opened by advice (schemas 1 and 2): %v; expected the layer to refuse it", lang, got)
+		}
+		if r := recorded(lang, "advice", db); r != nil {
+			t.Errorf("%s: the refused open recorded the schema %v for events stored without one", lang, r)
+		}
+		// the first layer declaring the schemas to open the file knows schema
+		// 1 only: it records 1, and a layer of a later schema reads them
+		// through the upcast (also where a constructor was renamed)
+		for _, c := range []struct{ name, deposit string }{{"advice", "deposited"}, {"advice_renamed", "credited"}} {
+			db := newDB()
+			phase(lang, "v1", db, "write")
+			if got := phase(lang, "v1_schemas", db, "open"); !opened(got) {
+				t.Errorf("%s: the file of v1 opened by v1_schemas: %v; expected it to open", lang, got)
+			}
+			if r := recorded(lang, "v1_schemas", db); r != float64(1) {
+				t.Errorf("%s: v1_schemas recorded the schema %v for events stored without one, want 1", lang, r)
+			}
+			got := phase(lang, c.name, db, "read")
+			rs["legacy schema "+c.name] = got
+			for _, id := range ids {
+				if r, want := step(got, "events", id), upcastEvents(base, id, c.deposit); !reflect.DeepEqual(r, any(want)) {
+					t.Errorf("%s %s: events stored without a schema (recorded 1) on %s, upcast: %v, want %v", lang, c.name, id, r, want)
+				}
+				if !reflect.DeepEqual(step(got, "query", id), step(base, "query", id)) {
+					t.Errorf("%s %s: query on %s after the rebuild (events stored without a schema, upcast): %v, want %v", lang, c.name, id, step(got, "query", id), step(base, "query", id))
+				}
+			}
+			rebuilt(lang, "legacy schema "+c.name, got, "")
+			if r := recorded(lang, c.name, db); r != float64(1) {
+				t.Errorf("%s %s: the schema recorded for events stored without one became %v, want 1", lang, c.name, r)
+			}
+		}
+		// rows of version 1 (constructors by position): read in schema 1 and
+		// upcast to the reordered EventV2. Before ADR-0065 the layer read them
+		// as EventV2 by position: deposits as withdrawals (balance 12 -> 1)
+		db = newDB()
+		phase(lang, "v1", db, "write")
+		phase(lang, "v1", db, "legacy")
+		if got := phase(lang, "v1_schemas", db, "open"); !opened(got) {
+			t.Errorf("%s: the file of v1 with rows of version 1 opened by v1_schemas: %v; expected it to open", lang, got)
+		}
+		got := phase(lang, "advice", db, "read")
+		rs["legacy schema version 1"] = got
+		for _, id := range ids {
+			if r, want := step(got, "events", id), step(base, "events", id); !reflect.DeepEqual(r, want) {
+				t.Errorf("%s: rows of version 1 on %s, read in schema 1 and upcast: %v, want %v", lang, id, r, want)
+			}
+			if !reflect.DeepEqual(step(got, "query", id), step(base, "query", id)) {
+				t.Errorf("%s: query on %s after the rebuild (rows of version 1, upcast): %v, want %v", lang, id, step(got, "query", id), step(base, "query", id))
+			}
+		}
+		// a new file has no events stored without a schema: 0 is recorded
+		db = newDB()
+		if got := phase(lang, "advice", db, "open"); !opened(got) {
+			t.Errorf("%s: a new file opened by advice: %v; expected it to open", lang, got)
+		}
+		if r := recorded(lang, "advice", db); r != float64(0) {
+			t.Errorf("%s: advice recorded the schema %v for the events stored without one of a new file, want 0", lang, r)
+		}
+	}
 	reads := map[string]map[string][]line{} // language -> case -> read
 	for _, lang := range []string{"typescript", "python"} {
 		reads[lang] = map[string][]line{}
@@ -232,6 +329,12 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 			phase(lang, "v1", db, "write")
 			got := phase(lang, name, db, "read")
 			reads[lang][name] = got
+			if v.legacyRefused {
+				if !refused(got) {
+					t.Errorf("%s %s: the file of the first version (events stored without a schema): %v; expected the layer to refuse it (ADR-0065)", lang, name, got)
+				}
+				continue
+			}
 			for _, id := range ids {
 				r, want := step(got, "events", id), step(base, "events", id)
 				fails := strings.Contains(" "+v.fails+" ", " "+id+" ")
@@ -285,17 +388,7 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 				got := phase(lang, c.name, db, "read")
 				reads[lang]["schemas "+c.name] = got
 				for _, id := range ids {
-					var want []any
-					for _, e := range step(base, "events", id).([]any) {
-						m := map[string]any{}
-						for k, v := range e.(map[string]any) {
-							m[k] = v
-						}
-						if m["kind"] == "deposited" {
-							m["kind"] = c.deposit
-						}
-						want = append(want, m)
-					}
+					want := upcastEvents(base, id, c.deposit)
 					if r := step(got, "events", id); !reflect.DeepEqual(r, any(want)) {
 						t.Errorf("%s %s: events of schema 1 on %s, upcast: %v, want %v", lang, c.name, id, r, want)
 					}
@@ -338,6 +431,7 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 			if got := phase(lang, "changed_schemas", db, "read"); !refused(got) {
 				t.Errorf("%s: a file whose fingerprints were recorded again, opened by changed_schemas: %v; expected the layer to refuse it", lang, got)
 			}
+			legacySchemas(lang, base, reads[lang])
 			continue
 		}
 		// rows written before ADR-0062 (version 1): read and appended to by the
@@ -383,6 +477,48 @@ func storedEventShapes(t *testing.T, names []string, schemas bool) {
 			if got := phase(w[1], "changed_schemas", db, "read"); !refused(got) {
 				t.Errorf("fingerprints recorded by %s, opened by %s (changed_schemas): %v; expected the layer to refuse it", w[0], w[1], got)
 			}
+			// ADR-0065: the schema one records for events stored without one,
+			// the other reads them in
+			db = filepath.Join(t.TempDir(), "app.db")
+			phase(w[0], "v1", db, "write")
+			phase(w[0], "v1_schemas", db, "open")
+			if got := phase(w[1], "advice_renamed", db, "read"); !reflect.DeepEqual(got, reads[w[1]]["legacy schema advice_renamed"]) {
+				t.Errorf("the schema of events stored without one recorded by %s, read by %s (advice_renamed):\n  %v\nwant\n  %v", w[0], w[1], got, reads[w[1]]["legacy schema advice_renamed"])
+			}
+		}
+		// ADR-0065: the tests above detect a layer that records its own
+		// schema for events stored without one when the file never knew one
+		// (the condition of the inference removed)
+		for _, m := range []struct {
+			lang, file string
+			edits      [][2]string
+		}{
+			{"typescript", filepath.Join(ws, "dist", "advice", "ts", "adapters", "gateways", "sqlite.js"),
+				[][2]string{{"known.every((v) => v === 1) : k === 1", "true : true"}, {"return record(1);", "return record(k);"}}},
+			{"python", filepath.Join(ws, "advice", "acct_py", "adapters", "gateways", "sqlite.py"),
+				[][2]string{{"all(v == 1 for v in known) if known else k == 1", "True"}, {"return record(1)", "return record(k)"}}},
+		} {
+			src, err := os.ReadFile(m.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutated := string(src)
+			for _, e := range m.edits {
+				if !strings.Contains(mutated, e[0]) {
+					t.Fatalf("%s: the mutation does not apply (%q not in %s)", m.lang, e[0], m.file)
+				}
+				mutated = strings.Replace(mutated, e[0], e[1], 1)
+			}
+			os.WriteFile(m.file, []byte(mutated), 0o644)
+			db := filepath.Join(t.TempDir(), "app.db")
+			phase(m.lang, "v1", db, "write")
+			got := phase(m.lang, "advice", db, "open")
+			os.WriteFile(m.file, src, 0o644)
+			if refused(got) {
+				t.Errorf("%s: a layer recording its own schema for events stored without one still refused the file: the mutation is not detected", m.lang)
+			} else if r := recorded(m.lang, "v1", db); r != float64(2) {
+				t.Errorf("%s: the mutated layer recorded %v, want 2 (its own schema)", m.lang, r)
+			}
 		}
 	}
 	// the two languages behave the same
@@ -400,6 +536,7 @@ type eventShapeVariant struct {
 	ir                     string // more IR definitions (`, "Acct.x"`)
 	fails                  string // the aggregates whose events cannot be read (space separated); empty: all are read as written
 	sameMeaning            bool   // the read model means the same (queries after the rebuild equal the first version's)
+	legacyRefused          bool   // ADR-0065: refuses the file of the first version (events stored without a schema; which one is not known)
 }
 
 const eventShapeBaseEvent = "inductive Event where\n  | deposited (amount : Nat)\n  | withdrew (amount : Nat)\n  | closed\n  deriving DecidableEq, Repr"
@@ -518,13 +655,15 @@ var eventShapeVariants = map[string]eventShapeVariant{
 		dep: ".credited c.amount", fails: "a1 a2 a3"},
 	// ADR-0028's advice: the old Event kept as version 1, a reordered EventV2
 	// with a proved upcast. Before ADR-0062 the layer did not use the upcast
-	// and read old events by position (balance 12 -> 1)
-	"advice": {extra: adviceEventV2("deposited"), tail: adviceTail, toml: adviceToml, ir: `, "Acct.upcast"`, sameMeaning: true},
+	// and read old events by position (balance 12 -> 1). ADR-0065: it refuses
+	// the file of the first version (events stored without a schema, and the
+	// file never knew one: which schema they are in is not known)
+	"advice": {extra: adviceEventV2("deposited"), tail: adviceTail, toml: adviceToml, ir: `, "Acct.upcast"`, sameMeaning: true, legacyRefused: true},
 	// ADR-0062: the same with a renamed constructor; only the upcast reads
-	// events stored with the first schema (version 3). Events stored without
-	// a schema (version 2) are read as EventV2: the deposits cannot be read
+	// events stored with the first schema (version 3), or without a schema
+	// once their schema is recorded (ADR-0065)
 	"advice_renamed": {extra: adviceEventV2("credited"), tail: adviceTail, toml: adviceToml, ir: `, "Acct.upcast"`,
-		evolve: strings.ReplaceAll(eventShapeBaseEvolve, ".deposited", ".credited"), dep: ".credited c.amount", fails: "a1 a2 a3"},
+		evolve: strings.ReplaceAll(eventShapeBaseEvolve, ".deposited", ".credited"), dep: ".credited c.amount", fails: "a1 a2 a3", legacyRefused: true},
 	// ADR-0062: the first version declaring its event schema: it stores events
 	// in version 3 with schema 1
 	"v1_schemas": {toml: "event_schemas = [\"Acct.Event\"]\n", sameMeaning: true},
