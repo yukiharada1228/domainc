@@ -63,7 +63,11 @@ TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
 TestSagaRunner	64.00
 TestSarifDiagnostics	0.46
-TestSqliteAdapters	340.99
+TestSqliteAdapters	38.75
+TestSqliteAdaptersCrashMutationsPython	35.99
+TestSqliteAdaptersCrashMutationsTypeScript	20.12
+TestSqliteAdaptersCrashSubscription	42.61
+TestSqliteAdaptersCrashToggle	32.16
 TestStoredEventSchemas	83.46
 TestStoredEventShapeChanges	110.13
 TestSubscriptionApp	16.90

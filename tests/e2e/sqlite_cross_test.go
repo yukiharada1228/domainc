@@ -21,9 +21,8 @@ import (
 // the stores, the rows of the tables with their values parsed - must be what
 // a run in one language only prints.
 //
-// (The name keeps this test, in the order by name that scripts/e2e-sharded.sh
-// deals the tests out in, after the heavy ones: TestRuntimeConformance and
-// TestSqliteAdapters stay in different processes.)
+// (The name once kept this test, in the order by name the tests were dealt
+// out in, after the heavy ones. Since ADR-0060 they are dealt by duration.)
 func TestTwoLanguagesOneSqliteFile(t *testing.T) {
 	root := repoRoot(t)
 	data := filepath.Join(root, "tests", "e2e", "testdata", "cleanarch")

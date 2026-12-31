@@ -50,6 +50,7 @@ TypeScript と Python で同じ定義にする。
 
 ## 検証
 e2e `TestSqliteAdapters`（Subscription・Tricky・Toggle。Read Model が 1・2・0 個）:
+（注記: 重いテストを軽くするため（ADR-0060）、プロセスを途中で止める検査は `TestSqliteAdaptersCrashSubscription`・`TestSqliteAdaptersCrashToggle` に、それで検出する変異（`crash`・`crash-rebuild`）は `TestSqliteAdaptersCrashMutationsTypeScript`・`TestSqliteAdaptersCrashMutationsPython` に分けた。確かめる内容は同じである。）
 - **検査の道具（ADR-0056）**: TypeScript・Python とも、全トレース（各 24 本・624 手、差分 0）と、外から行えるすべての検査に合格する。`reopen` を渡しているので、耐久性の検査と、別の接続からの同時の書き込みの検査も実行される。`skipped` は、検査できない 1 つ（壊れた Read Model の検出）と、Read Model がないときのチェックポイントだけである。
 - **別プロセスからの同時の書き込み**（`tests/differential/sqlite_processes`）: 4 つのプロセスが、それぞれの接続で、生成したコントローラを通して、同じ集約に 30 個ずつコマンドを送る。
   - 保存されたイベントは、受理されたコマンドのイベントを版の順に並べたものに、ちょうど一致する（どのイベントも、ちょうど 1 つの受理されたコマンドが、その版のストリームに対して決めたもの）。
