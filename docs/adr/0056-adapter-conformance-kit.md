@@ -59,6 +59,7 @@ const report = await checkAdapters(fixtures, () => ({ events: new MyEventStore()
 
 ## 検証
 e2e `TestRuntimeConformance`:
+（注記: 重いテストを軽くするため（ADR-0060）、ドメインごとに分けた。Subscription（変異のすべて）は `TestRuntimeConformance`、Approval・Meter は `TestRuntimeConformanceApprovalMeter`、Tricky・Toggle と、実行時のトレースのないエントリの確認は `TestRuntimeConformanceTrickyToggle`。確かめる内容は同じである。）
 - Subscription、Approval、Tricky、Toggle、Meter で、メモリ上のストアが TypeScript・Python とも全トレースに合格し（各 24 本・624 手）、検査の結果が期待どおりである（`reopen` のないメモリ上のストアでは、耐久性の検査だけが `skipped`）。
 - 生成したコードを書き換える変異（ADR-0050〜0055 の 16 個）は、これまでと同じ条件で検出される。
 - **要件を 1 つずつ破ったアダプタ**（`tests/differential/adapter_mutants.mjs` / `.py`。メモリ上のストアを包んで 1 か所だけ変える）が、その要件の検査で `failed` になる。両言語で同じ 16 組:

@@ -69,7 +69,7 @@ for n in 2 3 4; do
     cut -f2 "$work/out" | sort > "$work/dealt"
     cmp -s "$work/dealt" "$v" || { bad "$on, $n processes, $name: not every test dealt exactly once"; diff "$v" "$work/dealt" || true; }
     awk -F'\t' '$1 < 0 || $1 >= n' n="$n" "$work/out" | grep -q . && bad "$on, $n processes, $name: a process number out of range"
-    hs="$(grep -Fxf "$work/heavy" <(cut -f2 "$work/out") | wc -l | tr -d ' ')"
+    hs="$({ grep -Fxf "$work/heavy" <(cut -f2 "$work/out") || true; } | wc -l | tr -d ' ')"
     procs="$(awk -F'\t' 'NR == FNR {h[$1]; next} ($2 in h) {print $1}' "$work/heavy" "$work/out" | sort -u | wc -l | tr -d ' ')"
     if [ "$hs" -gt "$n" ]; then
       bad "$on, $n processes, $name: $hs heavy tests cannot be in different processes; time limits 3 x expected, at least 600s"

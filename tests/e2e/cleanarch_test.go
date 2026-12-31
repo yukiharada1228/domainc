@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -467,7 +468,29 @@ func TestCleanArchitectureReadModelRefusals(t *testing.T) {
 // generated TypeScript and Python (controller, use cases, projector, the
 // in-memory stores) and compare. Mutations of the generated code (an
 // unconditional write, a catch-up that skips an event) must be detected.
+//
+// ADR-0060: the test took longer than the heavy threshold (157-197s on macOS
+// in CI); it is split by domain: Subscription with every mutation here,
+// the other domains in the two tests below.
 func TestRuntimeConformance(t *testing.T) {
+	runtimeConformance(t, []string{"subscription"}, false)
+}
+
+// The same on the example project (Approval: no read models) and on Meter
+// (one read model).
+func TestRuntimeConformanceApprovalMeter(t *testing.T) {
+	runtimeConformance(t, []string{"approval", "meter"}, false)
+}
+
+// The same on Tricky (two read models) and Toggle (none); and the entries
+// without runtime traces.
+func TestRuntimeConformanceTrickyToggle(t *testing.T) {
+	runtimeConformance(t, []string{"tricky", "toggle"}, true)
+}
+
+// runtimeConformance runs the comparison on the domains named; noTraces: also
+// that the entries without a decider have no runtime traces.
+func runtimeConformance(t *testing.T, names []string, noTraces bool) {
 	root := repoRoot(t)
 	data := filepath.Join(root, "tests", "e2e", "testdata", "cleanarch")
 	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
@@ -503,6 +526,9 @@ func TestRuntimeConformance(t *testing.T) {
 		{"toggle", []string{"--entry", "Toggle"}, shapes, 0, false},
 		{"meter", []string{"--entry", "Meter"}, shapes, 1, false},
 	} {
+		if !slices.Contains(names, d.name) {
+			continue
+		}
 		ws := t.TempDir()
 		if d.project != "" {
 			for _, f := range []string{"spec", "domainc.toml"} {
@@ -772,6 +798,9 @@ func TestRuntimeConformance(t *testing.T) {
 				}
 			}
 		}
+	}
+	if !noTraces {
+		return
 	}
 	// a finite state machine, or pure functions without a decider, has no runtime traces
 	t.Chdir(t.TempDir())
