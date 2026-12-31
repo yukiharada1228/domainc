@@ -171,6 +171,7 @@ def saga : Saga State In Cmd where
 - Saga のエントリでは、`domainc check` が義務（`saga.terminates`、`saga.compensates`、`saga.compensation_accepted.<名前>`。どれかが欠けると検証に失敗）と、駆動のモデルの定理（`runtime.saga.*`）を監査して表示します。これはモデルについての定理で、自分のコードについての主張ではありません。プロジェクト側では `[[saga]]` で指定します（上記）。
 - `domainc testgen --runtime --entry <Saga>` は、駆動のモデルを実行したトレース（`<stem>.saga.fixtures.json`）を出力します（段階 3d）。2 つの駆動するプロセス、事実の記録と重複、送ったコマンドの受理・拒否・`retry`・送ったあとのクラッシュ、結果を記録する前にほかのプロセスが割り込む場合を含みます。各手のあとに Saga のストアが持つべき中身が書かれています。リポジトリの `tests/differential/saga_conformance.mjs` / `.py` は、これを生成した層で再生して照合します。証明ではなく検査です。
   - 段階 4 から、トレースには参加する集約の相関つきの追記（`emit`）と `deliver` も入ります。チェックポイントを失ったあと、追記の途中でクラッシュしたあと、もう一方のプロセスが同時に配達したあとでも、同じイベントが 2 回記録されないことを照合します。道具に `sqlite` を渡すと、SQLite の Saga のストアとチェックポイントの上で再生します（プロセスごとに別の接続で、同じファイル）。
+  - 段階 6 から、トレースの追記は、参加する集約の生成したイベントストア（メモリ上・SQLite。feed ごとに別のファイル）に実際に行い、`deliver` はその `sagaChangesSince` を読みます。sequence・版・Saga の ID の記録が、トレースのとおりであることを照合します。
   - 結果を待つコマンドが同時に 2 つ以上ある Saga では、駆動する層が送る順序もトレースで照合されます。例は `examples/checkout/Checkout.lean`（在庫の引当と決済の仮押さえを同時に出し、片方が拒否されたら、受理された方を取り消す）です。
 - **期限（タイムアウト）**: 時間はモデルに入れません。期限切れは入力（例の `timedOut`）として届けます。書き方は、期限の予約を、タイマーという参加する集約へのコマンドとして Saga から出す形です（ADR-0067 段階 5。段階 4 の案 B）。例は `examples/checkout/Timer.lean` と `Checkout.lean` です。
   - Saga は、期限の時刻を入力（Checkout では `placed` の `deadline`）で受け取り、`timer.schedule (deadline, due)` を出します。決着したら（完了でも断念でも）`timer.cancel` を出します。取り消しは補償ではありません（タイマーが発火したあとは拒否されますが、それで構いません）。

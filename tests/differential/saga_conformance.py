@@ -1,8 +1,10 @@
-"""Replays the traces of the model of driving a saga (ADR-0067 stages 3d to 5)
+"""Replays the traces of the model of driving a saga (ADR-0067 stages 3d to 6)
 against the generated Python layers that drive it: the twin of
 saga_conformance.mjs (same fixtures, same output).
 
-usage: saga_conformance.py <parent dir of the package> <package name> <fixtures.json> [sqlite]
+usage: saga_conformance.py <parent dir of the packages> <package name> <participant package name> <fixtures.json> [sqlite]
+The participant package is the --arch clean output of an aggregate entry: its
+event stores are the feeds (stage 6, as in saga_conformance.mjs).
 """
 import importlib
 import json
@@ -17,24 +19,13 @@ class Mismatch(Exception):
     pass
 
 
-class Change:
-    """An append recorded with a saga id, as `saga_changes_since` returns it."""
-
-    def __init__(self, sequence, aggregate_id, saga_id, version, events):
-        self.sequence = sequence
-        self.aggregate_id = aggregate_id
-        self.saga_id = saga_id
-        self.version = version
-        self.events = tuple(events)
-
-
 def show(v):
     return json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def main() -> int:
-    parent, package, fixtures_path = sys.argv[1], sys.argv[2], sys.argv[3]
-    mode = sys.argv[4] if len(sys.argv) > 4 else "memory"
+    parent, package, part, fixtures_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+    mode = sys.argv[5] if len(sys.argv) > 5 else "memory"
     sys.path.insert(0, parent)
     app = importlib.import_module(package + ".main")
     plain = importlib.import_module(package + ".adapters.plain_json")
@@ -42,20 +33,31 @@ def main() -> int:
     memory = importlib.import_module(package + ".adapters.gateways.in_memory_saga_store")
     memory_checkpoints = importlib.import_module(package + ".adapters.gateways.in_memory_checkpoint_store")
     sqlite = importlib.import_module(package + ".adapters.gateways.sqlite") if mode == "sqlite" else None
+    part_memory = importlib.import_module(part + ".adapters.gateways.in_memory_event_store")
+    part_sqlite_store = importlib.import_module(part + ".adapters.gateways.sqlite_event_store")
+    part_sqlite = importlib.import_module(part + ".adapters.gateways.sqlite")
     with open(fixtures_path, encoding="utf-8") as f:
         fixtures = json.load(f)
     failed = 0
     steps = 0
     for t, trace in enumerate(fixtures["traces"]):
         # one store and one set of checkpoints per process (the same ones in memory)
+        # and, per process, each feed's event store (the same one in memory)
         stores = []
+        events = []
         connections = []
         if sqlite is not None:
-            path = os.path.join(tempfile.mkdtemp(prefix="saga-conf-"), "saga.db")
+            tmp = tempfile.mkdtemp(prefix="saga-conf-")
             for _ in range(fixtures["processes"]):
-                connection = sqlite.connect(path)
+                connection = sqlite.connect(os.path.join(tmp, "saga.db"))
                 connections.append(connection)
                 stores.append(app.sqlite_saga_stores(connection))
+                mine = {}
+                for f in FEEDS:
+                    c = part_sqlite.connect(os.path.join(tmp, f + ".db"))
+                    connections.append(c)
+                    mine[f] = part_sqlite_store.SqliteEventStore(c, lambda e: e, lambda j: j)
+                events.append(mine)
         else:
 
             class Kept:
@@ -63,6 +65,8 @@ def main() -> int:
                 checkpoints = memory_checkpoints.InMemoryCheckpointStore()
 
             stores = [Kept for _ in range(fixtures["processes"])]
+            kept_events = {f: part_memory.InMemoryEventStore() for f in FEEDS}
+            events = [kept_events for _ in range(fixtures["processes"])]
         queue = []
         runners = []
 
@@ -78,7 +82,7 @@ def main() -> int:
                 if "interrupt" in want:
                     runners[want["interrupt"]].run_once(saga_id)
                 if "race" in want:
-                    runners[want["race"]].deliver("timer", sources["timer"], translate)
+                    runners[want["race"]].deliver("timer", Source(want["race"], "timer"), translate)
                 if want.get("crash") is True:
                     raise RuntimeError("crashed after the participant recorded the command")
                 return want["answer"]
@@ -86,31 +90,41 @@ def main() -> int:
         gateway = Gateway()
         for p in range(fixtures["processes"]):
             runners.append(app.create_saga_runner(gateway, stores[p].store, stores[p].checkpoints))
-        # the feeds
-        feeds = {f: [] for f in FEEDS}
+        # the feeds: the event stores, read by each process through its own one
+        last_seq = {f: 0 for f in FEEDS}
+        fillers = {f: 0 for f in FEEDS}
         ctl = {"crash_at": None, "interrupt": None}
 
         class Source:
-            def __init__(self, name):
+            def __init__(self, proc, name):
+                self.proc = proc
                 self.name = name
 
             def saga_changes_since(self, sequence):
-                read = [c for c in feeds[self.name] if c.sequence > sequence]
+                read = events[self.proc][self.name].saga_changes_since(sequence)
                 if ctl["interrupt"] is not None:
                     q = ctl["interrupt"]
                     ctl["interrupt"] = None
-                    runners[q].deliver(self.name, self, translate)
+                    runners[q].deliver(self.name, Source(q, self.name), translate)
                 return read
 
-        sources = {f: Source(f) for f in FEEDS}
+        # the harness's `translate`: a participant's event carrying a fact, the
+        # timer's `fired` (the timeout of the fixtures), or nothing
+        def to_input(event):
+            if isinstance(event, dict) and "fact" in event:
+                return event["fact"]
+            if isinstance(event, dict) and "fired" in event:
+                return fixtures["timerInput"]
+            return None
 
         def translate(event, change):
             if ctl["crash_at"] is not None and change.sequence == ctl["crash_at"]:
                 raise RuntimeError("crashed while delivering")
-            if event is None:
+            value = to_input(event)
+            if value is None:
                 return None
             try:
-                return plain.from_plain(schema.INPUT, event)
+                return plain.from_plain(schema.INPUT, value)
             except plain.PlainJsonError as e:
                 raise Mismatch("the trace's event does not parse: %s" % e)
 
@@ -138,14 +152,34 @@ def main() -> int:
                     if queue:
                         raise Mismatch("the model also sends %s" % show(queue))
                 elif step["op"] == "emit":
-                    feeds[step["feed"]].append(Change(step["sequence"], step["aggregateId"], step["sagaId"], step["version"], step["events"]))
+                    es = events[step["proc"]][step["feed"]]
+                    feed = step["feed"]
+                    # the sequence numbers the trace skips: appends without a saga id
+                    while last_seq[feed] + 1 < step["sequence"]:
+                        r = es.append("filler", fillers[feed], [{"other": None}])
+                        if type(r).__name__ != "Appended":
+                            raise Mismatch("an append without a saga id was refused: %r" % (r,))
+                        fillers[feed] += 1
+                        last_seq[feed] += 1
+                    r = es.append(step["aggregateId"], step["version"], list(step["stored"]), None, step["sagaId"])
+                    if type(r).__name__ != "Appended":
+                        raise Mismatch("the participant refused the append: %r" % (r,))
+                    last_seq[feed] = step["sequence"]
+                    listed = es.saga_changes_since(step["sequence"] - 1)
+                    got = [{"sequence": c.sequence, "aggregateId": c.aggregate_id, "sagaId": c.saga_id, "version": c.version, "events": list(c.events)} for c in listed]
+                    want_c = [{"sequence": step["sequence"], "aggregateId": step["aggregateId"], "sagaId": step["sagaId"], "version": step["version"], "events": step["stored"]}]
+                    if show(got) != show(want_c):
+                        raise Mismatch("saga_changes_since(%d) lists %s; the trace appended %s" % (step["sequence"] - 1, show(got), show(want_c)))
+                    inputs = [to_input(e) for e in step["stored"]]
+                    if show(inputs) != show(step["events"]):
+                        raise Mismatch("translate gives %s; the trace's inputs are %s" % (show(inputs), show(step["events"])))
                 elif step["op"] == "deliver":
                     if step.get("lose") is True:
                         stores[step["proc"]].checkpoints.save("saga-feed:" + step["feed"], 0)
                     ctl["crash_at"] = step.get("crashAt")
                     ctl["interrupt"] = step.get("interrupt")
                     try:
-                        r = runner.deliver(step["feed"], sources[step["feed"]], translate)
+                        r = runner.deliver(step["feed"], Source(step["proc"], step["feed"]), translate)
                         result = {"changes": r.changes, "recorded": r.recorded, "checkpoint": r.checkpoint, "sagas": list(r.sagas)}
                     except Mismatch:
                         raise
