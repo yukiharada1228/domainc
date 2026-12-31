@@ -498,3 +498,126 @@ compensates = "Domain.Fulfillment.compensates"
 		}
 	}
 }
+
+// ADR-0067 stage 7: several OS processes drive the same sagas over the same
+// SQLite files at once (saga_stress.mjs / .py): recordFact, runOnce, deliver,
+// appends to the feeds, lost checkpoints, processes killed in the middle and
+// replaced. Afterwards everything is settled and checked: no input recorded
+// twice, each command applied or refused at most once and recorded as the
+// participant recorded it, the stored logs reachable in the model, every feed
+// event recorded exactly once, compensations and the timer's cancel issued. A
+// random check with fixed seeds, for Checkout and Fulfillment, in TypeScript
+// and Python; a mutation is detected when one of six seeds fails (it stops
+// at the first).
+func TestSagaConcurrentSqlite(t *testing.T) {
+	root := repoRoot(t)
+	tsc := filepath.Join(root, "tests", "ts", "node_modules", ".bin", "tsc")
+	ws := t.TempDir()
+	t.Chdir(ws)
+	t.Setenv("DOMAINC_COMPILER_DIR", filepath.Join(root, "compiler"))
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatal("python3 is required for the saga test (3.9 or later)")
+	}
+	participantLayers(t, root, ws, true)
+	seeds := []string{"1", "2", "3"}
+	type stress struct {
+		ts, py func(seed string) (string, error)
+	}
+	runs := map[string]stress{}
+	for _, s := range []struct{ entry, stem string }{{"Domain.Checkout", "checkout"}, {"Domain.Fulfillment", "fulfillment"}} {
+		base := filepath.Join(ws, s.stem+"_ts")
+		if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--entry", s.entry, "--out", s.stem+"_ts/gen"); code != 0 {
+			t.Fatalf("typescript %s: %d\n%s", s.entry, code, msg)
+		}
+		os.Remove(filepath.Join(base, "gen", "domainc-manifest.json"))
+		cfg, _ := os.ReadFile(filepath.Join(root, "tests", "e2e", "testdata", "cleanarch", "tsconfig.json"))
+		os.WriteFile(filepath.Join(base, "tsconfig.json"), cfg, 0o644)
+		run(t, base, tsc, "-p", filepath.Join(base, "tsconfig.json"))
+		if code, msg := runCLIHere(t, "generate", "--arch", "clean", "--target", "python", "--entry", s.entry, "--out", s.stem+"_py"); code != 0 {
+			t.Fatalf("python %s: %d\n%s", s.entry, code, msg)
+		}
+		if code, msg := runCLIHere(t, "testgen", "--entry", s.entry, "--runtime", "--out", "fx"); code != 0 {
+			t.Fatalf("testgen --runtime %s: %d\n%s", s.entry, code, msg)
+		}
+		fixtures := filepath.Join(ws, "fx", s.stem+".saga.fixtures.json")
+		stem := s.stem
+		runs[s.stem] = stress{
+			ts: func(seed string) (string, error) {
+				out, err := exec.Command("node", filepath.Join(root, "tests", "differential", "saga_stress.mjs"),
+					filepath.Join(ws, stem+"_ts", "dist"), filepath.Join(ws, "inventory_ts", "dist"), fixtures, seed).Output()
+				return string(out), err
+			},
+			py: func(seed string) (string, error) {
+				for _, pkg := range []string{stem + "_py", "inventory_py"} {
+					exec.Command("find", filepath.Join(ws, pkg), "-name", "__pycache__", "-prune", "-exec", "rm", "-rf", "{}", ";").Run()
+				}
+				out, err := exec.Command("python3", "-I", filepath.Join(root, "tests", "differential", "saga_stress.py"),
+					ws, stem+"_py", "inventory_py", fixtures, seed).Output()
+				return string(out), err
+			},
+		}
+	}
+	kills := 0
+	for stem, r := range runs {
+		for _, seed := range seeds {
+			for lang, f := range map[string]func(string) (string, error){"typescript": r.ts, "python": r.py} {
+				out, err := f(seed)
+				if err != nil {
+					t.Errorf("%s %s, seed %s: the concurrent run breaks a check: %v\n%s", stem, lang, seed, err, out)
+				}
+				var res struct {
+					Counts map[string]int `json:"counts"`
+				}
+				json.Unmarshal([]byte(out), &res)
+				kills += res.Counts["kills"]
+			}
+		}
+	}
+	if kills == 0 {
+		t.Error("no process was killed in the middle in any run")
+	}
+	// mutations: detected when one of the seeds fails
+	for _, m := range []struct {
+		name, file string
+		edits      [][2]string
+		lang       string
+	}{
+		{"a saga store that records without comparing the version", "checkout_ts/dist/adapters/gateways/sqlite_saga_store.js",
+			[][2]string{{"return { ok: false, actualVersion: actual };", ";"}, {".run(sagaId, actual + 1, inputId", ".run(sagaId, expectedVersion + 1, inputId"}}, "typescript"},
+		{"a saga store that records without comparing the version", "checkout_py/adapters/gateways/sqlite_saga_store.py",
+			[][2]string{{"return VersionConflict(actual)", "pass"}, {"(saga_id, actual + 1, input_id", "(saga_id, expected_version + 1, input_id"}}, "python"},
+		{"a participant that does not look up the command id", "inventory_ts/dist/adapters/gateways/sqlite_event_store.js",
+			[][2]string{{"if (commandId !== undefined) {\n                const recorded = this.recorded(aggregateId, commandId);\n                if (recorded !== undefined)\n                    return { ok: false, duplicate: true, events: recorded };\n", "if (commandId !== undefined) {\n"}}, "typescript"},
+		{"a participant that does not look up the command id", "inventory_py/adapters/gateways/sqlite_event_store.py",
+			[][2]string{{"            if command_id is not None:\n                recorded = self._recorded(aggregate_id, command_id)\n                if recorded is not None:\n                    return Duplicate(recorded)\n", "            if command_id is not None:\n"}}, "python"},
+	} {
+		path := filepath.Join(ws, filepath.FromSlash(m.file))
+		orig, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mutated := string(orig)
+		for _, e := range m.edits {
+			if strings.Count(mutated, e[0]) != 1 {
+				t.Fatalf("mutation %q: %q is not in %s exactly once", m.name, e[0], m.file)
+			}
+			mutated = strings.Replace(mutated, e[0], e[1], 1)
+		}
+		os.WriteFile(path, []byte(mutated), 0o644)
+		f := runs["checkout"].ts
+		if m.lang == "python" {
+			f = runs["checkout"].py
+		}
+		detected := false
+		for _, seed := range []string{"1", "2", "3", "4", "5", "6"} {
+			if _, err := f(seed); err != nil {
+				detected = true
+				break
+			}
+		}
+		if !detected {
+			t.Errorf("%s with the mutation %q passes every seed", m.lang, m.name)
+		}
+		os.WriteFile(path, orig, 0o644)
+	}
+}
