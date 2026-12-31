@@ -80,6 +80,8 @@ go build -o bin/domainc ./cmd/domainc
 DOMAINC_COMPILER_DIR="$root/compiler" bin/domainc check --entry Domain.Order
 # ADR-0067 stage 1: the saga obligations of the fulfillment example
 DOMAINC_COMPILER_DIR="$root/compiler" bin/domainc check --entry Domain.Fulfillment
+# ADR-0067 stage 4: a saga with two commands in flight at once
+DOMAINC_COMPILER_DIR="$root/compiler" bin/domainc check --entry Domain.Checkout
 
 echo "== negative Lean tests (must fail for the intended reason)"
 tests/negative/run.sh

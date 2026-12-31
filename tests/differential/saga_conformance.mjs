@@ -1,24 +1,35 @@
-// Replays the traces of the model of driving a saga (ADR-0067 stage 3d,
+// Replays the traces of the model of driving a saga (ADR-0067 stages 3d and 4,
 // `domainc testgen --runtime` on a saga) against the compiled layers that
 // drive it, and compares the saga store after every step with the model's.
 //
-// usage: saga_conformance.mjs <dir of the compiled output> <fixtures.json>
-// Two processes are two runners over the same in-memory saga store. The
-// participants are played by a gateway that answers each send as the trace
-// says, after checking that the runner sends the command the model sends,
-// with the same id. A send marked "crash" throws after answering; one marked
-// "interrupt" lets the other process run a whole round first.
+// usage: saga_conformance.mjs <dir of the compiled output> <fixtures.json> [sqlite]
+// Two processes are two runners over the same saga store and the same
+// checkpoints: in memory, or (with "sqlite") the SQLite adapters, each
+// process with its own connection to one file. The participants are played
+// by a gateway that answers each send as the trace says, after checking that
+// the runner sends the command the model sends, with the same id. A send
+// marked "crash" throws after answering; one marked "interrupt" lets the
+// other process run a whole round first.
+// Stage 4: "emit" appends to a participant feed (appends recorded with a
+// saga id, as `sagaChangesSince` returns them); "deliver" runs `deliver` on
+// it, after losing the checkpoint ("lose"), crashing at an append
+// ("crashAt": its sequence), or with the other process delivering everything
+// between reading the feed and recording ("interrupt"). After every step, no
+// input id (so no event of the feed) is recorded twice in the saga store.
 // Prints one JSON line per trace ("ok" or the first difference) and a summary.
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 
-const [dir, fixturesPath] = process.argv.slice(2);
+const [dir, fixturesPath, mode] = process.argv.slice(2);
 const load = (p) => import(pathToFileURL(join(dir, p)).href);
-const { createSagaRunner } = await load("main.js");
+const { createSagaRunner, sqliteSagaStores } = await load("main.js");
 const { fromPlain, toPlain } = await load("adapters/plain_json.js");
 const { InMemorySagaStore } = await load("adapters/gateways/in_memory_saga_store.js");
+const { InMemoryCheckpointStore } = await load("adapters/gateways/in_memory_checkpoint_store.js");
 const schema = await load("adapters/schema.js");
+const { DatabaseSync } = mode === "sqlite" ? await import("node:sqlite") : {};
 
 function canonical(v) {
   if (Array.isArray(v)) return v.map(canonical);
@@ -27,14 +38,29 @@ function canonical(v) {
 }
 const show = (v) => JSON.stringify(canonical(v));
 class Mismatch extends Error {}
+const FEED = "parts";
 
 const fixtures = JSON.parse(readFileSync(fixturesPath, "utf8"));
 let failed = 0;
 let steps = 0;
 for (const [t, trace] of fixtures.traces.entries()) {
-  const store = new InMemorySagaStore();
+  // one store and one set of checkpoints per process (the same ones in memory)
+  const stores = [];
+  const dbs = [];
+  if (mode === "sqlite") {
+    const file = join(mkdtempSync(join(tmpdir(), "saga-conf-")), "saga.db");
+    for (let p = 0; p < fixtures.processes; p++) {
+      const db = new DatabaseSync(file);
+      db.exec("PRAGMA busy_timeout = 5000");
+      dbs.push(db);
+      stores.push(sqliteSagaStores(db));
+    }
+  } else {
+    const kept = { store: new InMemorySagaStore(), checkpoints: new InMemoryCheckpointStore() };
+    for (let p = 0; p < fixtures.processes; p++) stores.push(kept);
+  }
   let queue = [];
-  let runners = [];
+  const runners = [];
   const gateway = {
     async send(sagaId, command, commandId) {
       const want = queue.shift();
@@ -47,7 +73,29 @@ for (const [t, trace] of fixtures.traces.entries()) {
       return want.answer;
     },
   };
-  for (let p = 0; p < fixtures.processes; p++) runners.push(createSagaRunner(gateway, store));
+  for (let p = 0; p < fixtures.processes; p++) runners.push(createSagaRunner(gateway, stores[p].store, stores[p].checkpoints));
+  // the participant feed
+  const feed = [];
+  let crashAt;
+  let interruptBy;
+  const source = {
+    async sagaChangesSince(sequence) {
+      const read = feed.filter((c) => c.sequence > sequence);
+      if (interruptBy !== undefined) {
+        const q = interruptBy;
+        interruptBy = undefined;
+        await runners[q].deliver(FEED, source, translate);
+      }
+      return read;
+    },
+  };
+  function translate(event, change) {
+    if (crashAt !== undefined && change.sequence === crashAt) throw new Error("crashed while delivering");
+    if (event === null) return undefined;
+    const parsed = fromPlain(schema.input, event);
+    if (!parsed.ok) throw new Mismatch(`the trace's event does not parse: ${parsed.message}`);
+    return parsed.value;
+  }
   let problem;
   for (const [k, step] of trace.steps.entries()) {
     steps += 1;
@@ -68,9 +116,26 @@ for (const [t, trace] of fixtures.traces.entries()) {
           result = { error: e.message };
         }
         if (queue.length > 0) throw new Mismatch(`the model also sends ${show(queue)}`);
+      } else if (step.op === "emit") {
+        feed.push({ sequence: step.sequence, aggregateId: step.aggregateId, sagaId: step.sagaId, version: step.version, events: step.events });
+      } else if (step.op === "deliver") {
+        if (step.lose === true) await stores[step.proc].checkpoints.save(`saga-feed:${FEED}`, 0);
+        crashAt = step.crashAt;
+        interruptBy = step.interrupt;
+        try {
+          const r = await runner.deliver(FEED, source, translate);
+          result = { changes: r.changes, recorded: r.recorded, checkpoint: r.checkpoint, sagas: r.sagas };
+        } catch (e) {
+          if (e instanceof Mismatch) throw e;
+          result = { error: e.message };
+        }
+        crashAt = undefined;
+        interruptBy = undefined;
       }
       if (step.result !== undefined && show(result) !== show(step.result)) throw new Mismatch(`result ${show(result)}; the model's is ${show(step.result)}`);
-      const stream = await store.load(trace.sagaId);
+      const stream = await stores[0].store.load(trace.sagaId);
+      const ids = stream.inputs.map((x) => x.id);
+      if (new Set(ids).size !== ids.length) throw new Mismatch(`an input is recorded twice: ${show(ids)}`);
       const v = await runners[0].view(trace.sagaId);
       const got = {
         version: stream.version,
@@ -86,6 +151,7 @@ for (const [t, trace] of fixtures.traces.entries()) {
       break;
     }
   }
+  for (const db of dbs) db.close();
   if (problem !== undefined) failed += 1;
   console.log(JSON.stringify({ trace: t, ok: problem === undefined, ...(problem === undefined ? {} : { problem }) }));
 }
