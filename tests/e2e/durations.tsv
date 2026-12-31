@@ -10,8 +10,8 @@
 # TestStoredEventSchemas and TestEventSchemasWarning from CI run 52891497887
 # (PR #345), the TestSqliteAdapters* tests from CI run 52988271680 (PR #348),
 # same environment; TestSagaRunner,
-# TestProjectSaga and TestSagaTwoInFlight measured locally (ADR-0067 stages
-# 3c to 5), not in CI.
+# TestProjectSaga, TestSagaTwoInFlight and TestSagaConcurrentSqlite measured
+# locally (ADR-0067 stages 3c to 7), not in CI.
 # macOS is the environment with the least room: ubuntu-latest runs 4
 # processes. The same runner type can be about 1.5 times slower from one run
 # to another; the shares still hold.
@@ -63,6 +63,7 @@ TestRuntimeConformance	184.95
 TestRustFacadeErgonomics	6.41
 TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
+TestSagaConcurrentSqlite	36.00
 TestSagaRunner	64.00
 TestSagaTwoInFlight	81.40
 TestSarifDiagnostics	0.46
