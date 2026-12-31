@@ -6,9 +6,10 @@
 # 52231241165 (PR #285), TestPythonModulesStrictTypes from CI run 52270674501
 # (PR #297), TestUpcastValidity from CI run 52547192382 (PR #318),
 # TestStoredEventShapeChanges from CI run 52671043696 (PR #323),
-# TestOrderSagaApp from CI run 52685689358 (PR #331), TestRuntimeConformance,
-# TestStoredEventSchemas and TestEventSchemasWarning from CI run 52891497887
-# (PR #345), the TestSqliteAdapters* tests from CI run 52988271680 (PR #348),
+# TestOrderSagaApp from CI run 52685689358 (PR #331), TestStoredEventSchemas
+# and TestEventSchemasWarning from CI run 52891497887 (PR #345), the
+# TestSqliteAdapters* tests from CI run 52988271680 (PR #348), the
+# TestRuntimeConformance* tests from CI run 53018952161 (PR #353),
 # same environment; TestSagaRunner,
 # TestProjectSaga, TestSagaTwoInFlight and TestSagaConcurrentSqlite measured
 # locally (ADR-0067 stages 3c to 7), not in CI.
@@ -59,9 +60,9 @@ TestProofFailureRefusesGenerationAndKeepsOutputs	5.35
 TestPythonIRBackend	17.58
 TestPythonLayersStrictTypes	49.23
 TestPythonModulesStrictTypes	27.04
-TestRuntimeConformance	51.90
-TestRuntimeConformanceApprovalMeter	56.52
-TestRuntimeConformanceTrickyToggle	44.17
+TestRuntimeConformance	118.27
+TestRuntimeConformanceApprovalMeter	47.77
+TestRuntimeConformanceTrickyToggle	30.95
 TestRustFacadeErgonomics	6.41
 TestRustIRBackend	14.97
 TestRustPreludeJSON	0.37
